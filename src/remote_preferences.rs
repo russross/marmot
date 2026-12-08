@@ -173,11 +173,19 @@ pub fn add_preferences(
                 _ => continue,
             };
 
-            // Balancing evaluates the faculty's full timetable, including
-            // when a request penalizes only one section.
+            // Store the placements read by each rule. The entropy sampler
+            // obtains the owner roster independently.
             for kind in kinds {
                 let affected = match &kind {
+                    Kind::AvoidRooms { section, .. } | Kind::AvoidTimeSlots { section, .. } => vec![*section],
                     Kind::TimePatternMatch { sections } => sections.clone(),
+                    Kind::SameDayOffAs { other_faculty, .. } => taught
+                        .iter()
+                        .chain(&input.faculty[*other_faculty].sections)
+                        .copied()
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
                     _ => taught.clone(),
                 };
                 criteria.push(make(kind, affected));
@@ -216,4 +224,33 @@ fn minimum_rooms(domains: &[Vec<usize>]) -> usize {
     let mut best = domains.len();
     visit(domains, &mut BTreeSet::new(), &mut best);
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::score::CriterionDomain;
+    use crate::shared_day_off_tests::owned_input;
+
+    #[test]
+    fn reciprocal_requests_read_both_rosters_before_merging() {
+        let mut input = owned_input();
+        input.criteria.clear();
+        let lists = [("A", "B"), ("B", "A")].map(|(faculty, partner)| FacultyPreferenceList {
+            faculty: faculty.into(),
+            days: 3,
+            requests: vec![WirePreference {
+                kind: Request::WantSameDayOffAs.into(),
+                other_faculty: Some(partner.into()),
+                ..Default::default()
+            }],
+        });
+
+        add_preferences(&mut input, &lists, |rank, _| Ok(Some(rank))).unwrap();
+        assert_eq!(input.criteria.len(), 2);
+        for (owner, rule) in input.criteria.iter().enumerate() {
+            assert_eq!(rule.placement_domain(), [0, 1, 2, 3]);
+            assert_eq!(rule.balancing_domain(&input), input.faculty[owner].sections);
+        }
+    }
 }

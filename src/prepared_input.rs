@@ -231,6 +231,7 @@ impl SolverSnapshot {
                 })
                 .map_err(|error| error.to_string())?;
                 merge_shared_day_off_preferences(&mut input.criteria).map_err(|error| error.to_string())?;
+                crate::preparation::group_interval_preferences(&mut input.criteria);
                 (BTreeSet::<usize>::new(), None::<String>)
             }
             #[cfg(feature = "server")]

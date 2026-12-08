@@ -1,12 +1,13 @@
-use crate::input::Section;
+use crate::input::{Days, Section};
 use crate::score::*;
+use std::collections::BTreeMap;
 
 pub fn compute_neighbors(sections: &mut [Section], criteria: &[Criterion]) {
     for (i, criterion) in criteria.iter().enumerate() {
-        let neighbors = criterion.get_culpable_sections();
+        let neighbors = criterion.placement_domain();
         for &section in &neighbors {
             sections[section].criteria.push(i);
-            sections[section].neighbors.append(&mut neighbors.clone());
+            sections[section].neighbors.extend_from_slice(&neighbors);
         }
     }
     for (i, section) in sections.iter_mut().enumerate() {
@@ -79,4 +80,44 @@ pub fn expand_bundled_faculty_preferences(criteria: &mut Vec<Criterion>) {
         }
     }
     *criteria = expanded;
+}
+
+/// Combine only after entropy balancing: authored requests keep their positions
+/// and individual prefix tests, while final scoring sees all effective bounds.
+pub fn group_interval_preferences(criteria: &mut Vec<Criterion>) {
+    let mut grouped = BTreeMap::new();
+    criteria.retain(|criterion| {
+        let Criterion::OwnedFacultyPreference(pref) = criterion else { return true };
+        let priority = pref.priority;
+        let (days, max_gap, bound) = match pref.kind {
+            FacultyPreferenceKind::GapTooShort { days_to_check, max_gap, duration } => {
+                (days_to_check, max_gap, DistributionInterval::GapTooShort { priority, duration })
+            }
+            FacultyPreferenceKind::GapTooLong { days_to_check, max_gap, duration } => {
+                (days_to_check, max_gap, DistributionInterval::GapTooLong { priority, duration })
+            }
+            FacultyPreferenceKind::ClusterTooLong { days_to_check, max_gap, duration } => {
+                (days_to_check, max_gap, DistributionInterval::ClusterTooLong { priority, duration })
+            }
+            _ => return true,
+        };
+        let (_, bounds) =
+            grouped.entry((pref.faculty, days.days, max_gap)).or_insert_with(|| (pref.sections.clone(), Vec::new()));
+        bounds.push(bound);
+        false
+    });
+
+    for ((faculty, days, max_gap_within_cluster), (sections, distribution_intervals)) in grouped {
+        criteria.push(Criterion::FacultyPreference {
+            faculty,
+            sections,
+            days_to_check: Days { days },
+            days_off: None,
+            evenly_spread: None,
+            no_room_switch: None,
+            too_many_rooms: None,
+            max_gap_within_cluster,
+            distribution_intervals,
+        });
+    }
 }

@@ -1,0 +1,32 @@
+Marmot
+======
+
+Marmot builds a university timetable for one term. Users describe offerings, teaching assignments, facilities, curriculum pressure, and faculty preferences. The server prepares those facts into scheduling activities. Search, SAT, and interactive editors operate on the same activities and scoring contract.
+
+Marmot evolves forward. Add backward compatibility or migration shims only with explicit direction or approval from the project owner.
+
+Binding specifications
+----------------------
+
+Preserve the semantics below across implementations. Change the applicable specification deliberately when changing behavior. Sections marked **target** describe accepted design awaiting implementation. Design notes in [the server scratchpad](doc/server.md) and [curriculum proposal](doc/curriculum-design.md) are provisional.
+
+| Specification                           | Responsibility |
+|-----------------------------------------|----------------|
+| [Input data graph](spec/input.md)       | Authored objects, identities, relationships and wire layouts |
+| [Processed data](spec/processed.md)     | Preparation, activity resolution, diagnostics and projection |
+| [Scoring](spec/scoring.md)              | Violations, domains, balancing and incremental evaluation |
+| [Authorization](spec/authorization.md)   | Cedar requests, policies and delegation |
+| [Transactions](spec/transactions.md)     | Atomic writes, reviewed effects and retry |
+| [Entropy](spec/entropy.md)               | Anti-entropy dataset, byte encoding and reconciliation |
+| [Server](spec/server.md)                 | Persistence, RPCs, publication and library boundaries |
+| [API](spec/api.md)                       | UI-facing session, inspection, drafts and placement operations |
+| [Miscellaneous](spec/misc.md)            | Input preparation practices, faculty chat and solver operations |
+
+Working layout
+--------------
+
+*   `src/` contains the Rust scheduling library, preparation, score evaluator, search and SAT engines, server and remote solver. `kissat/` supplies the native SAT backend. Run Rust formatting, Clippy, then affected tests with the applicable features.
+*   `proto/sync.proto` declares the internal messages and field numbers. `client/wasm/` and `client/` expose verified state and editing to browser and terminal consumers. Use `make -C client check` for client changes.
+*   `data/` stages the college research term and provides the gRPC seeder and report tools. `archive/` contains separate historical fixtures. Preserve term-specific provenance and exceptions when changing imports.
+*   `app/` is the standalone faculty coaching application with its own installed semester snapshots. `ui/` and `sheet/` produce viewer and spreadsheet outputs.
+*   Trace changes from authored input through preparation, scoring, publication and consumers as applicable. Keep natural keys at protocol boundaries and compact solver indices local to a prepared snapshot.

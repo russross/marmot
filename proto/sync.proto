@@ -233,11 +233,15 @@ message Change {
   Record after = 2;
   bool rename = 3;
 }
+message ScoreReview {
+  repeated sint32 expected_delta = 1;
+}
 message CommitRequest {
   bytes operation_id = 1;
   string term = 2;
   repeated Change changes = 3;
   SolveMetadata solve_metadata = 4;
+  ScoreReview score_review = 5;
 }
 
 // Local artifact written when a solver's final commit fails.

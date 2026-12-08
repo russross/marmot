@@ -225,7 +225,7 @@ fn display(error: impl std::fmt::Display) -> String {
 #[wasm_bindgen]
 pub fn encode_commit(term: String, operation_id: &[u8], changes: &str) -> Result<Vec<u8>> {
     let changes = serde_json::from_str(changes).map_err(display)?;
-    Ok(CommitRequest { operation_id: operation_id.to_vec(), term, changes, solve_metadata: None }.encode_to_vec())
+    Ok(CommitRequest { operation_id: operation_id.to_vec(), term, changes, solve_metadata: None, score_review: None }.encode_to_vec())
 }
 
 #[wasm_bindgen]

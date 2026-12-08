@@ -1,6 +1,7 @@
 use super::error::{Result, err};
 use super::input::*;
 use super::score::*;
+use std::collections::BTreeSet;
 
 // SAT Criterion types, mirroring the Python ConstraintType union
 #[derive(Debug, Clone)]
@@ -68,30 +69,13 @@ pub enum SatCriterion {
         priority: u8,
     },
 
-    // A gap between class clusters that is too long in a faculty member's schedule
-    FacultyGapTooLong {
+    // Each SAT level counts the intervals classified at that effective priority.
+    FacultyIntervals {
         faculty: usize,
         days_to_check: Days,
-        duration: Duration,
         max_gap_within_cluster: Duration,
-        priority: u8,
-    },
-
-    // A gap between class clusters that is too short in a faculty member's schedule
-    FacultyGapTooShort {
-        faculty: usize,
-        days_to_check: Days,
-        duration: Duration,
-        max_gap_within_cluster: Duration,
-        priority: u8,
-    },
-
-    // A cluster of classes that is too long in a faculty member's schedule
-    FacultyClusterTooLong {
-        faculty: usize,
-        days_to_check: Days,
-        duration: Duration,
-        max_gap_within_cluster: Duration,
+        direction: IntervalKind,
+        bounds: Vec<DistributionInterval>,
         priority: u8,
     },
 
@@ -124,9 +108,7 @@ impl SatCriterion {
             SatCriterion::FacultyEvenlySpread { priority, .. } => *priority,
             SatCriterion::FacultyNoRoomSwitch { priority, .. } => *priority,
             SatCriterion::FacultyTooManyRooms { priority, .. } => *priority,
-            SatCriterion::FacultyGapTooLong { priority, .. } => *priority,
-            SatCriterion::FacultyGapTooShort { priority, .. } => *priority,
-            SatCriterion::FacultyClusterTooLong { priority, .. } => *priority,
+            SatCriterion::FacultyIntervals { priority, .. } => *priority,
             SatCriterion::FacultyClusterTooShort { priority, .. } => *priority,
             SatCriterion::TimePatternMatch { priority, .. } => *priority,
         }
@@ -156,6 +138,40 @@ impl SatCriteria {
 
         // Add the criterion to the appropriate level
         self.criteria_by_priority[priority].push(criterion);
+    }
+
+    fn add_interval_bounds(
+        &mut self,
+        faculty: usize,
+        days_to_check: Days,
+        max_gap_within_cluster: Duration,
+        intervals: &[DistributionInterval],
+    ) {
+        for direction in [IntervalKind::ShortGap, IntervalKind::LongGap, IntervalKind::LongCluster] {
+            let mut priorities = BTreeSet::new();
+            let mut bounds = Vec::new();
+            for interval in intervals {
+                match (direction, interval) {
+                    (IntervalKind::ShortGap, DistributionInterval::GapTooShort { priority, .. })
+                    | (IntervalKind::LongGap, DistributionInterval::GapTooLong { priority, .. })
+                    | (IntervalKind::LongCluster, DistributionInterval::ClusterTooLong { priority, .. }) => {
+                        priorities.insert(*priority);
+                        bounds.push(interval.clone());
+                    }
+                    _ => {}
+                }
+            }
+            for priority in priorities {
+                self.add_criterion(SatCriterion::FacultyIntervals {
+                    faculty,
+                    days_to_check,
+                    max_gap_within_cluster,
+                    direction,
+                    bounds: bounds.clone(),
+                    priority,
+                });
+            }
+        }
     }
 
     // Convert Input into SatCriteria
@@ -255,36 +271,18 @@ impl SatCriteria {
                         });
                     }
 
-                    // Process distribution intervals
+                    criteria.add_interval_bounds(
+                        *faculty,
+                        *days_to_check,
+                        *max_gap_within_cluster,
+                        distribution_intervals,
+                    );
+                    // Cluster bounds retain their own occurrence and waiver rules.
                     for interval in distribution_intervals {
                         match interval {
-                            DistributionInterval::GapTooLong { priority, duration } => {
-                                criteria.add_criterion(SatCriterion::FacultyGapTooLong {
-                                    faculty: *faculty,
-                                    days_to_check: *days_to_check,
-                                    duration: *duration,
-                                    max_gap_within_cluster: *max_gap_within_cluster,
-                                    priority: *priority,
-                                });
-                            }
-                            DistributionInterval::GapTooShort { priority, duration } => {
-                                criteria.add_criterion(SatCriterion::FacultyGapTooShort {
-                                    faculty: *faculty,
-                                    days_to_check: *days_to_check,
-                                    duration: *duration,
-                                    max_gap_within_cluster: *max_gap_within_cluster,
-                                    priority: *priority,
-                                });
-                            }
-                            DistributionInterval::ClusterTooLong { priority, duration } => {
-                                criteria.add_criterion(SatCriterion::FacultyClusterTooLong {
-                                    faculty: *faculty,
-                                    days_to_check: *days_to_check,
-                                    duration: *duration,
-                                    max_gap_within_cluster: *max_gap_within_cluster,
-                                    priority: *priority,
-                                });
-                            }
+                            DistributionInterval::GapTooLong { .. }
+                            | DistributionInterval::GapTooShort { .. }
+                            | DistributionInterval::ClusterTooLong { .. } => {}
                             DistributionInterval::ClusterTooShort { priority, duration } => {
                                 criteria.add_criterion(SatCriterion::FacultyClusterTooShort {
                                     faculty: *faculty,
@@ -369,31 +367,28 @@ impl SatCriteria {
                             });
                         }
                         FacultyPreferenceKind::GapTooLong { days_to_check, duration, max_gap } => {
-                            criteria.add_criterion(SatCriterion::FacultyGapTooLong {
+                            criteria.add_interval_bounds(
                                 faculty,
-                                days_to_check: *days_to_check,
-                                duration: *duration,
-                                max_gap_within_cluster: *max_gap,
-                                priority,
-                            });
+                                *days_to_check,
+                                *max_gap,
+                                &[DistributionInterval::GapTooLong { priority, duration: *duration }],
+                            );
                         }
                         FacultyPreferenceKind::GapTooShort { days_to_check, duration, max_gap } => {
-                            criteria.add_criterion(SatCriterion::FacultyGapTooShort {
+                            criteria.add_interval_bounds(
                                 faculty,
-                                days_to_check: *days_to_check,
-                                duration: *duration,
-                                max_gap_within_cluster: *max_gap,
-                                priority,
-                            });
+                                *days_to_check,
+                                *max_gap,
+                                &[DistributionInterval::GapTooShort { priority, duration: *duration }],
+                            );
                         }
                         FacultyPreferenceKind::ClusterTooLong { days_to_check, duration, max_gap } => {
-                            criteria.add_criterion(SatCriterion::FacultyClusterTooLong {
+                            criteria.add_interval_bounds(
                                 faculty,
-                                days_to_check: *days_to_check,
-                                duration: *duration,
-                                max_gap_within_cluster: *max_gap,
-                                priority,
-                            });
+                                *days_to_check,
+                                *max_gap,
+                                &[DistributionInterval::ClusterTooLong { priority, duration: *duration }],
+                            );
                         }
                         FacultyPreferenceKind::ClusterTooShort { days_to_check, duration, max_gap } => {
                             criteria.add_criterion(SatCriterion::FacultyClusterTooShort {

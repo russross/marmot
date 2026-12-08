@@ -61,25 +61,46 @@ pub struct TimeSlotPlacement {
 
 impl Schedule {
     pub fn new(input: &Input) -> Self {
-        let mut placements = Vec::new();
-        let mut score = Score::new();
-        let unplaced_score = Score::new() + LEVEL_FOR_UNPLACED_SECTION;
-        for _ in 0..input.sections.len() {
-            placements.push(Placement { time_slot: None, room: None, score: unplaced_score });
-            score += LEVEL_FOR_UNPLACED_SECTION;
-        }
+        let mut schedule = Schedule {
+            placements: vec![Placement { time_slot: None, room: None, score: Score::new() }; input.sections.len()],
+            room_placements: vec![RoomPlacements { used_time_slots: Vec::new() }; input.rooms.len()],
+            penalties: vec![Vec::new(); input.criteria.len()],
+            score: Score::new(),
+            optimum_score_prefix: Vec::new(),
+        };
+        schedule.rescore(input);
+        schedule
+    }
 
-        let mut room_placements = Vec::new();
-        for _ in 0..input.rooms.len() {
-            room_placements.push(RoomPlacements { used_time_slots: Vec::new() });
+    /// Rebuild global and local scores from placements, independently of the
+    /// reverse dependency index. Even an empty timetable can violate a rule.
+    pub fn rescore(&mut self, input: &Input) {
+        self.score = Score::new();
+        for placement in &mut self.placements {
+            placement.score = Score::new();
+            if placement.time_slot.is_none() {
+                placement.score += LEVEL_FOR_UNPLACED_SECTION;
+                self.score += LEVEL_FOR_UNPLACED_SECTION;
+            }
         }
-
-        let mut penalties = Vec::new();
-        for _ in 0..input.criteria.len() {
-            penalties.push(Vec::new());
+        for (criterion, rule) in input.criteria.iter().enumerate() {
+            let penalties = rule.check(input, self);
+            self.record_penalties(criterion, rule, penalties);
         }
+    }
 
-        Schedule { placements, room_placements, penalties, score, optimum_score_prefix: Vec::new() }
+    fn record_penalties(&mut self, criterion: usize, rule: &Criterion, penalties: Vec<Penalty>) {
+        if !penalties.is_empty() {
+            let mut delta = Score::new();
+            for penalty in &penalties {
+                delta += penalty.get_priority();
+            }
+            self.score += delta;
+            for section in rule.placement_domain() {
+                self.placements[section].score += delta;
+            }
+        }
+        self.penalties[criterion] = penalties;
     }
 
     pub fn is_placed(&self, section: usize) -> bool {
@@ -395,7 +416,7 @@ fn clear_penalties_for_criteria(input: &Input, schedule: &mut Schedule, criteria
 
         // and from all affected sections
         // (including unplaced sections)
-        for section in input.criteria[criterion].get_culpable_sections() {
+        for section in input.criteria[criterion].placement_domain() {
             schedule.placements[section].score -= delta;
         }
     }
@@ -425,26 +446,7 @@ fn compute_penalties_for_criteria(input: &Input, schedule: &mut Schedule, criter
         assert!(schedule.penalties[criterion].is_empty());
 
         let penalties = input.criteria[criterion].check(input, schedule);
-        if penalties.is_empty() {
-            continue;
-        }
-
-        // merge the scores
-        let mut delta = Score::new();
-        for penalty in &penalties {
-            delta += penalty.get_priority();
-        }
-
-        // apply to the global score
-        schedule.score += delta;
-
-        // apply to any culpable sections
-        // (including unplaced sections)
-        for section in input.criteria[criterion].get_culpable_sections() {
-            schedule.placements[section].score += delta;
-        }
-
-        schedule.penalties[criterion] = penalties;
+        schedule.record_penalties(criterion, &input.criteria[criterion], penalties);
     }
 }
 

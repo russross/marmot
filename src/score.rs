@@ -96,7 +96,7 @@ pub enum FacultyPreferenceKind {
     TimePatternMatch { sections: Vec<usize> },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum DistributionInterval {
     GapTooShort { priority: u8, duration: Duration },
     GapTooLong { priority: u8, duration: Duration },
@@ -104,7 +104,37 @@ pub enum DistributionInterval {
     ClusterTooLong { priority: u8, duration: Duration },
 }
 
-// a single change to the score due to a section's placement
+/// Compare an observed duration against every bound of the same kind. Exact
+/// equality satisfies a bound. The strongest applicable rank wins ties.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntervalKind {
+    ShortGap,
+    LongGap,
+    LongCluster,
+}
+
+impl IntervalKind {
+    pub fn priority(self, bounds: &[DistributionInterval], actual: Duration) -> Option<u8> {
+        bounds
+            .iter()
+            .filter_map(|bound| match (self, bound) {
+                (Self::ShortGap, DistributionInterval::GapTooShort { priority, duration }) if actual < *duration => {
+                    Some(*priority)
+                }
+                (Self::LongGap, DistributionInterval::GapTooLong { priority, duration }) if actual > *duration => {
+                    Some(*priority)
+                }
+                (Self::LongCluster, DistributionInterval::ClusterTooLong { priority, duration })
+                    if actual > *duration =>
+                {
+                    Some(*priority)
+                }
+                _ => None,
+            })
+            .min()
+    }
+}
+
 #[derive(Clone)]
 pub enum Penalty {
     SoftConflict {
@@ -328,9 +358,18 @@ impl ops::SubAssign<u8> for Score {
     }
 }
 
-impl Criterion {
-    pub fn get_culpable_sections(&self) -> Vec<usize> {
-        match self {
+/// Placement dependencies and the local timetable sampled for preference balancing.
+pub trait CriterionDomain {
+    fn placement_domain(&self) -> Vec<usize>;
+
+    fn balancing_domain(&self, _input: &Input) -> Vec<usize> {
+        self.placement_domain()
+    }
+}
+
+impl CriterionDomain for Criterion {
+    fn placement_domain(&self) -> Vec<usize> {
+        let mut domain = match self {
             Criterion::SoftConflict { sections, .. } => sections.to_vec(),
 
             Criterion::AntiConflict { single, group, .. } => {
@@ -349,8 +388,31 @@ impl Criterion {
 
             Criterion::SharedDayOffPreference { sections, .. } => sections.clone(),
 
-            Criterion::OwnedFacultyPreference(preference) => preference.sections.clone(),
+            Criterion::OwnedFacultyPreference(preference) => match &preference.kind {
+                FacultyPreferenceKind::AvoidRooms { section, .. }
+                | FacultyPreferenceKind::AvoidTimeSlots { section, .. } => vec![*section],
+                FacultyPreferenceKind::TimePatternMatch { sections } => sections.clone(),
+                _ => preference.sections.clone(),
+            },
+        };
+        domain.sort_unstable();
+        domain.dedup();
+        domain
+    }
+
+    fn balancing_domain(&self, input: &Input) -> Vec<usize> {
+        // Each ranked list is sampled on its owner's full timetable. Reciprocal
+        // lists combine those samples at their shared preference tier.
+        match self {
+            Criterion::OwnedFacultyPreference(preference) => input.faculty[preference.faculty].sections.clone(),
+            _ => self.placement_domain(),
         }
+    }
+}
+
+impl Criterion {
+    pub fn get_culpable_sections(&self) -> Vec<usize> {
+        self.placement_domain()
     }
 
     pub fn check(&self, input: &Input, schedule: &Schedule) -> Vec<Penalty> {
@@ -578,72 +640,39 @@ impl Criterion {
                             .collect();
                         let gaps: Vec<Duration> = clusters.windows(2).map(|pair| pair[1].0 - pair[0].1).collect();
 
-                        // sort clusters shortest to longest so too_short_okay will skip the
-                        // singleton and not a legit problem
+                        // The shortest cluster consumes each minimum-length request's
+                        // daily waiver. Upper bounds charge only the strongest rank.
                         clusters.sort_unstable_by_key(|elt| elt.1 - elt.0);
-
-                        // ignore one too-short cluster per day
-                        let mut too_short_okay = true;
-                        for &(start_time, end_time) in &clusters {
+                        for (index, &(start_time, end_time)) in clusters.iter().enumerate() {
                             let actual = end_time - start_time;
-                            for interval in distribution_intervals {
-                                match *interval {
-                                    DistributionInterval::ClusterTooShort { priority, duration } => {
-                                        if actual < duration {
-                                            if too_short_okay {
-                                                too_short_okay = false;
-                                            } else {
-                                                penalties.push(Penalty::ClusterTooShort {
-                                                    priority,
-                                                    faculty: *faculty,
-                                                    duration: actual,
-                                                });
-                                            }
-                                        }
-                                    }
-                                    DistributionInterval::ClusterTooLong { priority, duration }
-                                        if actual > duration =>
+                            if let Some(priority) = IntervalKind::LongCluster.priority(distribution_intervals, actual) {
+                                penalties.push(Penalty::ClusterTooLong {
+                                    priority,
+                                    faculty: *faculty,
+                                    duration: actual,
+                                });
+                            }
+                            if index > 0 {
+                                for interval in distribution_intervals {
+                                    if let DistributionInterval::ClusterTooShort { priority, duration } = *interval
+                                        && actual < duration
                                     {
-                                        penalties.push(Penalty::ClusterTooLong {
+                                        penalties.push(Penalty::ClusterTooShort {
                                             priority,
                                             faculty: *faculty,
                                             duration: actual,
                                         });
                                     }
-                                    _ => {}
                                 }
                             }
                         }
 
                         for &actual in &gaps {
-                            let mut too_short_priority = u8::MAX;
-                            let mut too_long_priority = u8::MAX;
-                            for interval in distribution_intervals {
-                                match *interval {
-                                    DistributionInterval::GapTooShort { priority, duration } => {
-                                        if actual < duration {
-                                            too_short_priority = std::cmp::min(priority, too_short_priority);
-                                        }
-                                    }
-                                    DistributionInterval::GapTooLong { priority, duration } if actual > duration => {
-                                        too_long_priority = std::cmp::min(priority, too_long_priority);
-                                    }
-                                    _ => {}
-                                }
+                            if let Some(priority) = IntervalKind::ShortGap.priority(distribution_intervals, actual) {
+                                penalties.push(Penalty::GapTooShort { priority, faculty: *faculty, duration: actual });
                             }
-                            if too_short_priority < u8::MAX {
-                                penalties.push(Penalty::GapTooShort {
-                                    priority: too_short_priority,
-                                    faculty: *faculty,
-                                    duration: actual,
-                                });
-                            }
-                            if too_long_priority < u8::MAX {
-                                penalties.push(Penalty::GapTooLong {
-                                    priority: too_long_priority,
-                                    faculty: *faculty,
-                                    duration: actual,
-                                });
+                            if let Some(priority) = IntervalKind::LongGap.priority(distribution_intervals, actual) {
+                                penalties.push(Penalty::GapTooLong { priority, faculty: *faculty, duration: actual });
                             }
                         }
                     }

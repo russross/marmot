@@ -3,7 +3,7 @@ Spring 2027 dry-run review
 
 This is the decision register for department chairs and the college scheduling administrator. The posted schedule is evidence of actual practice; catalog worksheets and descriptions supply degree requirements, not a complete description of which students take courses together. Import rules are provisional inferences. A consistent rule can still produce an inappropriate constraint, so review the resulting meetings and conflicts as well as the rule itself.
 
-`AGENTS.md` describes the input pipeline; `../NOTES.md` describes current behavior and separate future design proposals. The Python input files and `schema.sql` determine the current model. Archives are reference material, not current departmental approval. No questions below have been answered by chairs unless explicitly marked as a confirmed correction.
+The [input graph](../spec/input.md) and [processing rules](../spec/processed.md) describe the scheduling data. The Python input files and `schema.sql` determine the current model. Archives are reference material, not current departmental approval. No questions below have been answered by chairs unless explicitly marked as a confirmed correction.
 
 
 Administrator decisions
@@ -181,7 +181,7 @@ Confirmed corrections and regression requirements
 -------------------------------------------------
 
 *   CS 1410-02 (CRN 20596) is MW 15:00–16:15, `MW1500+75`. The CSV's previous MWF entry was a confirmed typo, not an unusual instructional pattern. `computingfaculty.py` already supplies the corrected pattern through its allowed time group.
-*   Cross-listings must retain original course/section identities through program reductions, prerequisite exclusions, and choice-count discounts. Only then merge surviving relationships onto representative physical meetings, discard self-pairs, and export each pair once. Representative selection must not alter curriculum pressure. The ECE/MTRN capstone regression is covered alongside all four rule shapes, listing-local reductions, discounts, department normalization, and representative independence in `test_dry_run.py` and documented in `AGENTS.md`/`../NOTES.md`.
+*   Cross-listings must retain original course/section identities through program reductions, prerequisite exclusions, and choice-count discounts. Only then merge surviving relationships onto representative physical meetings, discard self-pairs, and export each pair once. Representative selection must not alter curriculum pressure. The ECE/MTRN capstone regression is covered alongside all four rule shapes, listing-local reductions, discounts, department normalization, and representative independence in `test_dry_run.py` and documented in the [processed graph specification](../spec/processed.md).
 *   Broad elective omissions and separate Biotechnology track groups are input-policy corrections in this pass. The judgment table preserves the reasons for chair review. They do not establish a new solver optimum or resolve requirement-level availability.
 
 

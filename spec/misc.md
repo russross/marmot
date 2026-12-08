@@ -1,5 +1,22 @@
-Marmot faculty timetabling chat
-===============================
+Miscellaneous semantics
+=======================
+
+Import and report workflow
+--------------------------
+
+Stage ordered declarations in memory. Keep original listing identities, credit values, formats, rotation and workload data through import even for unscheduled offerings. The staging schema and Python builder provide the term-authoring API. Send one seed through gRPC. Report consumers read a verified snapshot. The viewer scores the projected placement and the sheet formatter and posted comparison resolve listings back to their meeting and registration identities.
+
+The college dry run in `data/` and the archived Computing captures serve different purposes. Keep historical semester source and provenance separate. `data/QUESTIONS.md` is the chair decision register. Unreviewed imports are provisional. Use posted subject files, exclude zero-capacity postings, preserve explicit times for external offerings, and infer liberal weekly availability and defensible room groups. Avoid creating preferences on behalf of instructors. Preserve narrow room restrictions for specialized labs. Identify SI by attributes and weekly minutes against credits, retain documented manual exceptions, and represent SI as a separate faculty-free meeting. Build program pressure from reviewed worksheets. Record elective pool inclusion and omission decisions for review. Current weekly overlaps can conservatively conflict across half-term blocks.
+
+Solver operation
+----------------
+
+SAT minimizes the lexicographic score by bounding violations per level while preserving bounds at earlier levels. Priority zero requires zero violations. Probe order, totalizer leaf ordering, and room-conflict encoding preserve feasibility and scores. A feasible result at a positive minimum hint does not prove that smaller bounds are impossible. Publish only the proven prefix. Search maintains criterion and section score caches, uses move logs for undo, and accounts for every displaced section. Solver runs start from immutable input and keep candidates local until publication. Compare optimization variants on the same fixture, placement and scoring policy.
+
+Faculty chat
+------------
+
+The following contracts apply to the standalone app and its installed semester data.
 
 Purpose
 -------
@@ -198,9 +215,85 @@ Engineering contract
     installer, snapshot model, prompt/tools, validation, renderer, persistence, stream,
     client, and tests as applicable.
 
-Authoritative supporting documents
-----------------------------------
+Data structures
+---------------
 
-`README.md` contains setup, checks, and operator commands. `ARCHITECTURE.md` describes the
-current component/data flow and key interfaces. Source code remains authoritative for
-implementation details; this file is authoritative for product intent and invariants.
+`data/spring-2027.json` is the deployable `Semester` snapshot:
+
+-   `Faculty` holds the most recent historical baseline availability, immutable
+    department-approved unavailable slots, and two ordered `PreferenceHistory` records.
+    Current sections, setup calls, and preferences are empty in the installed Spring 2027
+    record. Each history record distinguishes an absent/new faculty member from a present
+    faculty member with no preference snippet and retains historical section setups for
+    course-specific inference.
+-   `FacultySection` holds the effective allowed room and time tags used for validation and
+    explanation.
+-   `SectionSetup` preserves whether the current input used
+    `make_faculty_section(...)` or `assign_faculty_to_existing_section(...)` and preserves
+    its ordered tag arguments for canonical output.
+-   `Room`, `TimeSlot`, tag maps, `Course`, `Program`, and `Conflict` provide the installed
+    constraint and curriculum vocabulary. Courses include their catalog credit range,
+    scheduling policy, and any exceptional weekly contact-minute requirement.
+-   `FacultySubmission` is the complete save boundary, not a patch over the workbook. Its
+    `ProposedSection` records every course, setup method, scheduling mode, allowed room/time
+    tags, and variable credit value. It also contains assignment-change reasons, ordered
+    preferences, university-related hard unavailability, coordination notes, and decision
+    summary items labeled as faculty input, inference, or source evidence. Workbook and
+    saved-artifact revisions prevent stale writes.
+-   `SpreadsheetAssignment` represents one decoded workbook row. `CurrentAssignment`
+    preserves its source row, title, note, resolved isolated section name, inferred setup
+    source, room/time tags, and explicit issues. `FacultyContext` combines those live rows
+    with historical identity, availability, and preference history.
+
+Data flow
+---------
+
+1.  `scripts/install_semester.py` gathers the current curriculum from a verified server snapshot and Fall 2026
+    and Spring 2026 faculty sources into one snapshot. It never reads a Spring 2027
+    `computingfaculty.py`. This is the only workflow that reads the wider Marmot tree.
+2.  `SemesterRepository.load(path)` strictly validates that snapshot during server startup.
+3.  `AssignmentWorkbookClient.fetch()` downloads the Spring 2027 XLSX for every
+    assignment-bearing tool call. The parser bounds the download and XML-part sizes,
+    rejects unsafe XML, locates the exact seven-column header, excludes fully struck-out
+    assignment rows, and ignores unrelated or incomplete planning rows. Each remaining
+    valid assignment retains its notes. Name resolution prefers exact historical identity,
+    then an unambiguous surname match. Missing section numbers receive deterministic
+    isolated-input numbers and an explicit warning. Course constraints are inferred from
+    the same-season historical setup when unambiguous, then from the other historical term.
+    A SHA-256 content revision identifies the exact workbook used for each context.
+4.  `POST /api/chat` receives assistant-ui messages and passes them with the system prompt
+    and server-owned tool schemas to `OpenRouterAgent.stream(...)`. Tool schemas use a
+    provider-neutral JSON Schema subset: references are inlined, nullable fields are
+    optional, and provider-specific strict-output and union keywords are omitted.
+5.  `OpenRouterAgent` incrementally parses OpenRouter SSE chunks, executes complete model
+    tool calls through `ToolService`, and yields typed text/tool/message events. The route
+    maps those events to assistant-ui frames. Request, tool, response, and error records
+    are appended through `SessionLog` at their complete semantic boundaries.
+6.  `load_faculty_workspace` downloads and resolves the workbook once, then returns that
+    coherent assignment revision with the saved typed draft and its revision, both history
+    records, relevant course metadata, and discrepancies. Live discrepancies are reported
+    without mutating the saved draft.
+7.  `save_faculty_submission` re-downloads assignments and rejects stale workbook or saved
+    revisions. It converts the flat model-facing preference shape into the canonical
+    discriminated preference types, normalizes silent defaults, validates the complete
+    submission, and renders the canonical Python. Contact-minute checks expand every
+    allowed time tag and use exact section credits plus installed course exceptions.
+8.  `PreferenceStore.save(...)` embeds the typed submission in comments, writes a temporary
+    file, and atomically replaces `runtime/preferences/<faculty-slug>.py`. Identical saves
+    are no-ops. Validation failures leave the prior artifact untouched.
+
+Save semantics
+--------------
+
+The model never writes Python directly. It submits a complete typed working draft. The
+server preserves the resolved faculty identity, standard availability, and installed
+department-approved unavailable slots. It infers fixed catalog credits, silently chooses
+the minimum for unscheduled variable-credit sections when omitted, and requires an explicit
+value for scheduled variable-credit sections. Shared sections obtain their credit from the
+section creator.
+
+The initial inferred draft and each actionable revision are saved automatically before the
+assistant describes them. The artifact separates faculty statements, inferences, and source
+notes for audit. Faculty edit only their own draft; cross-faculty requests remain coordination
+comments for the merge. There is intentionally no login or authorization layer for this
+firewall-only deployment.

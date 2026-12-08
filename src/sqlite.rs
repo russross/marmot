@@ -47,7 +47,6 @@ pub fn load_input(db_path: &str, departments: &[String], show_faculty_preference
     expand_bundled_faculty_preferences(&mut criteria);
     load_owned_room_time_preferences(
         &db,
-        &faculty,
         &faculty_index,
         &section_index,
         &room_index,
@@ -61,6 +60,7 @@ pub fn load_input(db_path: &str, departments: &[String], show_faculty_preference
     let mut input = Input { term_name, rooms, time_slots, faculty, sections, criteria, time_slot_conflicts };
     rebalance_faculty_preferences(&mut input, show_faculty_preference_priorities)?;
     merge_shared_day_off_preferences(&mut input.criteria)?;
+    crate::preparation::group_interval_preferences(&mut input.criteria);
     compute_neighbors(&mut input.sections, &input.criteria);
 
     Ok(input)
@@ -69,7 +69,6 @@ pub fn load_input(db_path: &str, departments: &[String], show_faculty_preference
 #[allow(clippy::too_many_arguments)]
 fn load_owned_room_time_preferences(
     db: &Connection,
-    faculty_list: &[Faculty],
     faculty_index: &HashMap<String, usize>,
     section_index: &HashMap<String, usize>,
     room_index: &HashMap<String, usize>,
@@ -98,7 +97,7 @@ fn load_owned_room_time_preferences(
             if let Some((old_faculty, old_section, old_priority, rooms)) = current.take() {
                 criteria.push(Criterion::OwnedFacultyPreference(FacultyPreference {
                     faculty: old_faculty,
-                    sections: faculty_list[old_faculty].sections.clone(),
+                    sections: vec![old_section],
                     stated_priority: old_priority,
                     priority: old_priority,
                     kind: FacultyPreferenceKind::AvoidRooms { section: old_section, rooms },
@@ -111,7 +110,7 @@ fn load_owned_room_time_preferences(
     if let Some((faculty, section, priority, rooms)) = current {
         criteria.push(Criterion::OwnedFacultyPreference(FacultyPreference {
             faculty,
-            sections: faculty_list[faculty].sections.clone(),
+            sections: vec![section],
             stated_priority: priority,
             priority,
             kind: FacultyPreferenceKind::AvoidRooms { section, rooms },
@@ -138,7 +137,7 @@ fn load_owned_room_time_preferences(
             if let Some((old_faculty, old_section, old_priority, time_slots)) = current.take() {
                 criteria.push(Criterion::OwnedFacultyPreference(FacultyPreference {
                     faculty: old_faculty,
-                    sections: faculty_list[old_faculty].sections.clone(),
+                    sections: vec![old_section],
                     stated_priority: old_priority,
                     priority: old_priority,
                     kind: FacultyPreferenceKind::AvoidTimeSlots { section: old_section, time_slots },
@@ -151,7 +150,7 @@ fn load_owned_room_time_preferences(
     if let Some((faculty, section, priority, time_slots)) = current {
         criteria.push(Criterion::OwnedFacultyPreference(FacultyPreference {
             faculty,
-            sections: faculty_list[faculty].sections.clone(),
+            sections: vec![section],
             stated_priority: priority,
             priority,
             kind: FacultyPreferenceKind::AvoidTimeSlots { section, time_slots },

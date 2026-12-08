@@ -1,0 +1,85 @@
+Client session API
+==================
+
+The browser UI and terminal use the same public session. The library owns the model and controller, including synchronized state, relationships, optimistic writes, and observable results. Exact exported signatures live in [index.ts](../client/index.ts).
+
+API reference
+-------------
+
+Import the public API from `client/index.ts`, or import `connect` from the deployed browser module. The exported TypeScript types are the source for exact signatures.
+
+| API                                | Behavior                                                                                                                                             |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connect(endpoint, { signal? })`   | Loads WASM, bulk-loads and verifies one snapshot, and starts following updates. Rejects on initial load failure. The optional signal closes the session. |
+| `session.summary()`                | Returns term identity, root, total counts, and placement state. `term` and `unplaced` can be null. This summary covers the full term.                  |
+| `session.connection`               | Reports `ready`, `reconnecting` with a message, or `closed`. Reads during reconnection and after close use the last verified snapshot.                 |
+| `session.scopes()`                 | Lists valid scope descriptors for the current term. Each session starts in college scope.                                                              |
+| `session.scope`                    | Returns the currently selected scope.                                                                                                                 |
+| `session.selectScope(scope)`       | Selects an exact descriptor from `scopes()`. An unavailable scope throws. If a selected scope is later removed, scoped queries return no rows until a new scope is selected. |
+| `session.inspect({ kind, terms? })` | Returns a synchronous scoped inspection of the current snapshot. An empty term list matches all rows of that kind.                                    |
+| `session.watchInspection(query, listener)` | Calls the listener immediately and when the visible result changes after synchronization or a scope switch. Returns an unsubscribe function.     |
+| `session.subscribe(listener)`      | Observes later `connection`, `scope`, and `update` events. Read getters or call `summary()` for initial values. Returns an unsubscribe function.      |
+| `session.close()`                  | Aborts the watcher and pending network work, sends a closed event, releases WASM cache memory, and ends subscriptions. Repeated calls are safe.        |
+
+`kinds` lists the supported query kinds. `scopeLabel(scope)` returns a display label. Use the complete scope descriptor as selection state because labels can coincide.
+
+Every `Inspection` contains an opaque stable `key`, a `summary`, `details` with `label` and `values`, and `related` groups with a `label` and items. A related item contains only `key` and `summary`. Use keys for rendering identity. A natural-key rename changes the key. Treat labels and summary text as presentation. Render them as text and use the structured relationship groups for layout. Do not parse summaries to infer a section's scheduling state, permissions, or identity.
+
+A `SessionEvent` with type `update` contains the new summary and the observed changes. Each change has an `action`, a record kind, and a diagnostic location. These events support status and troubleshooting. Views should subscribe with `watchInspection` and replace their rendered result as a unit. The data and inspection index already reflect the new published root when callbacks run.
+
+
+UI workflow
+-----------
+
+1.  Open one session for the term view. Display the connecting screen until `connect` resolves. Use an abort signal if navigation can cancel startup. Handle failure at this boundary.
+2.  Populate the scope picker from `session.scopes()`. Pass the chosen descriptor to `selectScope`. Refresh picker choices after an update. Keep the current selection visible when it disappears so the user can choose where to go next.
+3.  Start an inspection subscription for the selected screen and search terms. Render the supplied rows in the callback. When the screen or search terms change, dispose of its previous subscription and register the new query.
+4.  Subscribe to connection events for the status display. Keep rendering the last result during reconnection. Leave fetches, root comparisons, cache invalidation, and data replacement to the session.
+5.  Unsubscribe when each screen is removed. Close the session when leaving the term view.
+
+    const session = await connect("/timetable-rpc");
+    const unsubscribe = session.watchInspection(
+        { kind: "courses", terms: ["cs", "2810"] },
+        renderCourses,
+    );
+
+Later, query subscriptions can support purpose-built views for work such as choosing a section or previewing a move. Those will require typed scheduling results beyond the inspection row format.
+
+
+Inspection scopes
+-----------------
+
+*   **College** includes all term records represented by the inspection kinds.
+*   **Department** includes its courses, sections, faculty, programs, and their owned conflict sets.
+*   **Program** includes its conflict sets and the courses and sections those sets name, including referenced records in other departments. A course selector includes all its sections. A section selector includes that section and its course. Faculty teaching the resulting sections are available in this view.
+*   **Faculty** includes that person, their assigned sections and the courses of those sections. Shared cross-listed and supplemental meetings follow their teaching relationships.
+*   All scopes include term metadata and the shared rooms, times, tags, buildings, and course formats directly used by visible records. Related summaries use the same scope as top-level rows. Prepared pair conflicts are visible within a scope when both sections are present.
+
+These are provisional inspection rules. All scope descriptors are selectable and the session holds the complete dataset. Authorization is a later server and client policy.
+
+
+Input editing API
+-----------------
+
+| API                            | Behavior |
+| ------------------------------ | -------- |
+| `session.readInput(ref)`       | Returns the typed editable value including any staged changes. Absence is `undefined`. |
+| `session.editInput(write)`     | Accepts a typed `add`, `edit`, `delete`, or `rename`. Automatically commits outside a batch. |
+| `session.begin()`              | Opens one batch in the selected scope. Close the draft before changing scope. |
+| `session.preview()`            | Returns the current draft state, captured before, proposed after, synchronized current value, and stale flags, or `null`. |
+| `session.refresh(ref?)`        | Syncs, then acknowledges observed overlaps on one entry or all entries. Returns the stale entries as they appeared before refreshing. |
+| `session.commit()`             | Submits the captured group as one optimistic write. A rejection leaves it pending. |
+| `session.rollback(ref?)`       | Withdraws one entry or discards the entire draft. |
+
+Pass an `InputRef` with `kind` and its exact natural `key`. A `conflict_group` reference also carries `department` and `program`. For an edit, supply named fields in the patch. For example, a section faculty assignment writes the section's entire instructor list. Availability windows and preference lists are complete logical values, so opening two editors for the same list still addresses one optimistic before-value. For repeated updates to an existing entry, the library builds on its staged after-value and retains the before-value captured on its first edit. A staged rename remains addressed by the original key up to commit.
+
+Use `draft` session events to render the draft state and `stale` events to bring a new overlap to the user's attention. `watchInspection` continues to report the verified data, while `readInput` and the draft preview expose pending edits. In a form that needs an explicit Save, open a batch before sending edits as the user changes values. Render the preview for review. Offer the user a choice to refresh the captured before-value or withdraw the edit. Refresh keeps the complete desired value, including fields the other client changed. A delete already reflected in the synchronized base or an after-value already present is dropped on refresh. An occupied rename destination must be resolved before refreshing the rename.
+
+A rejected single edit remains available for refresh, retry, or rollback. An indeterminate transport failure freezes the draft; retrying `commit()` sends the same operation ID and request bytes. Processing and synchronization continue through the normal update path if the server had accepted the first attempt.
+
+Until authorization is implemented, college can edit all supported inputs. Departments edit their courses, sections, faculty, programs, affiliated preferences and availability, and conflict inputs they own. Programs edit their own conflict sets. Faculty edit their own profile, availability, and preferences. Shared resources stay under college editing. These editing rules are narrower than inspection, which includes related records for context. Term seeding remains the importer's responsibility. Placement edits are outside this API.
+
+Placement and policy operations
+-------------------------------
+
+**Target.** A typed move preview returns the candidate assignment, every displaced activity, resulting score delta, eligibility and authorization results. Grabbing or hovering is read-only. Applying a preview adds its exact writes to a reversible draft. Revalidate the whole draft at commit and retain rejected work for review. A role switch cannot silently rebind pending writes. Expose bounded policy administration macros as session operations. UI code displays reasons and requests actions through the session. It never assembles Cedar policies, Merkle requests or solver constraints.

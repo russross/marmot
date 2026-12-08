@@ -49,6 +49,10 @@ impl SchedulingService {
     fn commit_request(&self, request: CommitRequest) -> Result<Root, Status> {
         let request_identity = request.encode_to_vec();
         let metadata = request.solve_metadata;
+        let review = request.score_review;
+        if review.as_ref().is_some_and(|review| review.expected_delta.len() != crate::score::PRIORITY_LEVELS) {
+            return Err(Status::invalid_argument("score delta must have one count per priority"));
+        }
         let mut changes = Vec::new();
         let mut renames = Vec::new();
         for edit in request.changes {
@@ -72,7 +76,27 @@ impl SchedulingService {
                 &request.operation_id,
                 &changes,
                 &request_identity,
-                |_, records| {
+                |base, records| {
+                    // Start from proposed inputs and restore old assignments
+                    // before applying the same identity rewrites to both states.
+                    let baseline = if review.is_some() {
+                        if !records.contains_key(b"placement".as_slice())
+                            || (assignments.is_empty() && base.contains_key(b"placement".as_slice()))
+                        {
+                            return Err(invalid("score review requires a placement write"));
+                        }
+                        let mut baseline = records.clone();
+                        baseline.retain(|key, _| !key.starts_with(b"assignment/") && key != b"solve_metadata");
+                        baseline.extend(
+                            base.iter()
+                                .filter(|(key, _)| key.starts_with(b"assignment/"))
+                                .map(|(key, value)| (key.clone(), value.clone())),
+                        );
+                        cascade(&mut baseline, &renames)?;
+                        Some(prepare(&baseline, &BTreeSet::new())?)
+                    } else {
+                        None
+                    };
                     cascade(records, &renames)?;
                     let term = records
                         .get(b"term".as_slice())
@@ -96,6 +120,26 @@ impl SchedulingService {
                         records.remove(b"solve_metadata".as_slice());
                     }
                     let next = prepare(records, &assignments)?;
+                    if let (Some(review), Some(baseline)) = (review, baseline) {
+                        let before = published_score(&baseline)?;
+                        let after = published_score(&next)?;
+                        let delta: Vec<_> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+                        if delta != review.expected_delta {
+                            let changed: Vec<_> = delta
+                                .iter()
+                                .zip(&review.expected_delta)
+                                .enumerate()
+                                .filter(|(_, (actual, expected))| actual != expected)
+                                .map(|(priority, (actual, expected))| {
+                                    format!("{priority}: expected {expected}, actual {actual}")
+                                })
+                                .collect();
+                            return Err(CommitError::ScoreReview(format!(
+                                "placement score delta changed at {}",
+                                changed.join(", ")
+                            )));
+                        }
+                    }
                     // Store the validated form so a reverted input edit
                     // cannot revive a certificate that was invalidated.
                     if let Some(leaf) = next.snapshot().leaves.iter().find(|leaf| {
@@ -149,6 +193,7 @@ fn status(error: CommitError) -> Status {
             "before-values differ for {}",
             keys.iter().map(|key| String::from_utf8_lossy(key)).collect::<Vec<_>>().join(", ")
         )),
+        CommitError::ScoreReview(message) => Status::aborted(message),
         CommitError::Invalid(message) => Status::invalid_argument(message),
         CommitError::Storage(error) => {
             eprintln!("scheduling storage error: {error}");
@@ -1059,6 +1104,17 @@ fn validate_solve_metadata(
     Ok(())
 }
 
+fn published_score(published: &Published) -> Result<Vec<i32>, CommitError> {
+    for leaf in &published.snapshot().leaves {
+        if leaf.path.as_ref().is_some_and(|path| path.keys == [b"prepared".as_slice(), b"placement_score".as_slice()])
+            && let Value::PlacementScore(score) = decode(&leaf.value)?
+        {
+            return Ok(score.levels);
+        }
+    }
+    Err(invalid("missing placement score"))
+}
+
 fn add_placement_score(leaves: &mut Vec<Leaf>) -> Result<(), CommitError> {
     use crate::sync::wire::{PlacementScore, Snapshot};
 
@@ -1490,6 +1546,7 @@ mod tests {
         let (service, _) = SchedulingService::open(&database).unwrap();
         let submit = |operation: &[u8], values: Vec<Value>| CommitRequest {
             solve_metadata: None,
+            score_review: None,
             term: "Fall 2027".into(),
             operation_id: operation.to_vec(),
             changes: values
@@ -1557,6 +1614,7 @@ mod tests {
         let root = service
             .commit_request(CommitRequest {
                 solve_metadata: None,
+                score_review: None,
                 operation_id: b"seed".to_vec(),
                 term: "Fall 2027".into(),
                 changes: vec![crate::sync::wire::Change {

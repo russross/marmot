@@ -1,7 +1,7 @@
 use super::error::{Result, err};
 use super::input::{Days, Input, Time};
 use super::score::{
-    Criterion, FacultyPreference, FacultyPreferenceKind, MAX_PRIORITY, START_LEVEL_FOR_PREFERENCES,
+    Criterion, CriterionDomain, FacultyPreference, FacultyPreferenceKind, MAX_PRIORITY, START_LEVEL_FOR_PREFERENCES,
     faculty_teaching_days,
 };
 use super::solver::Schedule;
@@ -556,8 +556,7 @@ fn count_preference_prefixes(
     tiers: &[PreferenceTier],
     stats: &mut CountingStats,
 ) -> Result<Vec<DayHistogram>> {
-    let faculty = tiers[0].faculty;
-    let mut ordered_sections = input.faculty[faculty].sections.clone();
+    let mut ordered_sections = input.criteria[tiers[0].criteria[0]].balancing_domain(input);
     ordered_sections.sort_unstable_by_key(|&section| input.sections[section].time_slots.len());
     let mut schedule = Schedule::new(input);
     let mut counts: Vec<DayHistogram> = (0..=tiers.len()).map(|_| DayHistogram::new()).collect();
@@ -611,7 +610,7 @@ fn enumerate_time_assignments(
         if prefix > 0 && !tier_time_preferences_satisfied(input, &tiers[prefix - 1], schedule) {
             break;
         }
-        let room_count = count_room_assignments(input, tiers, prefix, schedule, room_cache, stats)?;
+        let room_count = count_room_assignments(input, tiers, prefix, ordered_sections, schedule, room_cache, stats)?;
         if room_count == 0 {
             break;
         }
@@ -639,12 +638,11 @@ fn count_room_assignments(
     input: &Input,
     tiers: &[PreferenceTier],
     prefix: usize,
+    sections: &[usize],
     schedule: &Schedule,
     cache: &mut HashMap<(usize, Vec<usize>), u64>,
     stats: &mut CountingStats,
 ) -> Result<u64> {
-    let faculty = tiers[0].faculty;
-    let sections = &input.faculty[faculty].sections;
     let mut allowed_rooms: Vec<Vec<usize>> = sections
         .iter()
         .map(|&section| input.sections[section].rooms.iter().map(|option| option.room).collect())
@@ -959,6 +957,43 @@ mod tests {
             priority,
             kind,
         })
+    }
+
+    #[test]
+    fn single_section_requests_have_local_scores_and_full_roster_balancing() {
+        use crate::preparation::compute_neighbors;
+        use crate::solver::{move_section, revert_move, speculative_move_section};
+
+        let mut input = shared_input();
+        input.criteria = vec![
+            preference(10, FacultyPreferenceKind::AvoidRooms { section: 0, rooms: vec![0] }),
+            preference(11, FacultyPreferenceKind::AvoidTimeSlots { section: 0, time_slots: vec![0] }),
+        ];
+        for section in &mut input.sections {
+            section.criteria.clear();
+            section.neighbors.clear();
+        }
+        compute_neighbors(&mut input.sections, &input.criteria);
+        assert_eq!(input.sections[0].criteria, [0, 1]);
+        assert!(input.sections[1].criteria.is_empty());
+        assert!(input.sections.iter().all(|section| section.neighbors.is_empty()));
+        for rule in &input.criteria {
+            assert_eq!(rule.placement_domain(), [0]);
+            assert_eq!(rule.balancing_domain(&input), [0, 1]);
+        }
+
+        // Evict the penalized section with a section outside its score domain.
+        let mut schedule = Schedule::new(&input);
+        move_section(&input, &mut schedule, 0, 0, &Some(0));
+        let before = schedule.score;
+        let delta = speculative_move_section(&input, &mut schedule, 1, 0, &Some(0));
+        let log = move_section(&input, &mut schedule, 1, 0, &Some(0));
+        assert_eq!(schedule.score.levels[10..12], [0, 0]);
+        assert_eq!(delta.levels[10..12], [-1, -1]);
+        assert!(!schedule.is_placed(0));
+        revert_move(&input, &mut schedule, &log);
+        assert_eq!(schedule.score.levels, before.levels);
+        assert_eq!(schedule.score.levels[10..12], [1, 1]);
     }
 
     fn impact(faculty: usize, effective_preferences: usize, remaining: u128) -> TierImpact {

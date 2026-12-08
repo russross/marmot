@@ -132,7 +132,7 @@ fn individual_requests_are_optional_and_day_links_are_reused_in_either_order() {
                     }
                     for priority in criteria.priorities() {
                         for criterion in criteria.criteria_at_priority(priority) {
-                            encode_criterion(&input, &mut encoding, criterion, &criteria).unwrap();
+                            encode_criterion(&input, &mut encoding, criterion).unwrap();
                         }
                     }
                     let hallpasses: Vec<_> =
@@ -203,7 +203,7 @@ fn shared_day_off_sat_matches_scoring_with_one_joint_penalty() {
                 }
                 for priority in criteria.priorities() {
                     for criterion in criteria.criteria_at_priority(priority) {
-                        encode_criterion(&input, &mut encoding, criterion, &criteria).unwrap();
+                        encode_criterion(&input, &mut encoding, criterion).unwrap();
                     }
                 }
                 let hallpasses: Vec<_> = encoding.hallpasses.values().flat_map(|group| group.iter().copied()).collect();

@@ -29,6 +29,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
     let empty = roots.message().await.unwrap().unwrap();
     let seed = CommitRequest {
         solve_metadata: None,
+        score_review: None,
         operation_id: b"seed".to_vec(),
         term: "Fall 2027".into(),
         changes: vec![Change {
@@ -111,6 +112,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
         writer
             .commit(CommitRequest {
                 solve_metadata: None,
+                score_review: None,
                 operation_id: b"section".to_vec(),
                 term: "Fall 2027".into(),
                 changes: values
@@ -185,6 +187,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
         renamed.code = "CS 1010-02".into();
         let rename = CommitRequest {
             solve_metadata: None,
+            score_review: None,
             operation_id: b"rename section".to_vec(),
             term: "Fall 2027".into(),
             changes: vec![Change {
@@ -256,6 +259,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
         unavailable.windows.clear();
         let update = |operation: &[u8], before, after| CommitRequest {
             solve_metadata: None,
+            score_review: None,
             operation_id: operation.to_vec(),
             term: "Fall 2027".into(),
             changes: vec![Change {
@@ -377,6 +381,7 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     let mut reader = SnapshotSyncClient::connect(endpoint).await.unwrap();
     let request = |operation: &str, changes| CommitRequest {
         solve_metadata: None,
+        score_review: None,
         operation_id: operation.as_bytes().to_vec(),
         term: "Fall 2027".into(),
         changes,
@@ -468,5 +473,26 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
         .unwrap_err();
     assert_eq!(stale.code(), tonic::Code::Aborted);
     assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), swapped);
+    // Match the reviewed delta against committed state under the writer.
+    let mut reviewed = request("reviewed placement", vec![edit(None, Some(assign(c, "C")))]);
+    let mut expected_delta = vec![0; marmot::score::PRIORITY_LEVELS];
+    reviewed.score_review = Some(marmot::sync::wire::ScoreReview { expected_delta: expected_delta.clone() });
+    let mismatch = first.commit(reviewed.clone()).await.unwrap_err();
+    assert_eq!(mismatch.code(), tonic::Code::Aborted);
+    assert!(mismatch.message().contains("expected 0, actual -1"));
+    assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), swapped);
+
+    expected_delta[0] = -1;
+    reviewed.score_review.as_mut().unwrap().expected_delta = expected_delta;
+    let saved = first.commit(reviewed.clone()).await.unwrap().into_inner();
+    assert_eq!(second.commit(reviewed).await.unwrap().into_inner(), saved);
+
+    let mut removal = request("reviewed removal", vec![edit(Some(assign(c, "C")), None)]);
+    let mut expected_delta = vec![0; marmot::score::PRIORITY_LEVELS];
+    expected_delta[0] = 1;
+    removal.score_review = Some(marmot::sync::wire::ScoreReview { expected_delta });
+    removal.solve_metadata = Some(marmot::sync::wire::SolveMetadata::default());
+    let removed = first.commit(removal).await.unwrap().into_inner();
+    assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), removed);
     server.abort();
 }

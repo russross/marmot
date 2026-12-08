@@ -1,0 +1,45 @@
+Processed data graph
+====================
+
+Prepare one consistent set of canonical input records after seed, edit, or restart. Derived values use natural keys. Clients receive raw facts and prepared results together. Only after resolving those keys may a solver assign dense indices local to this input.
+
+Activities and domains
+----------------------
+
+1.  Retain every registration listing. Emit one prepared Section for each scheduled primary section, even with zero choices. A secondary points directly to a primary and carries no independent placement, instructor roster, room choices or times. A supplemental meeting has its own activity, refers to its primary, has no assigned instructor, and must avoid overlap with that primary.
+2.  Expand room and slot tags to concrete members, union with explicit choices, sort and deduplicate. Reject unknown references used in expansion. Preserve raw selectors for editing. For each candidate slot, require continuous coverage on every meeting day for every instructor. Adjacent availability windows can jointly cover a meeting. Explicit slots (including a concrete slot's namesake tag) bypass ordinary windows. An exact blocked slot always excludes that time.
+3.  Slots overlap if day masks intersect and each start precedes the other end. Team teaching imposes the availability of each instructor and introduces a hard conflict with every other activity any of them teaches. Rooms are exclusive at overlapping times.
+4.  Preserve empty domains as diagnostics. Raw assignments remain available for optimistic repairs. Project valid assignments into the schedule, in deterministic section-key order. An assignment to an ineligible slot, activity or room, or one later in order colliding with an accepted assignment, produces a diagnostic. An explicitly changed invalid assignment rejects the commit. A missing activity's assignment is exposed as obsolete.
+5.  Compute score and unplaced roster only when a placement exists. A solver certificate binds a fully placed assignment, objective, and matching leading score counts. Invalidate an obsolete prefix atomically. Missing reciprocal or deferred preference preparation precludes objective certification.
+
+Curriculum projection
+---------------------
+
+Within each program, recursively expand included group memberships once per visited group. Apply the outer group's priority or reduction. Select original course listings and explicit sections. Two alternate listings of one course gain no pressure from course-only membership. For each listing pair in one program retain the minimum boost and maximum reduction. A reduction alone creates no pair. Keep a zero boost hard, otherwise use the larger numeric value of boost and reduction.
+
+Traverse prerequisite and corequisite edges transitively from each course. Exclude reached pairs except direct corequisites in that traversal. For a soft pair between distinct courses add five times the sum of extra student choices, capped at two extras. Count each course's distinct primary offerings including unscheduled choices, exclude supplementals, and honor its count override. Drop priorities at or above ten. Only then resolve aliases to meetings, discard self pairs and unscheduled targets, and keep the strongest surviving priority across programs. Supplemental and shared-instructor edges impose priority zero.
+
+For an anti-conflict, expand target courses and sections against original listings, map to activities, remove the source and duplicates, and union targets for the same resolved source and priority. Omit empty groups. A hard rule requires exact slot equality when the source and at least one target are placed.
+
+Preferences and RPC results
+---------------------------
+
+Preserve request order in input. Prepare concrete room or slot targets from named groups. For section-specific room avoidance, annotate eligible rooms with the strongest applicable stated penalty for use when deriving common preferred rooms. Apply the last scalar setting for conflicting scalar requests. A faculty-wide avoided slot expands into individual rules for applicable sections. Activate matching shared day-off requests only when reciprocal and using the same representative days. Keep incomplete requests and explain missing counterparts. Balance active tiers as specified in [Scoring](scoring.md). Retain an infeasible local timetable for correction and emit a balancing diagnostic.
+
+| Wire result | Meaning |
+|-------------|---------|
+| Section | Primary activity with concrete rooms, slots, roster and room_penalties (room, priority). |
+| FacultyPreferenceList | Resolved requests with optional effective_priority. Preserve authored ranks in the raw list. |
+| SectionConflict | first, second, priority. Canonically ordered activity pair. |
+| AntiConflict | section, priority, empty courses, resolved sections. |
+| Diagnostic | section, code, detail, optional faculty. Covers empty time/required-room domains, invalid or conflicting placements, hard anti-conflicts, and incomplete preferences. |
+| PreferenceReport | text describing faculty priority redistribution. |
+| PlacementScore | levels (50 signed counts), unplaced (activity keys). |
+| SolveMetadata | comment, optimum_score_prefix, objective_hash, assignment_hash. Submitted alongside a placement change and published after validation. |
+
+The solver derives the overlap matrix, inverse faculty rosters, hard-conflict lists, scoring criteria and reverse domain index from these records. Their semantics apply to all evaluators. The wire carries one natural-key representation. See [wire definitions](../proto/sync.proto) and [canonical paths](entropy.md).
+
+Placement certificates
+----------------------
+
+Compute the objective digest as the Merkle root over the term leaf, room and slot leaves, and all prepared leaves except placement_score, solve_metadata and preference_report. Suppress certification when diagnostics report deferred balancing or a missing shared-day-off counterpart. For the assignment digest, sort complete assigned records by section code and hash the ASCII prefix `marmot solver assignments v1` followed by each serialized Assignment framed with its eight-byte big-endian length. The assignment digest uses the Assignment payload itself. A prefix survives only for a complete projection with matching digests and actual leading counts. Clear both digests when the prefix is empty.

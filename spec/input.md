@@ -1,0 +1,54 @@
+Input data graph
+================
+
+A database contains one term. The identity of a listing is its section code. The identity of the meeting shared by cross-listings is its primary section code. A faculty member's assignment view and the instructor list on a section edit the same roster. Catalog identity, teaching responsibility, department affiliation, and curriculum interest are independent relationships.
+
+RPC record layouts
+------------------
+
+Each row is a variant of `marmot.sync.v1.Record.value`. Names in parentheses are fields in wire order. The normative numeric tags, scalar widths, presence and preference-kind enum values are in [sync.proto](../proto/sync.proto). In the layouts below, brackets denote repeated fields, and a question mark denotes explicit optional presence. Natural keys are strings. Names and codes identify their records unless an owner or composite key is specified.
+
+| Record | Fields |
+|--------|--------|
+| Term (singleton) | name, start_date, end_date, [holidays] |
+| Department, Building | name |
+| Program | name, department |
+| CourseFormat | name, workload_multiplier?, meeting_time_multiplier?, has_scheduled_meetings? |
+| Course | code, department, title, [prerequisites], [corequisites], section_count_override?, minimum_credits?, maximum_credits?, format?, [rotations] |
+| Room | name, building, capacity |
+| Slot | name, days, start, duration |
+| RoomTag, SlotTag | name, [rooms] or [slots] |
+| Faculty | name, department, employee_number?, phone?, minimum_workload_credits?, maximum_workload_credits? |
+| FacultyAvailability (one per faculty) | faculty, [windows], [blocked_slots]. Each window has days, start, end. |
+| FacultyPreferenceList (one per faculty) | faculty, days, [requests]. Each request has kind, section?, slot?, other_faculty?, minutes?, [targets]. The effective_priority field belongs to preparation. |
+| Section | code, department, course, [rooms], [slots], [faculty], requires_room, [room_tags], [slot_tags], primary_section?, supplemental_for?, unscheduled, credit_hours?, [room_penalties] (prepared), workload_factor?, seats_capacity?, waitlist_capacity?, campus? |
+| ConflictGroup | department, program, name (together the key), priority, [courses], [sections], [includes], reduction? |
+| AntiConflict (one per source section) | section, priority, [courses], [sections] |
+| Placement, Assignment | Singleton presence marker with no fields. Each assignment contains section, slot, room?. Absence of an assignment for an existing activity means unplaced. |
+
+Canonicalize semantic sets by sorting and removing duplicates. Preserve the ordering of preference requests. Replacing an ordered list changes one logical object. A group include names another group in the same department and program. Time values use minutes from midnight and a seven-bit weekday mask. Intervals are half open. Credit and workload ranges preserve absent bounds. A roomless synchronous meeting still needs a slot. Unscheduled offerings can carry workload.
+
+Editable facets
+---------------
+
+Faculty profile, affiliation, workload range, hard availability, teaching roster, and ordered preference list have distinct edit meanings. A roster edit acts on its section. Separate a section's registration details, delivery and workload, room eligibility, time eligibility, listing links and actual placement. A preference referencing a section belongs to the faculty list. Course catalog details, offering rotations and section-count overrides, facility definitions and named group memberships can have different editors. Each program conflict group and each anti-conflict rule owns its complete membership. Administrative grants and delegated controls are defined in [Authorization](authorization.md).
+
+The RPC currently compares a whole Faculty or Section value. A logical permission boundary can be narrower. A rename updates the addressed natural key and references atomically. The seed operation creates related objects together and leaves placement absent.
+
+Authoring conventions and preference payloads
+---------------------------------------------
+
+The seeder uses COURSE-SECTION identifiers such as `CS 2450-01`. A slot name such as `TR1030+75` encodes day letters MTWRFSU, four-digit start time, and duration in minutes. Its decoded fields are the wire representation. Seed helpers create a namesake tag for each room or slot. A mixed section tag list resolves room tags first, then slot tags, then a parseable concrete time. A tag selects allowed options. Section-specific avoidance requests affect only options already allowed. Fixed credits can be inferred from the catalog. Keep variable-credit values and workload overrides on the original listing.
+
+The representative day mask belongs to the ordered list. Position zero gives stated priority 10. The list may contain up to 90 requests. Reference the [wire enum](../proto/sync.proto) for the precise discriminants.
+
+| Request family | Payload |
+|----------------|---------|
+| Want a day off, want no day off, spread evenly, avoid room switches, minimize rooms | Kind alone. The list supplies representative days where relevant. |
+| Want the same day off | other_faculty identifies the requested partner. |
+| Avoid a slot | slot identifies a concrete slot. |
+| Avoid rooms or times for one section | section identifies the listing and targets names the room or time-slot tags. |
+| Use the same time pattern | targets names the participating sections. |
+| Bound cluster or gap duration | minutes supplies a lower or upper bound. Current input accepts 51 through 720 minutes and uses a 50-minute within-cluster gap. |
+
+Course credits and faculty workload bounds require finite, nonnegative values and ordered bounds when both are supplied. Registration seat and waitlist capacities belong to the listing. Shared configuration changes, such as altering a named tag, reprepare all consumers of that tag.

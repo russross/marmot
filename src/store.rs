@@ -18,6 +18,7 @@ pub struct Change {
 pub enum CommitError {
     Conflict(Vec<Vec<u8>>),
     Invalid(String),
+    ScoreReview(String),
     Storage(sqlite::Error),
 }
 

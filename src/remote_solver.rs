@@ -4,7 +4,7 @@ use crate::solver::Schedule;
 use crate::sync::wire::{Assignment, Record, record::Value};
 #[cfg(feature = "sat")]
 use crate::sync::wire::{
-    Change, CommitRequest, Placement, Root, SolveMetadata, scheduling_client::SchedulingClient,
+    Change, CommitRequest, Placement, Root, ScoreReview, SolveMetadata, scheduling_client::SchedulingClient,
     snapshot_sync_client::SnapshotSyncClient,
 };
 use prost::Message;
@@ -299,8 +299,21 @@ pub(crate) async fn save_candidate(
         println!("placement unchanged");
         return Ok(None);
     }
-    let request =
-        CommitRequest { operation_id, term: source.input.term_name.clone(), changes, solve_metadata: Some(metadata) };
+    let baseline = source.schedule()?.score;
+    let expected_delta = candidate
+        .score
+        .levels
+        .iter()
+        .zip(baseline.levels)
+        .map(|(&after, before)| i32::from(after) - i32::from(before))
+        .collect();
+    let request = CommitRequest {
+        operation_id,
+        term: source.input.term_name.clone(),
+        changes,
+        solve_metadata: Some(metadata),
+        score_review: Some(ScoreReview { expected_delta }),
+    };
 
     // A declined or uncertain final write must preserve the exact request
     // and the whole candidate, including assignments unchanged by the run.

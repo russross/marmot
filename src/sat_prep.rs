@@ -73,7 +73,7 @@ impl PreparedCnf {
             let mut groups = Vec::new();
             for criterion in constraints {
                 let start = template.hallpass_order.len();
-                encode_criterion(input, &mut template, criterion, criteria)?;
+                encode_criterion(input, &mut template, criterion)?;
                 groups.push(template.hallpass_order[start..].to_vec());
             }
 
@@ -146,9 +146,7 @@ fn participating_sections(input: &Input, criterion: &SatCriterion) -> Vec<usize>
         | FacultyEvenlySpread { faculty, .. }
         | FacultyNoRoomSwitch { faculty, .. }
         | FacultyTooManyRooms { faculty, .. }
-        | FacultyGapTooLong { faculty, .. }
-        | FacultyGapTooShort { faculty, .. }
-        | FacultyClusterTooLong { faculty, .. }
+        | FacultyIntervals { faculty, .. }
         | FacultyClusterTooShort { faculty, .. } => input.faculty[*faculty].sections.clone(),
     };
     sections.sort_unstable();
@@ -219,6 +217,161 @@ mod tests {
         for (section, &time) in times.iter().enumerate() {
             encoding.add_clause(vec![encoding.section_time_vars[&(section, time)]]);
         }
+    }
+
+    // Three one-hour classes. The middle class has four choices, producing
+    // gaps of 90, 120, or 121 minutes or a 150-minute teaching cluster.
+    fn interval_input() -> Input {
+        use crate::input::{Duration, Time, TimeSlot, TimeSlotWithOptionalPriority};
+        use crate::preparation::{compute_neighbors, group_interval_preferences};
+        use crate::score::{Criterion, FacultyPreference, FacultyPreferenceKind};
+
+        let mut input = roomless_input();
+        let days = Days::parse("M").unwrap();
+        let starts = [0_u16, 150, 180, 181, 361, 363, 90];
+        input.time_slots = starts
+            .iter()
+            .map(|&start| TimeSlot {
+                name: start.to_string(),
+                days,
+                start_time: Time::new(start),
+                duration: Duration::new(60),
+            })
+            .collect();
+        input.time_slot_conflicts =
+            starts.iter().map(|&a| starts.iter().map(|&b| a.abs_diff(b) < 60).collect()).collect();
+        input.faculty.truncate(1);
+        input.faculty[0].sections = vec![0, 1, 2];
+        input.sections.truncate(3);
+        for (index, (section, choices)) in
+            input.sections.iter_mut().zip([&[0, 1][..], &[1, 2, 3, 6], &[3, 4, 5]]).enumerate()
+        {
+            section.time_slots =
+                choices.iter().map(|&time_slot| TimeSlotWithOptionalPriority { time_slot, priority: None }).collect();
+            section.faculty = vec![0];
+            section.hard_conflicts = (0..3).filter(|&other| other != index).collect();
+            section.criteria.clear();
+            section.neighbors.clear();
+        }
+
+        let max_gap = Duration::new(50);
+        for (priority, threshold) in [(25, 90), (25, 110), (15, 120)] {
+            input.criteria.push(Criterion::OwnedFacultyPreference(FacultyPreference {
+                faculty: 0,
+                sections: vec![0, 1, 2],
+                stated_priority: priority,
+                priority,
+                kind: FacultyPreferenceKind::GapTooLong {
+                    days_to_check: days,
+                    duration: Duration::new(threshold),
+                    max_gap,
+                },
+            }));
+        }
+        for (priority, threshold) in [(30, 121), (20, 100)] {
+            input.criteria.push(Criterion::OwnedFacultyPreference(FacultyPreference {
+                faculty: 0,
+                sections: vec![0, 1, 2],
+                stated_priority: priority,
+                priority,
+                kind: FacultyPreferenceKind::GapTooShort {
+                    days_to_check: days,
+                    duration: Duration::new(threshold),
+                    max_gap,
+                },
+            }));
+        }
+        for (priority, threshold) in [(22, 100), (12, 140)] {
+            input.criteria.push(Criterion::OwnedFacultyPreference(FacultyPreference {
+                faculty: 0,
+                sections: vec![0, 1, 2],
+                stated_priority: priority,
+                priority,
+                kind: FacultyPreferenceKind::ClusterTooLong {
+                    days_to_check: days,
+                    duration: Duration::new(threshold),
+                    max_gap,
+                },
+            }));
+        }
+        group_interval_preferences(&mut input.criteria);
+        compute_neighbors(&mut input.sections, &input.criteria);
+        input
+    }
+
+    #[test]
+    fn pinned_interval_budgets_match_each_priority() {
+        use crate::solver::{Schedule, move_section};
+        let input = interval_input();
+        let criteria = SatCriteria::from_input(&input).unwrap();
+        let prepared = PreparedCnf::new(&input, &criteria, &SatOpts::default()).unwrap();
+        assert_eq!(input.criteria.len(), 1);
+
+        // Enumerate the complete legal placements and pin the same times in CNF.
+        for a in [0, 1] {
+            for b in [1, 2, 3, 6] {
+                for c in [3, 4, 5] {
+                    if input.time_slot_conflicts[a][b]
+                        || input.time_slot_conflicts[a][c]
+                        || input.time_slot_conflicts[b][c]
+                    {
+                        continue;
+                    }
+                    let times = [a, b, c];
+                    let mut schedule = Schedule::new(&input);
+                    for (section, time) in times.into_iter().enumerate() {
+                        move_section(&input, &mut schedule, section, time, &None);
+                    }
+                    let incremental = schedule.score;
+                    schedule.rescore(&input);
+                    assert_eq!(incremental.levels, schedule.score.levels);
+                    // Independent hand counts exercise equality, equal ranks, and multiplicity.
+                    match times {
+                        [0, 3, 5] => assert_eq!(schedule.score.levels[15], 2),
+                        [0, 2, 4] => assert_eq!((schedule.score.levels[15], schedule.score.levels[25]), (1, 1)),
+                        [0, 1, 4] => assert_eq!((schedule.score.levels[20], schedule.score.levels[25]), (1, 0)),
+                        [0, 6, 4] => assert_eq!((schedule.score.levels[12], schedule.score.levels[22]), (1, 0)),
+                        _ => {}
+                    }
+                    for priority in criteria.priorities() {
+                        let count = schedule.score.levels[usize::from(priority)];
+                        for budget in (count.saturating_sub(1).max(0))..=count {
+                            let mut limits = schedule.score;
+                            limits.levels[usize::from(priority)] = budget;
+                            let mut encoding = prepared.instance(&limits, priority);
+                            pin_times(&mut encoding, &times);
+                            assert_eq!(
+                                encoding.solve(KissatMode::Default).unwrap().is_some(),
+                                budget == count,
+                                "{times:?} priority {priority}, budget {budget}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn interval_displacement_and_undo_agree_with_full_rescore() {
+        use crate::solver::{Schedule, move_section, revert_move, speculative_move_section};
+        let input = interval_input();
+        let mut schedule = Schedule::new(&input);
+        for (section, time) in [0, 1, 4].into_iter().enumerate() {
+            move_section(&input, &mut schedule, section, time, &None);
+        }
+        let before = schedule.score;
+        let delta = speculative_move_section(&input, &mut schedule, 0, 1, &None);
+        assert_eq!(schedule.score.levels, before.levels);
+        let log = move_section(&input, &mut schedule, 0, 1, &None);
+        assert!(!schedule.is_placed(1));
+        let mut full = schedule.clone();
+        full.rescore(&input);
+        assert_eq!((before + delta).levels, full.score.levels);
+        assert_eq!(schedule.score.levels, full.score.levels);
+        revert_move(&input, &mut schedule, &log);
+        assert_eq!(schedule.score.levels, before.levels);
+        assert_eq!(schedule.placements[1].time_slot, Some(1));
     }
 
     #[test]

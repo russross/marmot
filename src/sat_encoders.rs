@@ -5,16 +5,12 @@ use super::cnf::Encoding;
 use super::error::{Result, err};
 use super::input::*;
 use super::sat_criteria::*;
+use super::score::{DistributionInterval, IntervalKind};
 use itertools::Itertools;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 // Encode a single criterion into the SAT instance
-pub fn encode_criterion(
-    input: &Input,
-    encoding: &mut Encoding,
-    criterion: &SatCriterion,
-    sat_criteria: &SatCriteria,
-) -> Result<()> {
+pub fn encode_criterion(input: &Input, encoding: &mut Encoding, criterion: &SatCriterion) -> Result<()> {
     match criterion {
         SatCriterion::Conflict { sections, priority } => encode_conflict(input, encoding, *priority, *sections),
 
@@ -49,19 +45,6 @@ pub fn encode_criterion(
             encode_faculty_too_many_rooms(input, encoding, *priority, *faculty, *desired_max_rooms)
         }
 
-        SatCriterion::FacultyClusterTooLong { faculty, days_to_check, duration, max_gap_within_cluster, priority } => {
-            encode_faculty_cluster_too_long(
-                input,
-                encoding,
-                *priority,
-                *faculty,
-                *days_to_check,
-                *duration,
-                *max_gap_within_cluster,
-                sat_criteria,
-            )
-        }
-
         SatCriterion::FacultyClusterTooShort { faculty, days_to_check, duration, max_gap_within_cluster, priority } => {
             encode_faculty_cluster_too_short(
                 input,
@@ -74,29 +57,43 @@ pub fn encode_criterion(
             )
         }
 
-        SatCriterion::FacultyGapTooLong { faculty, days_to_check, duration, max_gap_within_cluster, priority } => {
-            encode_faculty_gap_too_long(
+        SatCriterion::FacultyIntervals {
+            faculty,
+            days_to_check,
+            direction,
+            bounds,
+            max_gap_within_cluster,
+            priority,
+        } => {
+            if bounds.iter().any(|bound| matches!(bound,
+                DistributionInterval::GapTooShort { duration, .. } | DistributionInterval::GapTooLong { duration, .. } | DistributionInterval::ClusterTooLong { duration, .. } if duration.minutes == 0)) {
+                return err("interval bounds must be positive");
+            }
+            encode_faculty_cluster_helper(
                 input,
                 encoding,
-                *priority,
                 *faculty,
                 *days_to_check,
-                *duration,
                 *max_gap_within_cluster,
-                sat_criteria,
-            )
-        }
-
-        SatCriterion::FacultyGapTooShort { faculty, days_to_check, duration, max_gap_within_cluster, priority } => {
-            encode_faculty_gap_too_short(
-                input,
-                encoding,
                 *priority,
-                *faculty,
-                *days_to_check,
-                *duration,
-                *max_gap_within_cluster,
-                sat_criteria,
+                |clusters, _day| match direction {
+                    IntervalKind::LongCluster => clusters
+                        .iter()
+                        .filter(|&&(start, end)| direction.priority(bounds, end - start) == Some(*priority))
+                        .count(),
+                    IntervalKind::ShortGap | IntervalKind::LongGap => clusters
+                        .windows(2)
+                        .filter(|pair| direction.priority(bounds, pair[1].0 - pair[0].1) == Some(*priority))
+                        .count(),
+                },
+                |n, day| {
+                    let label = match direction {
+                        IntervalKind::LongCluster => "long teaching cluster",
+                        IntervalKind::ShortGap => "short gap",
+                        IntervalKind::LongGap => "long gap",
+                    };
+                    format!("has {label} #{n} on {}", Days { days: 1 << day })
+                },
             )
         }
 
@@ -1089,102 +1086,6 @@ impl DaysExt for Days {
 
 // Faculty Cluster and Gap constraint encoders
 
-// Encode a faculty cluster too long constraint.
-//
-// A faculty cluster too long constraint specifies that a faculty member should not
-// have continuous teaching blocks (clusters) that exceed a specified duration.
-pub fn encode_faculty_cluster_too_long(
-    input: &Input,
-    encoding: &mut Encoding,
-    priority: u8,
-    faculty: usize,
-    days_to_check: Days,
-    max_duration: Duration,
-    max_gap_within_cluster: Duration,
-    sat_criteria: &SatCriteria,
-) -> Result<()> {
-    // Find higher-priority cluster-too-long constraints for this faculty
-    let mut higher_priority_durations: Vec<Duration> = Vec::new();
-
-    // Check each priority level below the current one
-    for p in 0..priority {
-        // Get criteria at this priority level
-        for criterion in sat_criteria.criteria_at_priority(p) {
-            if let SatCriterion::FacultyClusterTooLong { faculty: f, duration, .. } = criterion {
-                if *f == faculty {
-                    higher_priority_durations.push(*duration);
-                }
-            }
-        }
-    }
-
-    // Validate specific inputs for this constraint type
-    if max_duration.minutes == 0 {
-        return err(format!("Non-positive maximum duration for faculty {}", input.faculty[faculty].name));
-    }
-
-    // Create a function that detects "too long" clusters, only counting those
-    // that aren't already covered by higher-priority constraints
-    let count_too_long_clusters = move |clusters: &[(Time, Time)], _day: u8| -> usize {
-        let mut violation_count = 0;
-
-        for &(start_time, end_time) in clusters {
-            // Calculate the duration of this cluster
-            let cluster_duration = end_time - start_time;
-
-            // Check if this cluster exceeds the maximum allowed duration for this constraint
-            if cluster_duration > max_duration {
-                // Now check if it's already caught by a higher-priority constraint
-                let already_caught = higher_priority_durations.iter().any(|&higher_dur| cluster_duration > higher_dur);
-
-                // Only count as a violation if not already caught by higher priority constraint
-                if !already_caught {
-                    violation_count += 1;
-                }
-            }
-        }
-
-        violation_count
-    };
-
-    // Create a function that generates descriptions for violations
-    let generate_too_long_description = move |i: usize, day: u8| -> String {
-        // Convert day number to name for readability
-        let day_name = match day {
-            0 => "Monday",
-            1 => "Tuesday",
-            2 => "Wednesday",
-            3 => "Thursday",
-            4 => "Friday",
-            5 => "Saturday",
-            6 => "Sunday",
-            _ => "Unknown day",
-        };
-
-        if i == 1 {
-            format!("has a teaching cluster longer than {} on {}", max_duration, day_name)
-        } else if i == 2 {
-            format!("has a 2nd long teaching cluster on {}", day_name)
-        } else if i == 3 {
-            format!("has a 3rd long teaching cluster on {}", day_name)
-        } else {
-            format!("has a {}th long teaching cluster on {}", i, day_name)
-        }
-    };
-
-    // Use the helper function to handle the encoding
-    encode_faculty_cluster_helper(
-        input,
-        encoding,
-        faculty,
-        days_to_check,
-        max_gap_within_cluster,
-        priority,
-        count_too_long_clusters,
-        generate_too_long_description,
-    )
-}
-
 // Encode a faculty cluster too short constraint.
 //
 // A faculty cluster too short constraint specifies that a faculty member should not
@@ -1251,217 +1152,6 @@ pub fn encode_faculty_cluster_too_short(
 
 fn count_clusters_shorter_than(clusters: &[(Time, Time)], min_duration: Duration) -> usize {
     clusters.iter().filter(|&&(start_time, end_time)| end_time - start_time < min_duration).count().saturating_sub(1)
-}
-
-// Encode a faculty gap too long constraint.
-//
-// A faculty gap too long constraint specifies that a faculty member should not
-// have gaps between teaching clusters that exceed a specified duration.
-pub fn encode_faculty_gap_too_long(
-    input: &Input,
-    encoding: &mut Encoding,
-    priority: u8,
-    faculty: usize,
-    days_to_check: Days,
-    max_gap_duration: Duration,
-    max_gap_within_cluster: Duration,
-    sat_criteria: &SatCriteria,
-) -> Result<()> {
-    // Find higher-priority gap-too-long constraints for this faculty
-    let mut higher_priority_durations: Vec<Duration> = Vec::new();
-
-    // Check each priority level below the current one
-    for p in 0..priority {
-        // Get criteria at this priority level
-        for criterion in sat_criteria.criteria_at_priority(p) {
-            if let SatCriterion::FacultyGapTooLong { faculty: f, duration, .. } = criterion {
-                if *f == faculty {
-                    higher_priority_durations.push(*duration);
-                }
-            }
-        }
-    }
-
-    // Validate specific inputs for this constraint type
-    if max_gap_duration.minutes == 0 {
-        return err(format!("Non-positive maximum gap duration for faculty {}", input.faculty[faculty].name));
-    }
-
-    // Create a function that detects "too long" gaps
-    let count_too_long_gaps = move |clusters: &[(Time, Time)], _day: u8| -> usize {
-        let mut violation_count = 0;
-
-        // Need at least 2 clusters to have a gap
-        if clusters.len() < 2 {
-            return 0;
-        }
-
-        // Check each gap between clusters
-        for i in 1..clusters.len() {
-            let prev_end_time = clusters[i - 1].1;
-            let curr_start_time = clusters[i].0;
-
-            // Calculate the gap duration
-            let gap_duration = curr_start_time - prev_end_time;
-
-            // Check if this gap exceeds the maximum allowed duration
-            if gap_duration > max_gap_duration {
-                // Check if it's already caught by a higher-priority constraint
-                // For "too long" gaps, a higher priority constraint would have a SMALLER maximum
-                let already_caught = higher_priority_durations.iter().any(|&higher_dur| gap_duration > higher_dur);
-
-                // Only count as a violation if not already caught by higher priority constraint
-                if !already_caught {
-                    violation_count += 1;
-                }
-            }
-        }
-
-        violation_count
-    };
-
-    // Create a function that generates descriptions for violations
-    let generate_too_long_gap_description = move |i: usize, day: u8| -> String {
-        // Convert day number to name for readability
-        let day_name = match day {
-            0 => "Monday",
-            1 => "Tuesday",
-            2 => "Wednesday",
-            3 => "Thursday",
-            4 => "Friday",
-            5 => "Saturday",
-            6 => "Sunday",
-            _ => "Unknown day",
-        };
-
-        if i == 1 {
-            format!("has a gap longer than {} on {}", max_gap_duration, day_name)
-        } else if i == 2 {
-            format!("has a 2nd long gap on {}", day_name)
-        } else if i == 3 {
-            format!("has a 3rd long gap on {}", day_name)
-        } else {
-            format!("has a {}th long gap on {}", i, day_name)
-        }
-    };
-
-    // Use the helper function to handle the encoding
-    encode_faculty_cluster_helper(
-        input,
-        encoding,
-        faculty,
-        days_to_check,
-        max_gap_within_cluster,
-        priority,
-        count_too_long_gaps,
-        generate_too_long_gap_description,
-    )
-}
-
-// Encode a faculty gap too short constraint.
-//
-// A faculty gap too short constraint specifies that a faculty member should not
-// have gaps between teaching clusters that are shorter than a specified duration.
-pub fn encode_faculty_gap_too_short(
-    input: &Input,
-    encoding: &mut Encoding,
-    priority: u8,
-    faculty: usize,
-    days_to_check: Days,
-    min_gap_duration: Duration,
-    max_gap_within_cluster: Duration,
-    sat_criteria: &SatCriteria,
-) -> Result<()> {
-    // Find higher-priority gap-too-short constraints for this faculty
-    let mut higher_priority_durations: Vec<Duration> = Vec::new();
-
-    // Check each priority level below the current one
-    for p in 0..priority {
-        // Get criteria at this priority level
-        for criterion in sat_criteria.criteria_at_priority(p) {
-            if let SatCriterion::FacultyGapTooShort { faculty: f, duration, .. } = criterion {
-                if *f == faculty {
-                    higher_priority_durations.push(*duration);
-                }
-            }
-        }
-    }
-
-    // Validate specific inputs for this constraint type
-    if min_gap_duration.minutes == 0 {
-        return err(format!("Non-positive minimum gap duration for faculty {}", input.faculty[faculty].name));
-    }
-
-    // Create a function that detects "too short" gaps
-    let count_too_short_gaps = move |clusters: &[(Time, Time)], _day: u8| -> usize {
-        let mut violation_count = 0;
-
-        // Need at least 2 clusters to have a gap
-        if clusters.len() < 2 {
-            return 0;
-        }
-
-        // Check each gap between clusters
-        for i in 1..clusters.len() {
-            let prev_end_time = clusters[i - 1].1;
-            let curr_start_time = clusters[i].0;
-
-            // Calculate the gap duration
-            let gap_duration = curr_start_time - prev_end_time;
-
-            // Check if this gap is shorter than the minimum allowed duration
-            if gap_duration < min_gap_duration {
-                // Check if it's already caught by a higher-priority constraint
-                // For "too short" gaps, a higher priority constraint would have a LARGER minimum
-                let already_caught = higher_priority_durations.iter().any(|&higher_dur| gap_duration < higher_dur);
-
-                // Only count as a violation if not already caught by higher priority constraint
-                if !already_caught {
-                    violation_count += 1;
-                }
-            }
-        }
-
-        // Unlike cluster_too_short, we don't ignore the first violation for gaps
-        violation_count
-    };
-
-    // Create a function that generates descriptions for violations
-    let generate_too_short_gap_description = move |i: usize, day: u8| -> String {
-        // Convert day number to name for readability
-        let day_name = match day {
-            0 => "Monday",
-            1 => "Tuesday",
-            2 => "Wednesday",
-            3 => "Thursday",
-            4 => "Friday",
-            5 => "Saturday",
-            6 => "Sunday",
-            _ => "Unknown day",
-        };
-
-        if i == 1 {
-            format!("has a gap shorter than {} on {}", min_gap_duration, day_name)
-        } else if i == 2 {
-            format!("has a 2nd short gap on {}", day_name)
-        } else if i == 3 {
-            format!("has a 3rd short gap on {}", day_name)
-        } else {
-            format!("has a {}th short gap on {}", i, day_name)
-        }
-    };
-
-    // Use the helper function to handle the encoding
-    encode_faculty_cluster_helper(
-        input,
-        encoding,
-        faculty,
-        days_to_check,
-        max_gap_within_cluster,
-        priority,
-        count_too_short_gaps,
-        generate_too_short_gap_description,
-    )
 }
 
 // Generate all possible valid time slot combinations for a faculty member.
