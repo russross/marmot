@@ -8,6 +8,7 @@ use super::solver::*;
 use crate::options::{SatOpts, Search};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 // Probe measurements cover only Kissat setup and solving, excluding CNF preparation.
@@ -27,17 +28,24 @@ struct SatRun<'a> {
     criteria: &'a SatCriteria,
     prepared: PreparedCnf,
     timings: Vec<ProbeTiming>,
+    stop: Option<&'a AtomicBool>,
 }
 
 impl<'a> SatRun<'a> {
     fn new(config: &'a SatOpts, input: &Input, criteria: &'a SatCriteria) -> Result<Self> {
-        Ok(Self { config, criteria, prepared: PreparedCnf::new(input, criteria, config)?, timings: Vec::new() })
+        Ok(Self {
+            config,
+            criteria,
+            prepared: PreparedCnf::new(input, criteria, config)?,
+            timings: Vec::new(),
+            stop: None,
+        })
     }
 
     // Record successful, infeasible, and failed calls even when reporting is disabled.
     fn solve(&mut self, encoding: &Encoding, priority: u8, limits: &Score) -> Result<Option<HashSet<i32>>> {
         let start = Instant::now();
-        let result = encoding.solve(self.config.kissat);
+        let result = encoding.solve_interruptible(self.config.kissat, self.stop);
         self.timings.push(ProbeTiming {
             priority,
             constraints: self.criteria.criteria_at_priority(priority).len(),
@@ -78,6 +86,15 @@ impl Drop for SatRun<'_> {
 pub fn generate_schedule(
     config: &SatOpts,
     input: &Input,
+    save: impl FnMut(&Schedule, &str) -> Result<()>,
+) -> Result<Schedule> {
+    generate_schedule_interruptible(config, input, None, save)
+}
+
+pub fn generate_schedule_interruptible(
+    config: &SatOpts,
+    input: &Input,
+    stop: Option<&AtomicBool>,
     mut save: impl FnMut(&Schedule, &str) -> Result<()>,
 ) -> Result<Schedule> {
     let start_time = Instant::now();
@@ -86,6 +103,7 @@ pub fn generate_schedule(
     let sat_criteria = SatCriteria::from_input(input)?;
     validate_minimum_hallpasses(config, &sat_criteria)?;
     let mut run = SatRun::new(config, input, &sat_criteria)?;
+    run.stop = stop;
     println!(
         "Loaded {} constraints across {} priority levels",
         sat_criteria.total_criteria_count(),
@@ -100,16 +118,21 @@ pub fn generate_schedule(
 
     // Process each priority level in order
     let max_priority = sat_criteria.max_priority().min(config.stop_after_priority.unwrap_or(MAX_PRIORITY));
+    let mut certified = 0;
+    let mut certification_open = true;
     for priority in 0..=max_priority {
         let constraints = sat_criteria.criteria_at_priority(priority);
         if constraints.is_empty() && priority > 0 {
             continue;
         }
 
-        // solve at this priority level, updating max_violations in place
+        // Only resolved probes can extend a certified prefix.
+        let first_probe = run.timings.len();
         best = if config.search != Search::Linear {
             solve_binary(input, &mut run, priority, &mut max_violations, |schedule| {
-                save(schedule, &format!("SAT generated: probing priority level {priority}"))?;
+                let mut candidate = schedule.clone();
+                candidate.optimum_score_prefix.truncate(certified);
+                save(&candidate, &format!("SAT generated: probing priority level {priority}"))?;
                 Ok(())
             })?
         } else {
@@ -132,7 +155,14 @@ pub fn generate_schedule(
         let Some(schedule) = &mut best else {
             unreachable!("best schedule cannot be none");
         };
-        schedule.optimum_score_prefix = schedule.score.levels[..=priority as usize].to_vec();
+        let index = priority as usize;
+        let starting_bound_proven = config.minimum_hallpasses.at_priority(priority) == 0
+            || run.timings.get(first_probe).is_some_and(|probe| probe.result == "UNSAT");
+        certification_open &= starting_bound_proven && schedule.score.levels[index] == max_violations.levels[index];
+        if certification_open {
+            certified = index + 1;
+        }
+        schedule.optimum_score_prefix = schedule.score.levels[..certified].to_vec();
         save(schedule, msg.as_str())?;
     }
     println!("\r{}\x1b[K", max_violations);

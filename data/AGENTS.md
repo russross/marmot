@@ -47,8 +47,8 @@ dry run. Focus validation on the behavior of the new inputs and imports.
 
 This repo is larger than the timetabling input pipeline. For input work, focus on:
 
-- `data/build`: creates `data/timetable.db` from scratch.
-- `data/schema.sql`: the SQLite schema and scheduling views the Rust solver reads.
+- `data/build HOST:PORT`: seeds a new term through the gRPC importer.
+- `data/schema.sql`: the in-memory staging schema and legacy comparison views.
 - `data/queries.py`: the Python API used to populate the schema.
 - `data/courses.py`: the generated course catalog and rotations.
 - `data/computing.py`: department-wide setup for computing.
@@ -68,7 +68,7 @@ This repo is larger than the timetabling input pipeline. For input work, focus o
 
 Input does not go directly into Rust source. The workflow is:
 
-1. `data/build` deletes `timetable.db`, loads `schema.sql`, creates the term and holidays, then calls:
+1. `data/build HOST:PORT` runs the gRPC importer. It loads `schema.sql` into an in-memory staging database, creates the term and holidays, then calls:
    - `courses.build_courses(db)`
    - `rooms.build_rooms(db)` and `timeslots.build_time_slots(db)`
    - `computing.build_pre(db)`
@@ -81,9 +81,9 @@ Input does not go directly into Rust source. The workflow is:
    - `engineering.build_programs(db)`
    - `earth_sciences.build_programs(db)` and `design.build_programs(db)`
    - `mathematics.build_programs(db)`
-2. Those Python scripts populate normalized tables in SQLite through `queries.DB`.
-3. `schema.sql` defines views such as `sections_to_be_scheduled`, `time_slots_available_to_sections`, `conflict_pairs`, and `anti_conflict_pairs`.
-4. The Rust solver reads those views from SQLite. The real contract is the database contents, not the Python source layout.
+2. Those Python scripts populate normalized staging tables through `queries.DB`.
+3. The importer sends all editable records as one atomic gRPC seed for the empty term. The server persists the records, prepares the solver data in Rust, and rebuckets faculty preferences.
+4. The solver consumes a verified snapshot over gRPC. The legacy views remain available to compare preparation on fixtures.
 
 The raw tables preserve provenance where practical. The Rust-facing views are
 allowed to be lossy because they are solver inputs, but avoid collapsing
@@ -492,13 +492,4 @@ For computing, the usual places to edit are:
 - `data/computing.py` for rooms, time patterns, programs, and department-wide conflict structure
 - `data/computingfaculty.py` for faculty assignments, section constraints, availability, and preferences
 
-After changes, rebuild with:
-
-```bash
-cd data
-./build
-```
-
-That regenerates `timetable.db`, which is the artifact the Rust solver consumes.
-
-Note: during all planning and preparing work, timetable.db is a transient asset that we rebuild on a whim using the build script. Do not back it up or hesitate to make changes to it. It only becomes durable when all input is stable and we generate the final schedule. Think of it more as a transformation pipeline for the input than a database.
+After changing declarations, seed a fresh disposable server term with `data/build HOST:PORT`. Edit an existing term through the client. The server owns the live SQLite file, and term backups are taken out of band.

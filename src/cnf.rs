@@ -1,8 +1,12 @@
 use crate::options::KissatMode;
 use kissat::{Configuration, SolveOutcome, Solver};
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::thread;
+use std::time::Duration;
 
 #[derive(Clone)]
 pub struct Encoding {
@@ -186,16 +190,23 @@ impl Encoding {
     // - `Ok(None)` if the problem is unsatisfiable
     // - `Err(String)` if an error occurs during solving
     pub fn solve(&self, mode: KissatMode) -> Result<Option<HashSet<i32>>, String> {
-        match mode {
-            KissatMode::Default => self.solve_with(Solver::new()),
-            KissatMode::Plain => self.solve_with(Solver::with_configuration(Configuration::Plain)),
-            KissatMode::Race => self.race(),
-        }
+        self.solve_interruptible(mode, None)
     }
 
-    fn race(&self) -> Result<Option<HashSet<i32>>, String> {
-        let solvers = [Solver::new(), Solver::with_configuration(Configuration::Plain)];
-        let cancellation = solvers.each_ref().map(Solver::cancellation_handle);
+    pub fn solve_interruptible(
+        &self,
+        mode: KissatMode,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Option<HashSet<i32>>, String> {
+        let solvers = match mode {
+            KissatMode::Default => vec![Solver::new()],
+            KissatMode::Plain => vec![Solver::with_configuration(Configuration::Plain)],
+            KissatMode::Race => vec![Solver::new(), Solver::with_configuration(Configuration::Plain)],
+        };
+        if stop.is_none() && solvers.len() == 1 {
+            return self.solve_with(solvers.into_iter().next().unwrap());
+        }
+        let cancellation: Vec<_> = solvers.iter().map(Solver::cancellation_handle).collect();
 
         // Each worker loads the same prepared encoding into its own solver.
         // The scope joins both workers before returning to the priority search.
@@ -215,13 +226,34 @@ impl Encoding {
             }
             drop(tx);
 
-            // SAT (with its decoded model) and UNSAT are both definitive.
-            let (index, result) = rx.recv().map_err(|_| "Kissat workers exited without a result".to_string())?;
-            if result.is_ok() {
-                cancellation[1 - index].cancel();
-                return result;
+            let mut remaining = cancellation.len();
+            loop {
+                if stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                    for handle in &cancellation {
+                        handle.cancel();
+                    }
+                    return Err("Kissat solve was interrupted".into());
+                }
+                let received = if stop.is_some() {
+                    match rx.recv_timeout(Duration::from_millis(25)) {
+                        Ok(value) => Ok(value),
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => Err("Kissat workers exited without a result"),
+                    }
+                } else {
+                    rx.recv().map_err(|_| "Kissat workers exited without a result")
+                }?;
+                let (index, result) = received;
+                remaining -= 1;
+                if result.is_ok() || remaining == 0 {
+                    for (other, handle) in cancellation.iter().enumerate() {
+                        if other != index {
+                            handle.cancel();
+                        }
+                    }
+                    return result;
+                }
             }
-            rx.recv().map_or(result, |(_, second)| second)
         })
     }
 
@@ -291,6 +323,19 @@ impl Default for Encoding {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn requested_shutdown_interrupts_every_kissat_mode() {
+        let mut encoding = super::Encoding::new();
+        let variable = encoding.new_var();
+        encoding.add_clause(vec![variable]);
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        for mode in
+            [crate::options::KissatMode::Default, crate::options::KissatMode::Plain, crate::options::KissatMode::Race]
+        {
+            assert!(encoding.solve_interruptible(mode, Some(&stop)).is_err());
+        }
+    }
+
     use super::{Encoding, KissatMode};
 
     #[test]

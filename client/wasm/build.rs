@@ -1,0 +1,41 @@
+fn main() {
+    let proto = "../../proto/sync.proto";
+    println!("cargo:rerun-if-changed={proto}");
+    let mut config = prost_build::Config::new();
+    // Records and typed changes cross the JS boundary. Protobuf stays in Rust.
+    for name in [
+        "Term",
+        "Room",
+        "Slot",
+        "Section",
+        "RoomPenalty",
+        "RoomTag",
+        "SlotTag",
+        "Faculty",
+        "AvailabilityWindow",
+        "FacultyAvailability",
+        "Department",
+        "Program",
+        "Building",
+        "CourseFormat",
+        "Course",
+        "ConflictGroup",
+        "AntiConflict",
+        "SectionConflict",
+        "FacultyPreference",
+        "FacultyPreferenceList",
+        "Diagnostic",
+        "Assignment",
+        "Placement",
+        "PlacementScore",
+        "SolveMetadata",
+        "PreferenceReport",
+    ] {
+        config.type_attribute(name, "#[derive(serde::Serialize, serde::Deserialize)]");
+    }
+    config.type_attribute("Record", "#[derive(serde::Deserialize)]");
+    config.type_attribute("Change", "#[derive(serde::Deserialize)]");
+    config.enum_attribute("Record.value", "#[derive(serde::Serialize, serde::Deserialize)]");
+    config.enum_attribute("Record.value", "#[serde(rename_all = \"snake_case\")]");
+    config.compile_protos(&[proto], &["../../proto"]).expect("compile browser sync protocol");
+}

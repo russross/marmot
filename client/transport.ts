@@ -1,0 +1,118 @@
+// Keep Fetch and gRPC-Web framing behind the session API. Both Bun and modern
+// browsers can consume binary server streams through the Fetch response body.
+const empty = new Uint8Array();
+const decoder = new TextDecoder();
+
+export class RpcError extends Error {
+    constructor(readonly code: number, message: string) {
+        super(message);
+    }
+}
+
+function status(code: string | null, message: string | null): void {
+    if (code === "0") return;
+    let description = message ?? "Missing gRPC status";
+    try { description = decodeURIComponent(description); } catch { /* Keep the server text. */ }
+    throw new RpcError(code === null ? 2 : Number(code), description);
+}
+
+type Unary = "BulkLoad" | "GetRoot" | "GetNodes" | "Commit";
+type Method = Unary | "WatchRoot";
+
+export class Transport {
+    private readonly endpoint: string;
+
+    constructor(endpoint: string, private readonly signal: AbortSignal) {
+        const url = new URL(endpoint, globalThis.location?.href);
+        if (!["https:", "http:"].includes(url.protocol) || url.search || url.hash) {
+            throw new Error("Use an HTTP or HTTPS scheduling server URL.");
+        }
+        this.endpoint = url.href.replace(/\/$/, "");
+    }
+
+    async call(method: Unary, bytes: Uint8Array = empty): Promise<Uint8Array> {
+        const signal = AbortSignal.any([this.signal, AbortSignal.timeout(15_000)]);
+        let result: Uint8Array | undefined;
+        for await (const frame of this.frames(method, bytes, signal)) {
+            if (result) throw new Error("Unexpected extra gRPC response message.");
+            result = frame;
+        }
+        if (!result) throw new Error("Missing gRPC response message.");
+        return result;
+    }
+
+    watch(): AsyncGenerator<Uint8Array> {
+        return this.frames("WatchRoot", empty, this.signal);
+    }
+
+    private async *frames(method: Method, bytes: Uint8Array, signal: AbortSignal): AsyncGenerator<Uint8Array> {
+        const request = new Uint8Array(5 + bytes.length);
+        new DataView(request.buffer).setUint32(1, bytes.length);
+        request.set(bytes, 5);
+        const service = method === "Commit" ? "Scheduling" : "SnapshotSync";
+        const response = await fetch(`${this.endpoint}/marmot.sync.v1.${service}/${method}`, {
+            method: "POST",
+            headers: {
+                "content-type": "application/grpc-web+proto",
+                accept: "application/grpc-web+proto",
+                "x-grpc-web": "1",
+            },
+            body: request,
+            signal,
+        });
+        if (!response.ok || !response.body) throw new Error(`${method} failed with HTTP ${response.status}.`);
+        if (!response.headers.get("content-type")?.startsWith("application/grpc-web")) {
+            throw new Error(`${method} did not receive a gRPC-Web response.`);
+        }
+
+        // A streaming response can split even the five-byte frame header
+        // between chunks. Fill the header and payload independently.
+        const reader = response.body.getReader();
+        const header = new Uint8Array(5);
+        let filled = 0;
+        let payload: Uint8Array | undefined;
+        let trailer = false;
+        try {
+            while (true) {
+                const { done, value: chunk } = await reader.read();
+                if (done) break;
+                let offset = 0;
+                while (offset < chunk.length) {
+                    if (trailer) throw new Error("Extra bytes after gRPC trailers.");
+                    const target = payload ?? header;
+                    const copied = Math.min(target.length - filled, chunk.length - offset);
+                    target.set(chunk.subarray(offset, offset + copied), filled);
+                    offset += copied;
+                    filled += copied;
+                    if (filled < target.length) continue;
+                    filled = 0;
+                    if (!payload) {
+                        const length = new DataView(header.buffer).getUint32(1);
+                        if (length > 64 * 1024 * 1024 || (header[0] !== 0 && header[0] !== 128)) {
+                            throw new Error("Invalid or unsupported gRPC frame.");
+                        }
+                        payload = new Uint8Array(length);
+                        if (length > 0) continue;
+                    }
+                    if (header[0] === 128) {
+                        trailer = true;
+                        const fields = new Headers();
+                        for (const line of decoder.decode(payload).split("\r\n")) {
+                            const colon = line.indexOf(":");
+                            if (colon > 0) fields.append(line.slice(0, colon), line.slice(colon + 1).trim());
+                        }
+                        status(fields.get("grpc-status"), fields.get("grpc-message"));
+                    } else {
+                        yield payload;
+                    }
+                    payload = undefined;
+                }
+            }
+            if (filled || payload) throw new Error("Truncated gRPC response.");
+            if (!trailer) status(response.headers.get("grpc-status"), response.headers.get("grpc-message"));
+        } finally {
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
+        }
+    }
+}

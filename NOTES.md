@@ -370,3 +370,55 @@ Binary compares decoded scores with model-reported violations only after its bou
 Each probe records elapsed wall time around `Encoding::solve`, including solver setup/loading, model extraction, and any race cleanup. The measurement excludes CNF preparation and schedule decoding/saving. `--sat-timings` (default false, accepts a bare flag or explicit boolean) prints these records at the end, including probes preceding a returned solver/save error. Each line identifies the probed priority, criterion count at that priority, allowed hallpasses there, complete probe variable/clause counts, ordering method, seconds to two decimals, and SAT/UNSAT/ERROR result. Earlier priority budgets remain in the complete probe. Bounds using units, pairwise clauses, or no counting clauses still carry the selected ordering label even though no totalizer is needed.
 
 For comparisons, use the same database snapshot, balancing policy, probe strategy, starting counts, and stopping level. Example: `cargo run --release -- sat --db-path /tmp/timetable-test.db --stop-after-priority 8 --schedule-output none --sat-timings --totalizer-order cluster`. Change only the ordering method for the first comparison; test multiple shuffle seeds separately. Runs save placements to the supplied database as usual. Small exhaustive placement tests compare all ordering methods and prefix budgets, check shared faculty-day links, and exercise a counter with a limit of 98.
+
+Term server
+===========
+
+Build the server and remote solver with `cargo build --features server --bins`. Start `target/debug/marmot-server DATABASE LISTEN_ADDRESS` with a fresh database path for each term. Run `data/seed-server HOST:PORT` to submit the Spring 2027 declarations. The Python builders use an in-memory staging database. The server is the sole writer of the live SQLite file. Run `target/debug/marmot-solve http://HOST:PORT [sat | search SECONDS | dfs DEPTH]` to optimize the current placement.
+
+The server checks complete logical before-values in one SQLite write transaction, expands renames against the same prospective state, and prepares the next Merkle snapshot before committing the record delta and operation receipt. Publication happens under the same write lock after SQLite commit. Root notifications are hints. A node request bound to a stale root asks the client to restart with the latest root. The database persists editable facts and assignments, while Rust recomputes prepared data and routes both sets into the Merkle tree. Solver-local vector indices arise only when converting prepared input for scoring or solving.
+
+Every five minutes, the server rebuilds the snapshot from SQLite under the write lock. A mismatch produces a versioned protobuf capture in the database's sibling `.audit` directory containing both complete snapshots and their roots. The server publishes the rebuilt snapshot after writing the capture. Use `SnapshotAudit` in `proto/sync.proto` to inspect a capture.
+
+The Spring 2027 parity check used the same source declarations for the legacy SQL preparation and the gRPC seed. Both produced 474 schedulable activities, 3,739 allowed section/time pairs, 1,682 allowed section/room pairs, 3,139 hard or soft section conflicts, and six anti-conflict pairs. Replaying a remote search placement through the legacy scorer matched the server's full 50-level score vector, including its unplaced activity. Prepared room penalties participate in both faculty room packing and back-to-back room preferences. A course-only conflict group leaves alternates of the same course independent unless an explicit section selector participates.
+
+The same listener accepts native gRPC and gRPC-Web. The v1 Merkle hash is SHA-256 over the ASCII domain string `marmot-merkle-v1`, followed by a single node tag byte. Tag 0 adds the value byte length and the exact published value bytes. Tag 1 adds the child count, followed by each child's key byte length, key bytes, and 32-byte digest. Lengths and counts are unsigned 64-bit big-endian. Paths and child keys sort lexicographically by raw bytes. Leaf values are normalized `Record` protobuf encodings produced by the server. Clients verify the original bytes, so a decoder's field serialization order does not affect reconciliation. Bulk leaves sort by path and reconstructed snapshots use the same order.
+
+
+Browser inspection client
+=========================
+
+The browser and Bun REPL share the public session in `client/index.ts`. Fetch carries binary gRPC-Web messages. The Rust WASM cache verifies each bulk snapshot and compares root-bound Merkle branches using the server's hash implementation. It keeps the prior tree until the replacement verifies. A stale branch root triggers bulk load. Stream notifications prompt a read of the current root, including after reconnect, so a delayed hint cannot roll back the client. Wire messages, cached tree leaves, and transport retries stay inside the client.
+
+A verified replacement yields changed records to the TypeScript data projection and scope index. The session emits an update and refreshes inspection subscriptions after both are ready. An unchanged result creates no new view notification. Scope changes also refresh inspection subscriptions. The inspection API and provisional scope rules are documented alongside its UI and terminal workflows. [Client reference](client/README.md)
+
+
+Input drafts
+------------
+
+The client captures one synchronized before-value per edited input, keeps a separate proposed value, and sends either a single edit or an explicit batch through Scheduling.Commit. Merkle reconciliation updates the base and reports stale drafts without modifying them. Explicit refresh copies the latest verified value into the draft's before-value. Plain commit uses the captured values, and rollback removes an entry without touching the base. The draft retains the request ID and payload when a transport failure makes the outcome uncertain. The browser and REPL use the same API and receive resulting input and preparation changes through the existing update stream. [Editing workflow and API](client/README.md#editing-inputs-in-the-repl)
+
+
+
+Protocol-only solver and term imports
+=====================================
+
+`cargo build --features server --bins` builds `marmot-server` and the sole solver CLI, `marmot-solve`. Invoke the solver as `marmot-solve ENDPOINT COMMAND [options]`. It uses the original parser and engine option structs for SAT, generation, and DFS. The default search starts with warmup. `gen --id 0` starts from the active placement. DFS defaults to the active placement and repeats on improvement. The former SQLite solver executable is retired. The legacy loader remains available to compare fixtures.
+
+`data/build HOST:PORT` forwards to the gRPC seed command. It uses local in-memory declaration staging and leaves live SQLite access to the server. Shared Rust converts the prepared snapshot to the scoring representation. Effective faculty ranks are published by the server after rebucketing, and the solver consumes those ranks during snapshot conversion.
+
+The solver's `snapshot` command writes a Merkle-verified protobuf snapshot to stdout for report consumers. The `viewer` command uses the shared scorer on the same snapshot to write the room grid and its problems. The posted comparison and spreadsheet formatter read the active term via the snapshot command. The schedule posting script publishes viewer JavaScript.
+
+
+An active placement can carry a solver comment and certified score prefix. The final RPC binds a prefix to the prepared objective and complete candidate assignments. The server publishes it only when those bindings and the projected score match and the candidate is fully placed. A later edit invalidates an obsolete certificate in the same transaction. An initial feasible probe at a positive hallpass hint leaves smaller bounds unproven, so the published prefix stops before that level. Preference preparation diagnostics can also prevent certification.
+
+The Spring 2027 college research input under `data/` and the production Computing capture under `archive/spring2027/` are separate fixtures. The Computing fixture declares concrete hard time-slot exclusions. An explicit section time bypasses ordinary weekly availability, while an exact blocked slot still removes that option. Research builders that subtract a weekly time interval from base availability retain their existing interval behavior.
+
+Parity verification for the protocol cutover
+--------------------------------------------
+
+*   On Fall 2026 Computing, the server and archive agree on 60 schedulable activities, 525 section/time options, 181 section/room options, 264 curriculum or faculty conflict pairs, and four anti-conflict pairs. The remote SAT run saved a complete placement with all score levels zero.
+*   On Spring 2027 college research data, the SQL-loader comparison fixture and server agree on all 5,421 section/room and section/time options and the natural-key multiset of all 3,488 SAT criteria at their effective priorities. Replaying the same complete assignment yielded identical 50-level scores.
+*   On the archived Spring 2027 Computing input, the reconstructed source rows matched the archive and the server prepared exactly the same 61 physical activities, 526 time options, 232 room options, and six anti-conflict pairs. The archive used an older rule that collapsed aliases to their representative before resolving curriculum pressure. The server preserves the original listing until after reductions and discounts. In this fixture that removes three priority-six CS 4600 conflicts with SE 1400-01 and changes three CS 4600 conflicts with SE 3200-01 from priority one to two. The old view also emitted three duplicate faculty interval criteria for an instructor with a Computing/Design cross-listing. The current pipeline counts those requests once, which also shifts nearby entropy buckets.
+*   The Computing SAT run with `--min-hallpass 6:1` completed and saved all 61 activities. Its first priority-six probe was feasible, so its published certificate covers priorities zero through five. A separate run with no hint and `--stop-after-priority 6` proved a zero-violation bound through priority six and published that certificate. These runs used the archived Computing input. The earlier experiment reaching 95 violations at priority six was on the separate college research data.
+*   With the server's database directory hidden in both client processes' mount namespaces, the gRPC importer seeded a fresh term and the solver saved a priority-zero result. The preference-rank display read the entropy report published by the server.

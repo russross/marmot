@@ -1,6 +1,4 @@
-const DEFAULT_DB_PATH: &str = "../data/timetable.db";
 pub struct GenOpts {
-    pub db_path: String,
     pub warmup_seconds: u64,
     pub starting_id: i64,
     pub solve_seconds: u64,
@@ -18,7 +16,6 @@ pub struct GenOpts {
 impl Default for GenOpts {
     fn default() -> Self {
         Self {
-            db_path: DEFAULT_DB_PATH.to_string(),
             warmup_seconds: 1,
             starting_id: -1,
             solve_seconds: 30 * 60,

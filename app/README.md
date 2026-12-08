@@ -63,15 +63,15 @@ Installing another semester
 ----------------------------
 
 The installer is deliberately separate from the deployed server. It reads a Marmot data
-tree once and produces the JSON snapshot shipped with the app. Directory names and the
-explicit `--term` arguments are authoritative; database term metadata is not.
+server snapshot once and produces the JSON snapshot shipped with the app. Directory names and the
+explicit `--term` arguments label the installed term. The server term and root are recorded as provenance.
 
 ```console
-python3 scripts/install_semester.py \
-    --database ../data/timetable.db \
+./scripts/install_semester.py \
+    --endpoint http://127.0.0.1:50051 \
     --current-assignments 'https://dixiestate-my.sharepoint.com/:x:/g/personal/d00003177_utahtech_edu/IQBwn5uigXgnSbURqT5f7uSXATuBEraNsUaHm5xpQ8uTJPQ?rtime=KvRjnMcC30g&download=1' \
-    --previous-faculty ../fall2026/data/computingfaculty.py \
-    --older-faculty ../spring2026/data/computingfaculty.py \
+    --previous-faculty ../archive/fall2026/data/computingfaculty.py \
+    --older-faculty ../archive/spring2026/data/computingfaculty.py \
     --term 'Spring 2027' \
     --previous-term 'Fall 2026' \
     --older-term 'Spring 2026' \
@@ -82,5 +82,5 @@ The installer records both historical terms in newest-first order, including the
 setups for course-specific inference. It also installs catalog credit ranges, course
 scheduling policy, and exceptional contact-minute requirements. It does not accept or read
 a Spring 2027 faculty Python source. Current assignments come only from the workbook at
-tool-execution time; the database contributes installed curriculum, room, and time
+tool-execution time; the server contributes installed curriculum, room, and time
 vocabulary. After installation, the wider Marmot repository is not used at runtime.

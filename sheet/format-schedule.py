@@ -2,14 +2,13 @@
 # /// script
 # requires-python = ">=3.13"
 # dependencies = [
+#   "protobuf",
 #   "xlsxwriter>=3.2.9,<4",
 # ]
 # ///
 
-ID = 1
 PREVIOUS_FILE = 'previous.csv'
 NEW_XLSX = 'updated.xlsx'
-DB_FILE = '../data/timetable.db'
 
 # Room capacities for scheduled classes
 CAPACITY_MAP = {
@@ -143,11 +142,15 @@ EXPECTED_COLUMNS = (
     'Xlist',
 )
 
+import argparse
 import csv
-import sqlite3
 import sys
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data"))
+from snapshot import DEFAULT_ENDPOINT, active_positions, meeting_pattern, read_snapshot
 
 from xlsxwriter import Workbook
 from xlsxwriter.format import Format
@@ -233,60 +236,43 @@ def get_block_sessions(term: str) -> BlockSessions:
         return ('6', '7')
     raise ValueError(f'unsupported semester in database term {term!r}')
 
-def get_new(filename: str, id: int) -> tuple[list[RawSection], BlockSessions]:
-    db = sqlite3.connect(filename)
-
-    # Check if the placement ID exists
-    placement_exists = db.execute(
-        'SELECT 1 FROM placement_sections WHERE placement_id = ? LIMIT 1',
-        (id,)).fetchone()
-    if not placement_exists:
-        print(f'Error: Placement with ID {id} not found in database')
-        sys.exit(1)
-
-    term_row = db.execute('SELECT term FROM terms').fetchone()
-    if term_row is None:
-        print('Error: Database has no term')
-        sys.exit(1)
-    try:
-        block_sessions = get_block_sessions(term_row[0])
-    except ValueError as error:
-        print(f'Error: {error}')
-        sys.exit(1)
-
-    # Older saved placements predate the optional planning columns.
-    columns = {row[1] for row in db.execute('PRAGMA table_info(sections)')}
-    planning_columns = (
-        's.workload_factor, s.seats_capacity, s.waitlist_capacity, s.campus, c.course_format'
-        if 'workload_factor' in columns else 'NULL, NULL, NULL, NULL, NULL'
-    )
-    listings = {
-        section: Listing(*fields)
-        for section, *fields in db.execute(f"""
-            SELECT s.section, c.course_name, s.credit_hours, {planning_columns}
-            FROM sections AS s JOIN courses AS c USING (course)
-        """)
+def get_new(endpoint: str) -> tuple[list[RawSection], BlockSessions]:
+    _, inputs, prepared = read_snapshot(endpoint)
+    positions = active_positions(inputs, prepared)
+    slots = {slot.name: meeting_pattern(slot) for slot in inputs["slot"]}
+    if not inputs["term"]:
+        raise ValueError("server has no term")
+    block_sessions = get_block_sessions(inputs["term"][0].name)
+    courses = {course.code: course for course in inputs["course"]}
+    listings = {}
+    faculty_ids = {
+        faculty.name: faculty.employee_number for faculty in inputs["faculty"] if faculty.HasField("employee_number")
     }
-    faculty_ids: dict[str, str] = {}
-    if 'faculty_id' in {row[1] for row in db.execute('PRAGMA table_info(faculty)')}:
-        faculty_ids.update(db.execute('SELECT faculty, faculty_id FROM faculty WHERE faculty_id IS NOT NULL'))
     cross_listings: dict[str, list[str]] = {}
-    for secondary, primary in db.execute('''
-            SELECT section, primary_section
-            FROM cross_listing_sections
-            ORDER BY primary_section, section'''):
-        cross_listings.setdefault(primary, []).append(secondary)
+    for section in inputs["section"]:
+        if section.primary_section:
+            cross_listings.setdefault(section.primary_section, []).append(section.code)
+        course = courses.get(section.course)
+        if course:
+            listings[section.code] = Listing(
+                course.title,
+                section.credit_hours if section.HasField("credit_hours") else None,
+                section.workload_factor if section.HasField("workload_factor") else None,
+                section.seats_capacity if section.HasField("seats_capacity") else None,
+                section.waitlist_capacity if section.HasField("waitlist_capacity") else None,
+                section.campus if section.HasField("campus") else None,
+                course.format if course.HasField("format") else None,
+            )
 
-    # Get all sections with their instructors grouped
-    rows = db.execute('''
-        SELECT section, room, time_slot, GROUP_CONCAT(faculty) as instructors
-        FROM placement_sections
-        NATURAL FULL OUTER JOIN faculty_sections
-        WHERE placement_id = ? OR placement_id IS NULL
-        GROUP BY section, room, time_slot
-        ORDER BY section''', (id,)).fetchall()
+    # Include assigned faculty without a placement, as the original export
+    # did. Cross-listed aliases are emitted by the existing formatter.
     lst: list[RawSection] = []
-    for (section, room, time_slot, instructors_str) in rows:
+    for record in sorted(inputs["section"], key=lambda section: section.code):
+        section = record.code
+        if record.primary_section or (section not in positions and not record.faculty):
+            continue
+        slot, room = positions.get(section, (None, None))
+        time_slot = slots.get(slot) if slot is not None else None
         # Skip sections from other departments
         if any(section.startswith(prefix) for prefix in SKIP_SECTION_PREFIXES):
             continue
@@ -301,7 +287,7 @@ def get_new(filename: str, id: int) -> tuple[list[RawSection], BlockSessions]:
                     break
 
         # Parse instructors (placeholder faculty handled later by is_placeholder_faculty)
-        instructors = instructors_str.split(',') if instructors_str else [None]
+        instructors = list(record.faculty) or [None]
 
         # Separate real faculty from placeholders
         real_faculty = [f for f in instructors if f and not is_placeholder_faculty(f)]
@@ -345,8 +331,7 @@ def get_new(filename: str, id: int) -> tuple[list[RawSection], BlockSessions]:
                            if annotation]
             lst.append((primary, secondary, room, time_slot, '; '.join(annotations),
                         listings[secondary], faculty_id))
-    print(f'read placement {id} with {len(lst)} placements')
-    db.close()
+    print(f'read active placement with {len(lst)} placements')
     return (lst, block_sessions)
 
 def split_fields(row: RawSection, block_sessions: BlockSessions) -> list[str] | None:
@@ -635,9 +620,14 @@ def write_xlsx(filename: str, rows: list[OutputRow]) -> None:
             width = max(len(row.values[column]) for row in rows) + 2
             sheet.set_column(column, column, min(width, 50))
 
-def main():
-    old = get_old(PREVIOUS_FILE)
-    raw_sections, block_sessions = get_new(DB_FILE, ID)
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Compare the active schedule with a prior CSV.")
+    parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
+    parser.add_argument("--previous", default=PREVIOUS_FILE)
+    parser.add_argument("--output", default=NEW_XLSX)
+    args = parser.parse_args()
+    old = get_old(args.previous)
+    raw_sections, block_sessions = get_new(args.endpoint)
     new = [split_fields(row, block_sessions) for row in raw_sections]
     new = [row for row in new if row is not None]
     end_marker = split_fields(
@@ -648,7 +638,10 @@ def main():
     new.append(end_marker)
     new.sort(key=lambda row: (row[SUBJECT], row[COURSE], row[SECTION], row[DAYS] if len(row[DAYS]) > 1 else '~'+row[DAYS], row[BEGTIME]))
     out = merge(old, new)
-    write_xlsx(NEW_XLSX, out)
+    write_xlsx(args.output, out)
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        raise SystemExit(f'format-schedule: {error}') from None

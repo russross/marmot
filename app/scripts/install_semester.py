@@ -1,9 +1,12 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run -q --script
+# /// script
+# dependencies = ["protobuf"]
+# ///
 
 import argparse
 import ast
 import json
-import sqlite3
+import sys
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
@@ -289,26 +292,9 @@ def extract_faculty_source(path: Path) -> dict[str, FacultySource]:
     return faculty
 
 
-def rows(connection: sqlite3.Connection, query: str) -> list[sqlite3.Row]:
-    return list(connection.execute(query))
-
-
-def grouped_values(
-    connection: sqlite3.Connection,
-    query: str,
-    *,
-    key_column: str,
-    value_column: str,
-) -> dict[str, list[str]]:
-    grouped: dict[str, list[str]] = {}
-    for row in rows(connection, query):
-        grouped.setdefault(str(row[key_column]), []).append(str(row[value_column]))
-    return grouped
-
-
 def build_snapshot(
     *,
-    database_path: Path,
+    endpoint: str,
     current_assignment_source: str,
     historical_inputs: Sequence[HistoricalInput],
     term: str,
@@ -324,174 +310,113 @@ def build_snapshot(
         for historical in historical_inputs
     ]
 
-    connection = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True)
-    connection.row_factory = sqlite3.Row
-    try:
-        room_tags = grouped_values(
-            connection,
-            "SELECT room_tag, room FROM rooms_room_tags ORDER BY room_tag, room",
-            key_column="room_tag",
-            value_column="room",
-        )
-        time_slot_tags = grouped_values(
-            connection,
-            "SELECT time_slot_tag, time_slot FROM time_slots_time_slot_tags "
-            "ORDER BY time_slot_tag, time_slot",
-            key_column="time_slot_tag",
-            value_column="time_slot",
-        )
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "data"))
+    from snapshot import read_snapshot
 
-        faculty_payload: list[dict[str, object]] = []
-        faculty_names = sorted(
-            {name for _, historical_source in historical_sources for name in historical_source}
-        )
-        for name in faculty_names:
-            baseline = next(source[name] for _, source in historical_sources if name in source)
-            faculty_payload.append(
-                {
-                    "name": name,
-                    "department": baseline.department,
-                    "availability": [asdict(interval) for interval in baseline.availability],
-                    "sections": [],
-                    "section_setup": [],
-                    "approved_unavailable_time_slots": (baseline.approved_unavailable_time_slots),
-                    "current_preferences": None,
-                    "preference_history": [
-                        {
-                            "term": historical.term,
-                            "faculty_present": name in source,
-                            "preferences": (
-                                source[name].current_preferences if name in source else None
-                            ),
-                            "section_setup": (
-                                [asdict(section) for section in source[name].section_setup]
-                                if name in source
-                                else []
-                            ),
-                        }
-                        for historical, source in historical_sources
-                    ],
-                }
-            )
+    root, inputs, _ = read_snapshot(endpoint)
+    if not inputs["term"]:
+        fail("server has no term")
+    room_tags = {tag.name: list(tag.rooms) for tag in inputs["room_tag"]}
+    time_slot_tags = {tag.name: list(tag.slots) for tag in inputs["slot_tag"]}
 
-        programs: list[dict[str, object]] = []
-        for program_row in rows(
-            connection, "SELECT program, department FROM programs ORDER BY program"
-        ):
-            program_name = str(program_row["program"])
-            conflict_payload: list[dict[str, object]] = []
-            for conflict_row in connection.execute(
-                "SELECT conflict_name, conflict_priority, boost_priority "
-                "FROM conflicts WHERE program = ? ORDER BY conflict_name",
-                (program_name,),
-            ):
-                conflict_name = str(conflict_row["conflict_name"])
-                members = [
-                    str(row["course"])
-                    for row in connection.execute(
-                        "SELECT course FROM conflict_courses "
-                        "WHERE program = ? AND conflict_name = ? ORDER BY course",
-                        (program_name, conflict_name),
-                    )
-                ]
-                members.extend(
-                    str(row["section"])
-                    for row in connection.execute(
-                        "SELECT section FROM conflict_sections "
-                        "WHERE program = ? AND conflict_name = ? ORDER BY section",
-                        (program_name, conflict_name),
-                    )
-                )
-                conflict_payload.append(
-                    {
-                        "name": conflict_name,
-                        "priority": conflict_row["conflict_priority"],
-                        "mode": "boost" if conflict_row["boost_priority"] else "reduce",
-                        "members": members,
-                    }
-                )
-            programs.append(
-                {
-                    "name": program_name,
-                    "department": str(program_row["department"]),
-                    "conflicts": conflict_payload,
-                }
-            )
-
-        return {
-            "term": term,
-            "historical_terms": historical_terms,
-            "provenance": {
-                "database": str(database_path),
-                "current_assignment_source": current_assignment_source,
-                "historical_faculty_sources": [
+    faculty_payload: list[dict[str, object]] = []
+    faculty_names = sorted(
+        {name for _, historical_source in historical_sources for name in historical_source}
+    )
+    for name in faculty_names:
+        baseline = next(source[name] for _, source in historical_sources if name in source)
+        faculty_payload.append(
+            {
+                "name": name,
+                "department": baseline.department,
+                "availability": [asdict(interval) for interval in baseline.availability],
+                "sections": [],
+                "section_setup": [],
+                "approved_unavailable_time_slots": (baseline.approved_unavailable_time_slots),
+                "current_preferences": None,
+                "preference_history": [
                     {
                         "term": historical.term,
-                        "faculty_source": str(historical.faculty_source_path),
+                        "faculty_present": name in source,
+                        "preferences": (
+                            source[name].current_preferences if name in source else None
+                        ),
+                        "section_setup": (
+                            [asdict(section) for section in source[name].section_setup]
+                            if name in source
+                            else []
+                        ),
                     }
-                    for historical in historical_inputs
+                    for historical, source in historical_sources
                 ],
-                "note": (
-                    "Current assignments are downloaded when backend tools run. No current-term "
-                    "faculty Python source contributes faculty, assignments, constraints, or "
-                    "preferences to this snapshot."
-                ),
-            },
-            "faculty": faculty_payload,
-            "rooms": [
-                {"name": str(row["room"]), "capacity": int(row["capacity"])}
-                for row in rows(connection, "SELECT room, capacity FROM rooms ORDER BY room")
+            }
+        )
+
+    programs = []
+    for program in inputs["program"]:
+        conflicts = [
+            {
+                "name": group.name,
+                "priority": (None if group.reduction == 10 else group.reduction)
+                if group.HasField("reduction") else group.priority,
+                "mode": "reduce" if group.HasField("reduction") else "boost",
+                "members": [*group.courses, *group.sections],
+                **({"includes": list(group.includes)} if group.includes else {}),
+            }
+            for group in inputs["conflict_group"] if group.program == program.name and group.department == program.department
+        ]
+        programs.append({"name": program.name, "department": program.department, "conflicts": conflicts})
+
+    courses = []
+    for course in inputs["course"]:
+        if not course.HasField("minimum_credits") or not course.HasField("maximum_credits"):
+            fail(f"catalog credit range missing for {course.code}")
+        courses.append({
+            "code": course.code,
+            "department": course.department,
+            "name": course.title,
+            "minimum_credit_hours": course.minimum_credits,
+            "maximum_credit_hours": course.maximum_credits,
+            "scheduling_policy": (
+                "never_scheduled" if "Research" in course.title or "Internship" in course.title
+                else "externally_scheduled" if course.code.startswith("SA ")
+                else "section_defined"
+            ),
+            "contact_minutes_override": {"CS 4991R": 50, "CS 4480R": 150, "SE 4930R": 120}.get(course.code),
+        })
+
+    return {
+        "term": term,
+        "historical_terms": historical_terms,
+        "provenance": {
+            "database": f"{endpoint} at {root}",
+            "current_assignment_source": current_assignment_source,
+            "historical_faculty_sources": [
+                {"term": historical.term, "faculty_source": str(historical.faculty_source_path)}
+                for historical in historical_inputs
             ],
-            "room_tags": room_tags,
-            "time_slots": [
-                {
-                    "name": str(row["time_slot"]),
-                    "days": str(row["days"]),
-                    "start_minutes": int(row["start_time"]),
-                    "duration_minutes": int(row["duration"]),
-                }
-                for row in rows(
-                    connection,
-                    "SELECT time_slot, days, start_time, duration FROM time_slots "
-                    "ORDER BY first_day, start_time, duration",
-                )
-            ],
-            "time_slot_tags": time_slot_tags,
-            "courses": [
-                {
-                    "code": str(row["course"]),
-                    "department": str(row["department"]),
-                    "name": str(row["course_name"]),
-                    "minimum_credit_hours": float(row["minimum_credit_hours"]),
-                    "maximum_credit_hours": float(row["maximum_credit_hours"]),
-                    "scheduling_policy": (
-                        "never_scheduled"
-                        if "Research" in row["course_name"] or "Internship" in row["course_name"]
-                        else "externally_scheduled"
-                        if str(row["course"]).startswith("SA ")
-                        else "section_defined"
-                    ),
-                    "contact_minutes_override": {
-                        "CS 4991R": 50,
-                        "CS 4480R": 150,
-                        "SE 4930R": 120,
-                    }.get(row["course"]),
-                }
-                for row in rows(
-                    connection,
-                    "SELECT course, department, course_name, minimum_credit_hours, "
-                    "maximum_credit_hours FROM courses ORDER BY course",
-                )
-            ],
-            "programs": programs,
-        }
-    finally:
-        connection.close()
+            "note": (
+                f"Scheduling snapshot term: {inputs['term'][0].name}. "
+                "Current assignments are downloaded when backend tools run."
+            ),
+        },
+        "faculty": faculty_payload,
+        "rooms": [{"name": room.name, "capacity": room.capacity} for room in inputs["room"]],
+        "room_tags": room_tags,
+        "time_slots": [
+            {"name": slot.name, "days": "".join(day for bit, day in enumerate("MTWRFSU") if slot.days & (1 << bit)),
+             "start_minutes": slot.start, "duration_minutes": slot.duration}
+            for slot in sorted(inputs["slot"], key=lambda item: ((item.days & -item.days), item.start, item.duration, item.name))
+        ],
+        "time_slot_tags": time_slot_tags,
+        "courses": courses,
+        "programs": programs,
+    }
 
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="Install a Marmot semester snapshot")
-    result.add_argument("--database", required=True, type=Path)
+    result.add_argument("--endpoint", required=True, help="scheduling server URL")
     result.add_argument("--current-assignments", required=True)
     result.add_argument("--previous-faculty", required=True, type=Path)
     result.add_argument("--older-faculty", required=True, type=Path)
@@ -505,7 +430,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> None:
     args = parser().parse_args(argv)
     snapshot = build_snapshot(
-        database_path=args.database,
+        endpoint=args.endpoint,
         current_assignment_source=args.current_assignments,
         historical_inputs=(
             HistoricalInput(
@@ -527,4 +452,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"install_semester: {error}") from None

@@ -1,0 +1,256 @@
+syntax = "proto3";
+package marmot.sync.v1;
+
+service SnapshotSync {
+  rpc BulkLoad(Empty) returns (Snapshot);
+  rpc GetRoot(Empty) returns (Root);
+  rpc GetNodes(NodeRequest) returns (Nodes);
+  rpc WatchRoot(Empty) returns (stream Root);
+}
+
+message Empty {}
+message Root { bytes hash = 1; }
+message Path { repeated bytes keys = 1; }
+message Leaf {
+  Path path = 1;
+  bytes value = 2;
+}
+message Snapshot {
+  Root root = 1;
+  repeated Leaf leaves = 2;
+}
+message NodeRequest {
+  Root root = 1;
+  repeated Path paths = 2;
+}
+message Child {
+  bytes key = 1;
+  bytes hash = 2;
+}
+message Branch { repeated Child children = 1; }
+message Node {
+  Path path = 1;
+  oneof content {
+    bytes leaf = 2;
+    Branch branch = 3;
+  }
+}
+message Nodes { repeated Node nodes = 1; }
+
+service Scheduling {
+  rpc Commit(CommitRequest) returns (Root);
+}
+
+message Term {
+  string name = 1;
+  string start_date = 2;
+  string end_date = 3;
+  repeated string holidays = 4;
+}
+message Room {
+  string name = 1;
+  string building = 2;
+  uint32 capacity = 3;
+}
+message Slot {
+  string name = 1;
+  uint32 days = 2;
+  uint32 start = 3;
+  uint32 duration = 4;
+}
+message Section {
+  string code = 1;
+  string department = 2;
+  string course = 3;
+  repeated string rooms = 4;
+  repeated string slots = 5;
+  repeated string faculty = 6;
+  bool requires_room = 7;
+  repeated string room_tags = 8;
+  repeated string slot_tags = 9;
+  optional string primary_section = 10;
+  optional string supplemental_for = 11;
+  bool unscheduled = 12;
+  optional double credit_hours = 13;
+  repeated RoomPenalty room_penalties = 14; // Prepared only.
+  optional double workload_factor = 15;
+  optional uint32 seats_capacity = 16;
+  optional uint32 waitlist_capacity = 17;
+  optional string campus = 18;
+}
+message RoomPenalty { string room = 1; uint32 priority = 2; }
+message RoomTag {
+  string name = 1;
+  repeated string rooms = 2;
+}
+message SlotTag {
+  string name = 1;
+  repeated string slots = 2;
+}
+message Faculty {
+  string name = 1;
+  string department = 2;
+  optional string employee_number = 3;
+  optional string phone = 4;
+  optional double minimum_workload_credits = 5;
+  optional double maximum_workload_credits = 6;
+}
+message AvailabilityWindow {
+  uint32 days = 1;
+  uint32 start = 2;
+  uint32 end = 3;
+}
+message FacultyAvailability {
+  string faculty = 1;
+  repeated AvailabilityWindow windows = 2;
+  repeated string blocked_slots = 3; // Exact hard exclusions, including explicit section times.
+}
+message Department { string name = 1; }
+message Program { string name = 1; string department = 2; }
+message Building { string name = 1; }
+message CourseFormat {
+  string name = 1;
+  optional double workload_multiplier = 2;
+  optional double meeting_time_multiplier = 3;
+  optional bool has_scheduled_meetings = 4;
+}
+message Course {
+  string code = 1;
+  string department = 2;
+  string title = 3;
+  repeated string prerequisites = 4;
+  repeated string corequisites = 5;
+  optional uint32 section_count_override = 6;
+  optional double minimum_credits = 7;
+  optional double maximum_credits = 8;
+  optional string format = 9;
+  repeated string rotations = 10;
+}
+message ConflictGroup {
+  string department = 1;
+  string program = 2;
+  string name = 3;
+  uint32 priority = 4;
+  repeated string courses = 5;
+  repeated string sections = 6;
+  repeated string includes = 7;
+  optional uint32 reduction = 8; // 10 cancels soft conflicts in this program.
+}
+message AntiConflict {
+  string section = 1;
+  uint32 priority = 2;
+  repeated string courses = 3;
+  repeated string sections = 4;
+}
+message SectionConflict {
+  string first = 1;
+  string second = 2;
+  uint32 priority = 3;
+}
+enum PreferenceKind {
+  PREFERENCE_KIND_UNSPECIFIED = 0;
+  WANT_A_DAY_OFF = 1;
+  DO_NOT_WANT_A_DAY_OFF = 2;
+  WANT_SAME_DAY_OFF_AS = 3;
+  WANT_CLASSES_EVENLY_SPREAD_ACROSS_DAYS = 4;
+  WANT_BACK_TO_BACK_CLASSES_IN_THE_SAME_ROOM = 5;
+  WANT_CLASSES_PACKED_INTO_AS_FEW_ROOMS_AS_POSSIBLE = 6;
+  AVOID_TIME_SLOT = 7;
+  AVOID_SECTION_IN_ROOMS = 8;
+  AVOID_SECTION_IN_TIME_SLOTS = 9;
+  USE_SAME_TIME_PATTERN = 10;
+  AVOID_GAP_BETWEEN_CLASS_CLUSTERS_SHORTER_THAN = 11;
+  AVOID_GAP_BETWEEN_CLASS_CLUSTERS_LONGER_THAN = 12;
+  AVOID_CLASS_CLUSTER_SHORTER_THAN = 13;
+  AVOID_CLASS_CLUSTER_LONGER_THAN = 14;
+}
+message FacultyPreference {
+  PreferenceKind kind = 1;
+  optional string section = 2;
+  optional string slot = 3;
+  optional string other_faculty = 4;
+  optional uint32 minutes = 5;
+  repeated string targets = 6;
+  optional uint32 effective_priority = 7; // Set by server preparation.
+}
+message FacultyPreferenceList {
+  string faculty = 1;
+  uint32 days = 2;
+  repeated FacultyPreference requests = 3;
+}
+message Diagnostic {
+  string section = 1;
+  string code = 2;
+  string detail = 3;
+  optional string faculty = 4;
+}
+message Assignment {
+  string section = 1;
+  string slot = 2;
+  optional string room = 3;
+}
+message Placement {}
+message PreferenceReport { string text = 1; }
+message SolveMetadata {
+  string comment = 1;
+  repeated sint32 optimum_score_prefix = 2;
+  bytes objective_hash = 3;
+  bytes assignment_hash = 4;
+}
+message PlacementScore {
+  repeated sint32 levels = 1;
+  repeated string unplaced = 2;
+}
+message Record {
+  oneof value {
+    Term term = 1;
+    Room room = 2;
+    Slot slot = 3;
+    Section section = 4;
+    Assignment assignment = 5;
+    Placement placement = 6;
+    RoomTag room_tag = 7;
+    SlotTag slot_tag = 8;
+    Faculty faculty = 9;
+    FacultyAvailability availability = 10;
+    ConflictGroup conflict_group = 11;
+    SectionConflict section_conflict = 12;
+    Course course = 13;
+    AntiConflict anti_conflict = 14;
+    Diagnostic diagnostic = 15;
+    FacultyPreferenceList preferences = 16;
+    PlacementScore placement_score = 17;
+    Department department = 18;
+    Program program = 19;
+    Building building = 20;
+    CourseFormat course_format = 21;
+    SolveMetadata solve_metadata = 22;
+    PreferenceReport preference_report = 23;
+  }
+}
+message Change {
+  Record before = 1;
+  Record after = 2;
+  bool rename = 3;
+}
+message CommitRequest {
+  bytes operation_id = 1;
+  string term = 2;
+  repeated Change changes = 3;
+  SolveMetadata solve_metadata = 4;
+}
+
+// Local artifact written when a solver's final commit fails.
+message SolverRecovery {
+  CommitRequest request = 1;
+  repeated Assignment candidate = 2;
+  string error = 3;
+  bool outcome_unknown = 4;
+}
+
+// Diagnostic artifact for a discrepancy between memory and durable state.
+message SnapshotAudit {
+  uint32 format_version = 1;
+  Snapshot published = 2;
+  Snapshot rebuilt = 3;
+}

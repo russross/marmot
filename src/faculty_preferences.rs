@@ -7,6 +7,7 @@ use super::score::{
 use super::solver::Schedule;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write;
 use std::time::Instant;
 
 const EFFECTIVE_PRIORITY_BUCKETS: usize = (MAX_PRIORITY - START_LEVEL_FOR_PREFERENCES + 1) as usize;
@@ -91,6 +92,23 @@ impl DayHistogram {
 }
 
 pub fn rebalance_faculty_preferences(input: &mut Input, show_details: bool) -> Result<()> {
+    let (_, details) = rebalance(input, show_details, false)?;
+    if let Some(details) = details {
+        print!("{details}");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn rebalance_prepared_preferences(input: &mut Input) -> Result<(BTreeSet<usize>, Option<String>)> {
+    rebalance(input, true, true)
+}
+
+fn rebalance(
+    input: &mut Input,
+    show_details: bool,
+    tolerate_incomplete: bool,
+) -> Result<(BTreeSet<usize>, Option<String>)> {
     let started = Instant::now();
     let mut grouped: BTreeMap<(usize, u8), Vec<usize>> = BTreeMap::new();
     for (criterion_index, criterion) in input.criteria.iter().enumerate() {
@@ -107,6 +125,7 @@ pub fn rebalance_faculty_preferences(input: &mut Input, show_details: bool) -> R
     let shared_pairs = find_shared_pairs(input, &tiers_by_faculty)?;
     let paired_faculty: BTreeSet<usize> = shared_pairs.iter().flat_map(|pair| pair.faculty).collect();
     let mut impacts = Vec::new();
+    let mut deferred = BTreeSet::new();
     let mut stats = CountingStats::default();
     for tiers in tiers_by_faculty.values() {
         if paired_faculty.contains(&tiers[0].faculty) {
@@ -114,6 +133,10 @@ pub fn rebalance_faculty_preferences(input: &mut Input, show_details: bool) -> R
         }
         let counts = count_preference_impacts(input, tiers, &mut stats)?;
         if counts.iter().any(|&(total, _)| total == 0) {
+            if tolerate_incomplete {
+                deferred.insert(tiers[0].faculty);
+                continue;
+            }
             return err(format!(
                 "faculty {} has no conflict-free local schedule",
                 input.faculty[tiers[0].faculty].name
@@ -137,7 +160,12 @@ pub fn rebalance_faculty_preferences(input: &mut Input, show_details: bool) -> R
         }
     }
     for pair in &shared_pairs {
-        add_shared_pair_impacts(input, &tiers_by_faculty, pair, &mut impacts, &mut stats)?;
+        if let Some(faculty) = add_shared_pair_impacts(input, &tiers_by_faculty, pair, &mut impacts, &mut stats)? {
+            if !tolerate_incomplete {
+                return err(format!("faculty {} has no conflict-free local schedule", input.faculty[faculty].name));
+            }
+            deferred.extend(pair.faculty);
+        }
     }
 
     let buckets = distribute_preference_tiers(impacts, EFFECTIVE_PRIORITY_BUCKETS);
@@ -153,9 +181,7 @@ pub fn rebalance_faculty_preferences(input: &mut Input, show_details: bool) -> R
         }
     }
 
-    if show_details {
-        print_rebalancing_details(input, &buckets);
-    }
+    let details = show_details.then(|| rebalancing_details(input, &buckets));
 
     println!(
         "balanced {} effective faculty preferences from {} stated preferences into {} effective priorities in {}ms",
@@ -164,7 +190,10 @@ pub fn rebalance_faculty_preferences(input: &mut Input, show_details: bool) -> R
         buckets.len(),
         started.elapsed().as_millis()
     );
-    Ok(())
+    input.criteria.retain(|criterion| {
+        !matches!(criterion, Criterion::OwnedFacultyPreference(preference) if deferred.contains(&preference.faculty))
+    });
+    Ok((deferred, details))
 }
 
 fn find_shared_pairs(
@@ -221,14 +250,14 @@ fn add_shared_pair_impacts(
     pair: &SharedPair,
     impacts: &mut Vec<TierImpact>,
     stats: &mut CountingStats,
-) -> Result<()> {
+) -> Result<Option<usize>> {
     let first_tiers = &tiers_by_faculty[&pair.faculty[0]];
     let second_tiers = &tiers_by_faculty[&pair.faculty[1]];
     let first_counts = count_preference_prefixes(input, first_tiers, stats)?;
     let second_counts = count_preference_prefixes(input, second_tiers, stats)?;
     if first_counts[0].total == 0 || second_counts[0].total == 0 {
         let faculty = if first_counts[0].total == 0 { pair.faculty[0] } else { pair.faculty[1] };
-        return err(format!("faculty {} has no conflict-free local schedule", input.faculty[faculty].name));
+        return Ok(Some(faculty));
     }
 
     for (tiers, counts, &join_tier) in
@@ -279,7 +308,7 @@ fn add_shared_pair_impacts(
         )?;
         impacts.push(make_tier_impact(input, &second_tiers[tier_index], total, remaining));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn make_tier_impact(input: &Input, tier: &PreferenceTier, total: u128, remaining: u128) -> TierImpact {
@@ -387,12 +416,12 @@ pub fn merge_shared_day_off_preferences(criteria: &mut Vec<Criterion>) -> Result
     Ok(())
 }
 
-fn print_rebalancing_details(input: &Input, buckets: &[ImpactBucket]) {
-    println!("Faculty preference priority redistribution:");
+fn rebalancing_details(input: &Input, buckets: &[ImpactBucket]) -> String {
+    let mut details = String::from("Faculty preference priority redistribution:\n");
     let mut printed_shared_pairs = BTreeSet::new();
     for (bucket_index, bucket) in buckets.iter().enumerate() {
         let priority = START_LEVEL_FOR_PREFERENCES + bucket_index as u8;
-        println!("  priority {priority}:");
+        let _ = writeln!(details, "  priority {priority}:");
         for impact in &bucket.impacts {
             let entropy =
                 if impact.remaining == 0 { "infinite".to_string() } else { format!("{:.6} bits", entropy(impact)) };
@@ -420,7 +449,8 @@ fn print_rebalancing_details(input: &Input, buckets: &[ImpactBucket]) {
                             .then_some(candidate.stated_priority)
                         })
                         .collect();
-                    println!(
+                    let _ = writeln!(
+                        details,
                         "    stated {:2} and {:2}, entropy {:>13}: {} and {} want one matching day off",
                         stated_priorities[0],
                         stated_priorities[1],
@@ -430,7 +460,8 @@ fn print_rebalancing_details(input: &Input, buckets: &[ImpactBucket]) {
                     );
                     continue;
                 }
-                println!(
+                let _ = writeln!(
+                    details,
                     "    stated {:2}, entropy {:>13}: {}",
                     impact.stated_priority,
                     entropy,
@@ -439,6 +470,7 @@ fn print_rebalancing_details(input: &Input, buckets: &[ImpactBucket]) {
             }
         }
     }
+    details
 }
 
 fn count_preference_impacts(

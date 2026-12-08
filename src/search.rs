@@ -7,6 +7,10 @@ use crate::search_options::GenOpts;
 use crate::solver::*;
 use std::cmp::{max, min};
 use std::io::Write;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Instant;
 
 pub fn solve(
@@ -14,10 +18,21 @@ pub fn solve(
     input: &Input,
     schedule: &mut Schedule,
     seconds: u64,
+    save: impl FnMut(&Schedule, &str) -> crate::error::Result<()>,
+) -> Schedule {
+    solve_interruptible(config, input, schedule, seconds, None, save)
+}
+
+pub fn solve_interruptible(
+    config: &GenOpts,
+    input: &Input,
+    schedule: &mut Schedule,
+    seconds: u64,
+    stop: Option<Arc<AtomicBool>>,
     mut save: impl FnMut(&Schedule, &str) -> crate::error::Result<()>,
 ) -> Schedule {
     let mut best = schedule.clone();
-    let mut walk = Walk::new(best.score);
+    let mut walk = Walk::with_stop(best.score, stop);
     let mut bias = config.bias_min;
     let mut bias_delta = config.bias_step;
 
@@ -25,7 +40,7 @@ pub fn solve(
     let mut last_seconds = 0;
 
     // one big step per iteration
-    loop {
+    while !walk.stopped() {
         // check if we need to report and adjust the bias
         let elapsed = start.elapsed().as_secs();
         if elapsed != last_seconds {
@@ -96,7 +111,9 @@ pub fn solve(
                             commas(since_rehome),
                             sec_to_string(config.warmup_seconds)
                         );
-                        if let Some(new_schedule) = warmup(input, config.warmup_seconds) {
+                        if let Some(new_schedule) =
+                            warmup_interruptible(input, config.warmup_seconds, walk.stop.as_deref())
+                        {
                             *schedule = new_schedule;
                         } else {
                             println!("failed to generate a schedule in the warmup stage, rehoming to fallback instead");
@@ -152,13 +169,14 @@ pub fn solve(
     println!(
         "took {} big steps, average of {:.1} little steps each",
         commas(walk.big_step_count),
-        walk.little_step_count as f64 / walk.big_step_count as f64
+        walk.little_step_count as f64 / walk.big_step_count.max(1) as f64
     );
 
     best
 }
 
 pub struct Walk {
+    stop: Option<Arc<AtomicBool>>,
     pub taboo: Vec<usize>,
     pub step_log: Vec<PlacementLog>,
     pub big_step_size: Vec<usize>,
@@ -175,7 +193,12 @@ pub struct Walk {
 
 impl Walk {
     pub fn new(score: Score) -> Self {
+        Self::with_stop(score, None)
+    }
+
+    pub fn with_stop(score: Score, stop: Option<Arc<AtomicBool>>) -> Self {
         Walk {
+            stop,
             taboo: Vec::new(),
             step_log: Vec::new(),
             big_step_size: Vec::new(),
@@ -189,6 +212,10 @@ impl Walk {
             big_step_count: 0,
             little_step_count: 0,
         }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.as_deref().is_some_and(|stop| stop.load(Ordering::Relaxed))
     }
 
     pub fn distance(&self) -> usize {
@@ -230,7 +257,7 @@ impl Walk {
         let start = Instant::now();
         let pre_steps = self.step_log.len();
         let mut post_steps = pre_steps;
-        loop {
+        while !self.stopped() {
             print!(".");
             _ = std::io::stdout().flush();
             depth_first_search(input, schedule, self, depth);
@@ -282,15 +309,20 @@ fn rooms_adapter(rooms: &[RoomWithOptionalPriority]) -> Vec<Option<usize>> {
 }
 
 pub fn warmup(input: &Input, seconds: u64) -> Option<Schedule> {
+    warmup_interruptible(input, seconds, None)
+}
+
+pub fn warmup_interruptible(input: &Input, seconds: u64, stop: Option<&AtomicBool>) -> Option<Schedule> {
+    let stopped = || stop.is_some_and(|flag| flag.load(Ordering::Relaxed));
     let start = Instant::now();
     let mut best = None;
     let mut best_pre_climb_score = None;
     let mut count = 0;
     let taboo = Vec::new();
-    while start.elapsed().as_secs() < seconds {
+    while !stopped() && start.elapsed().as_secs() < seconds {
         count += 1;
         let mut schedule = Schedule::new(input);
-        while schedule.score.unplaced() > 0 {
+        while !stopped() && schedule.score.unplaced() > 0 {
             // find the most-constrained section
             // and the number of room/time combos available to it
             let mut most_constrained = (None, None);
@@ -362,7 +394,9 @@ pub fn warmup(input: &Input, seconds: u64) -> Option<Schedule> {
 
                 // do a climb
                 let mut log = Vec::new();
-                climb(input, &mut schedule, &mut log, &taboo);
+                if !stopped() {
+                    climb(input, &mut schedule, &mut log, &taboo);
+                }
 
                 // is this a new best?
                 match best {
@@ -597,6 +631,9 @@ fn dfs_helper(
 ) {
     // for each section
     for section in 0..input.sections.len() {
+        if walk.stopped() {
+            return;
+        }
         // ignore taboo sections and sections with zero scores
         if walk.taboo.contains(&section) || schedule.placements[section].score.is_zero() {
             continue;

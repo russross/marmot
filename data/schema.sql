@@ -132,6 +132,12 @@ CREATE TABLE faculty_availability (
     FOREIGN KEY (faculty) REFERENCES faculty (faculty) ON DELETE CASCADE ON UPDATE CASCADE
 ) WITHOUT ROWID;
 
+CREATE TABLE faculty_unavailable_time_slots (
+    faculty TEXT NOT NULL REFERENCES faculty ON DELETE CASCADE ON UPDATE CASCADE,
+    time_slot TEXT NOT NULL REFERENCES time_slots ON DELETE CASCADE ON UPDATE CASCADE,
+    PRIMARY KEY (faculty, time_slot)
+) WITHOUT ROWID;
+
 -- A list header also represents a faculty member who submitted an empty list.
 CREATE TABLE faculty_preference_lists (
     faculty TEXT PRIMARY KEY REFERENCES faculty ON DELETE CASCADE ON UPDATE CASCADE,
@@ -1047,7 +1053,9 @@ CREATE VIEW time_slots_available_to_sections (
             AND pref.time_slot = st.time_slot
         -- Explicit section times make the assigned faculty available for that
         -- section/time without mutating base availability.
-        WHERE ft.faculty IS NOT NULL OR st.explicitly_assigned = 1
+        LEFT JOIN faculty_unavailable_time_slots AS blocked
+            ON blocked.faculty = fs.faculty AND blocked.time_slot = st.time_slot
+        WHERE blocked.faculty IS NULL AND (ft.faculty IS NOT NULL OR st.explicitly_assigned = 1)
     ),
 
     -- Collapse the two penalty sources for one faculty member. NULL has
@@ -1233,6 +1241,9 @@ CREATE VIEW time_slots_available_to_faculty (faculty, time_slot, faculty_time_sl
     LEFT OUTER JOIN faculty_time_slot_preferences AS pref
         ON  pref.faculty = base.faculty
         AND pref.time_slot = base.time_slot
+    LEFT JOIN faculty_unavailable_time_slots AS blocked
+        ON blocked.faculty = base.faculty AND blocked.time_slot = base.time_slot
+    WHERE blocked.faculty IS NULL
     GROUP BY base.faculty, base.time_slot;
 
 -- Faculty assigned to schedulable sections. department is the course-owning

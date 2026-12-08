@@ -170,7 +170,7 @@ def rollback_on_exception(
 
 class DB:
     def __init__(self, filename: str) -> None:
-        self.db = sqlite3.connect(f'file:{filename}?mode=rw', uri=True)
+        self.db = sqlite3.connect(':memory:' if filename == ':memory:' else f'file:{filename}?mode=rw', uri=True)
         self.db.execute('PRAGMA busy_timeout = 10000')
         self.db.execute('PRAGMA foreign_keys = ON')
         self.db.execute('PRAGMA journal_mode = MEMORY')

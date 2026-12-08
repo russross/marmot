@@ -98,6 +98,7 @@ class Conflict(StrictModel):
     priority: int | None
     mode: Literal["boost", "reduce"]
     members: list[str]
+    includes: list[str] = Field(default_factory=list)
 
 
 class Program(StrictModel):

@@ -1,36 +1,29 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run -q --script
+# /// script
+# dependencies = ["protobuf"]
+# ///
 
 import argparse
 import csv
-import sqlite3
 import sys
 from collections import Counter
 from pathlib import Path
 
+from snapshot import DEFAULT_ENDPOINT, active_positions, meeting_pattern, read_snapshot
 from posted_schedule import PostedMeeting, room_name, supplemental_offerings
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description='Compare a generated placement with posted meetings.')
-    parser.add_argument('placement', nargs='?', type=int, help='placement ID (default: newest)')
+    parser.add_argument('--endpoint', default=DEFAULT_ENDPOINT, help='scheduling server URL')
     parser.add_argument('--all', action='store_true', help='include unchanged meetings')
-    parser.add_argument('--db', type=Path, default=Path(__file__).parent / 'timetable.db')
     args = parser.parse_args()
     directory = Path(__file__).parent / 'postedschedule'
-    with sqlite3.connect(args.db.resolve().as_uri() + '?mode=ro', uri=True) as db:
-        placement = args.placement
-        if placement is None:
-            placement = db.execute('SELECT MAX(placement_id) FROM placements').fetchone()[0]
-        if placement is None or db.execute('SELECT 1 FROM placements WHERE placement_id = ?', (placement,)).fetchone() is None:
-            raise ValueError('no matching generated placement found')
-        positions = {
-            section: (slot, room)
-            for section, slot, room in db.execute(
-                'SELECT section, time_slot, room FROM placement_sections WHERE placement_id = ?', (placement,),
-            )
-        }
-        aliases = dict(db.execute('SELECT section, primary_section FROM cross_listing_sections'))
-        scheduled = {row[0] for row in db.execute('SELECT DISTINCT section FROM sections_to_be_scheduled')}
+    root, inputs, prepared = read_snapshot(args.endpoint)
+    slots = {slot.name: meeting_pattern(slot) for slot in inputs["slot"]}
+    positions = {section: (slots[slot], room) for section, (slot, room) in active_positions(inputs, prepared).items()}
+    aliases = {section.code: section.primary_section for section in inputs["section"] if section.primary_section}
+    scheduled = {section.code for section in prepared["section"]}
 
     si = {offering.crn: offering for offering in supplemental_offerings(directory)}
     # These CRNs are modeled as a primary section plus a second instructor-led
@@ -73,7 +66,7 @@ def main() -> None:
                     generated = f'{generated_slot} {generated_room or "(no room)"}' if generated_slot else ''
                     changed.append((section, row['CRN'], status, posted, generated))
 
-    print(f'Placement {placement}: ' + ', '.join(f'{key}={counts[key]}' for key in ('unchanged', 'changed', 'unplaced', 'not scheduled')))
+    print(f'Active placement at {root}: ' + ', '.join(f'{key}={counts[key]}' for key in ('unchanged', 'changed', 'unplaced', 'not scheduled')))
     print('Weekly time and room comparison; semester date ranges are not modeled.')
     writer = csv.writer(sys.stdout, delimiter='\t', lineterminator='\n')
     writer.writerow(('section', 'CRN', 'status', 'posted', 'generated'))
@@ -83,5 +76,5 @@ def main() -> None:
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, sqlite3.Error, ValueError) as error:
+    except (OSError, ValueError) as error:
         raise SystemExit(f'compare-posted: {error}') from None

@@ -1,7 +1,6 @@
 use crate::sat_prep::TotalizerOrder;
 use crate::score::{MAX_PRIORITY, ScoreLevel};
 use std::collections::HashMap;
-const DEFAULT_DB_PATH: &str = "../data/timetable.db";
 pub struct SatOpts {
     pub stop_after_priority: Option<u8>,
     pub schedule_output: ScheduleOutput,
@@ -11,7 +10,6 @@ pub struct SatOpts {
     pub room_conflict_encoding: RoomConflictEncoding,
     pub shuffle_seed: u64,
     pub search: Search,
-    pub db_path: String,
     pub minimum_hallpasses: MinimumHallpasses,
     pub show_faculty_preference_priorities: bool,
 }
@@ -26,7 +24,6 @@ impl Default for SatOpts {
             totalizer_order: TotalizerOrder::Cluster,
             room_conflict_encoding: RoomConflictEncoding::Proxy,
             shuffle_seed: 0,
-            db_path: DEFAULT_DB_PATH.to_string(),
             minimum_hallpasses: MinimumHallpasses::default(),
             search: Search::Binary,
             show_faculty_preference_priorities: false,

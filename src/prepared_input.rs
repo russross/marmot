@@ -1,0 +1,381 @@
+//! Decode natural-key snapshots into the shared scoring and solver representation.
+use crate::input::{
+    Days, Duration, Faculty, Input, Room, RoomWithOptionalPriority, Section, Time, TimeSlot,
+    TimeSlotWithOptionalPriority,
+};
+use crate::solver::{Schedule, move_section};
+use crate::sync::wire::{Assignment, Record, Snapshot, record::Value};
+use prost::Message;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) type Error = Box<dyn std::error::Error + Send + Sync>;
+
+enum PreferenceSource {
+    Effective,
+    #[cfg(feature = "server")]
+    Stated,
+}
+
+pub(crate) struct SolverSnapshot {
+    pub(crate) input: Input,
+    #[cfg(feature = "server")]
+    pub(crate) deferred_preferences: BTreeSet<usize>,
+    #[cfg(feature = "server")]
+    pub(crate) preference_report: Option<String>,
+    pub(crate) placement_exists: bool,
+    pub(crate) metadata: Option<crate::sync::wire::SolveMetadata>,
+    pub(crate) invalid_assignments: BTreeSet<String>,
+    pub(crate) assignments: BTreeMap<String, Assignment>,
+}
+
+impl SolverSnapshot {
+    pub(crate) fn decode(snapshot: Snapshot) -> Result<Self, Error> {
+        Self::convert(snapshot, PreferenceSource::Effective)
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn for_rebucketing(snapshot: Snapshot) -> Result<Self, Error> {
+        Self::convert(snapshot, PreferenceSource::Stated)
+    }
+
+    fn convert(snapshot: Snapshot, preferences_from: PreferenceSource) -> Result<Self, Error> {
+        let mut term = None;
+        let mut rooms = BTreeSet::new();
+        let mut slots = BTreeMap::new();
+        let mut sections = BTreeMap::new();
+        let mut assignments = BTreeMap::new();
+        let mut placement_exists = false;
+        let mut metadata = None;
+        let mut invalid_assignments = BTreeSet::new();
+        let mut conflicts = Vec::new();
+        let mut anti_conflicts = Vec::new();
+        let mut preferences = Vec::new();
+        // Read the prepared domains from the same snapshot as the placement.
+        for leaf in snapshot.leaves {
+            let path = leaf.path.ok_or("missing snapshot path")?;
+            let parts: Vec<_> = path.keys.iter().map(Vec::as_slice).collect();
+            if !matches!(
+                parts.as_slice(),
+                [b"term"]
+                    | [b"placement_present"]
+                    | [b"rooms" | b"slots", _]
+                    | [b"prepared" | b"diagnostics", ..]
+                    | [b"departments", _, b"courses", _, b"sections", _, b"placement"]
+            ) {
+                continue;
+            }
+            match Record::decode(leaf.value.as_slice())?.value.ok_or("missing snapshot value")? {
+                Value::Term(value) => term = Some(value.name),
+                Value::Room(value) => {
+                    rooms.insert(value.name);
+                }
+                Value::Slot(value) => {
+                    slots.insert(value.name.clone(), value);
+                }
+                Value::Section(value) => {
+                    sections.insert(value.code.clone(), value);
+                }
+                Value::Assignment(value) => {
+                    assignments.insert(value.section.clone(), value);
+                }
+                Value::SectionConflict(conflict) => conflicts.push(conflict),
+                Value::AntiConflict(rule) => anti_conflicts.push(rule),
+                Value::Preferences(list) => preferences.push(list),
+                Value::ConflictGroup(_)
+                | Value::Course(_)
+                | Value::Department(_)
+                | Value::Program(_)
+                | Value::Building(_)
+                | Value::CourseFormat(_) => {}
+                Value::Diagnostic(issue) => {
+                    if matches!(issue.code.as_str(), "invalid_assignment" | "placement_conflict") {
+                        invalid_assignments.insert(issue.section);
+                    }
+                }
+                Value::Placement(_) => placement_exists = true,
+                Value::PlacementScore(_) | Value::PreferenceReport(_) => {}
+                Value::SolveMetadata(value) => metadata = Some(value),
+                Value::RoomTag(_) | Value::SlotTag(_) | Value::Faculty(_) | Value::Availability(_) => {}
+            }
+        }
+
+        // Dense indices are local to this conversion. Use B-tree ordering so
+        // the same snapshot always yields equivalent runtime inputs.
+        let room_index = index(rooms.iter().map(String::as_str));
+        let slot_index = index(slots.keys().map(String::as_str));
+        let names: BTreeSet<_> = sections.values().flat_map(|section| section.faculty.iter().cloned()).collect();
+        let faculty_index = index(names.iter().map(String::as_str));
+        let mut faculty: Vec<_> = names.iter().map(|name| Faculty { name: name.clone(), sections: vec![] }).collect();
+        let mut runtime_sections = Vec::new();
+        for section in sections.values() {
+            let teachers: Vec<_> = section.faculty.iter().map(|name| faculty_index[name.as_str()]).collect();
+            for &teacher in &teachers {
+                faculty[teacher].sections.push(runtime_sections.len());
+            }
+            let rooms = section
+                .rooms
+                .iter()
+                .map(|name| {
+                    room_index
+                        .get(name.as_str())
+                        .copied()
+                        .map(|room| RoomWithOptionalPriority {
+                            room,
+                            priority: section
+                                .room_penalties
+                                .iter()
+                                .find(|penalty| penalty.room == *name)
+                                .map(|penalty| penalty.priority as u8),
+                        })
+                        .ok_or("unknown prepared room")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut time_slots = section
+                .slots
+                .iter()
+                .map(|name| {
+                    slot_index
+                        .get(name.as_str())
+                        .copied()
+                        .map(|time_slot| TimeSlotWithOptionalPriority { time_slot, priority: None })
+                        .ok_or("unknown prepared time slot")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            // A required room with an empty domain makes this activity
+            // unplaceable, even in the search engine's roomless convention.
+            if section.requires_room && rooms.is_empty() {
+                time_slots.clear();
+            }
+            runtime_sections.push(Section {
+                name: section.code.clone(),
+                credit_hours: section.credit_hours.map(crate::input::CreditHours::new),
+                rooms,
+                time_slots,
+                faculty: teachers,
+                hard_conflicts: vec![],
+                criteria: vec![],
+                neighbors: vec![],
+            });
+        }
+        let section_index = index(sections.keys().map(String::as_str));
+        let mut criteria = Vec::new();
+        for conflict in conflicts {
+            let first = *section_index.get(conflict.first.as_str()).ok_or("unknown first conflict section")?;
+            let second = *section_index.get(conflict.second.as_str()).ok_or("unknown second conflict section")?;
+            if conflict.priority == 0 {
+                runtime_sections[first].hard_conflicts.push(second);
+                runtime_sections[second].hard_conflicts.push(first);
+            } else {
+                criteria.push(crate::score::Criterion::SoftConflict {
+                    priority: u8::try_from(conflict.priority)?,
+                    sections: [first, second],
+                });
+            }
+        }
+        for rule in anti_conflicts {
+            let single = *section_index.get(rule.section.as_str()).ok_or("unknown anti-conflict section")?;
+            let group = rule
+                .sections
+                .iter()
+                .map(|name| section_index.get(name.as_str()).copied().ok_or("unknown anti-conflict target"))
+                .collect::<Result<Vec<_>, _>>()?;
+            criteria.push(crate::score::Criterion::AntiConflict {
+                priority: u8::try_from(rule.priority)?,
+                single,
+                group,
+            });
+        }
+
+        for section in &mut runtime_sections {
+            section.hard_conflicts.sort_unstable();
+            section.hard_conflicts.dedup();
+        }
+        let time_slots = slots
+            .values()
+            .map(|slot| {
+                Ok(TimeSlot {
+                    name: slot.name.clone(),
+                    days: Days { days: u8::try_from(slot.days)? },
+                    start_time: Time::new(u16::try_from(slot.start)?),
+                    duration: Duration::new(u16::try_from(slot.duration)?),
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let time_slot_conflicts = slots
+            .values()
+            .map(|a| {
+                slots
+                    .values()
+                    .map(|b| a.days & b.days != 0 && a.start < b.start + b.duration && b.start < a.start + a.duration)
+                    .collect()
+            })
+            .collect();
+        let mut input = Input {
+            term_name: term.ok_or("server has no term")?,
+            rooms: rooms.into_iter().map(|name| Room { name }).collect(),
+            time_slots,
+            faculty,
+            sections: runtime_sections,
+            criteria,
+            time_slot_conflicts,
+        };
+        use crate::faculty_preferences::merge_shared_day_off_preferences;
+        let (_deferred, _report) = match preferences_from {
+            PreferenceSource::Effective => {
+                crate::remote_preferences::add_preferences(&mut input, &preferences, |_, request| {
+                    request
+                        .effective_priority
+                        .map(u8::try_from)
+                        .transpose()
+                        .map_err(|_| "effective preference priority out of range")
+                })
+                .map_err(|error| error.to_string())?;
+                merge_shared_day_off_preferences(&mut input.criteria).map_err(|error| error.to_string())?;
+                (BTreeSet::<usize>::new(), None::<String>)
+            }
+            #[cfg(feature = "server")]
+            PreferenceSource::Stated => {
+                crate::remote_preferences::add_preferences(&mut input, &preferences, |priority, _| Ok(Some(priority)))
+                    .map_err(|error| error.to_string())?;
+                crate::faculty_preferences::rebalance_prepared_preferences(&mut input)
+                    .map_err(|error| error.to_string())?
+            }
+        };
+        crate::preparation::compute_neighbors(&mut input.sections, &input.criteria);
+        Ok(Self {
+            input,
+            #[cfg(feature = "server")]
+            deferred_preferences: _deferred,
+            #[cfg(feature = "server")]
+            preference_report: _report,
+            placement_exists,
+            metadata,
+            invalid_assignments,
+            assignments,
+        })
+    }
+
+    #[cfg(feature = "cli")]
+    pub(crate) fn active_schedule(&self) -> Result<Schedule, Error> {
+        if !self.placement_exists {
+            return Err("there is no active placement".into());
+        }
+        self.schedule()
+    }
+
+    #[cfg(feature = "sat")]
+    pub(crate) fn print_preferences(snapshot: &Snapshot) -> Result<(), Error> {
+        for leaf in &snapshot.leaves {
+            let Some(path) = &leaf.path else { continue };
+            if path.keys.first().is_none_or(|key| key != b"prepared") {
+                continue;
+            }
+            if let Some(Value::PreferenceReport(report)) = Record::decode(leaf.value.as_slice())?.value {
+                print!("{}", report.text);
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn schedule(&self) -> Result<Schedule, Error> {
+        let input = &self.input;
+        let slots = index(input.time_slots.iter().map(|slot| slot.name.as_str()));
+        let rooms = index(input.rooms.iter().map(|room| room.name.as_str()));
+        let mut schedule = Schedule::new(input);
+        for (section, item) in input.sections.iter().enumerate() {
+            if let Some(assignment) = self.assignments.get(&item.name)
+                && !self.invalid_assignments.contains(&item.name)
+            {
+                let time = *slots.get(assignment.slot.as_str()).ok_or("unknown assignment time slot")?;
+                let room = assignment
+                    .room
+                    .as_deref()
+                    .map(|name| rooms.get(name).copied().ok_or("unknown assignment room"))
+                    .transpose()?;
+                move_section(input, &mut schedule, section, time, &room);
+            }
+        }
+        if let Some(metadata) = &self.metadata {
+            schedule.optimum_score_prefix = metadata
+                .optimum_score_prefix
+                .iter()
+                .map(|&count| crate::score::ScoreLevel::try_from(count))
+                .collect::<Result<Vec<_>, _>>()?;
+        }
+        Ok(schedule)
+    }
+}
+
+pub(crate) fn index<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeMap<&'a str, usize> {
+    names.into_iter().enumerate().map(|(index, name)| (name, index)).collect()
+}
+
+/// Export the existing viewer's room grid with the common scorer's penalties.
+#[cfg(feature = "cli")]
+pub(crate) fn write_viewer(
+    snapshot: &Snapshot,
+    source: &SolverSnapshot,
+    mut out: impl std::io::Write,
+) -> Result<(), Error> {
+    use serde_json::json;
+
+    let schedule = source.active_schedule()?;
+    let input = &source.input;
+    let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for leaf in snapshot
+        .leaves
+        .iter()
+        .filter(|leaf| leaf.path.as_ref().is_some_and(|path| path.keys.last().is_some_and(|key| key == b"input")))
+    {
+        if let Some(Value::Section(section)) = Record::decode(leaf.value.as_slice())?.value
+            && let Some(primary) = section.primary_section
+        {
+            aliases.entry(primary).or_default().push(section.code);
+        }
+    }
+
+    // The viewer's room grid requires both room and time. Score against the
+    // full projected schedule before selecting the meetings displayed there.
+    let mut problems = vec![Vec::new(); input.sections.len()];
+    for penalty in schedule.penalties.iter().flatten() {
+        let (priority, message) = penalty.get_score_message(input, &schedule);
+        for section in penalty.get_sections(input) {
+            problems[section].push(json!({ "score": priority, "message": message }));
+        }
+    }
+    let rows: Vec<_> = input
+        .sections
+        .iter()
+        .zip(&schedule.placements)
+        .enumerate()
+        .filter_map(|(index, (section, placement))| {
+            let slot = &input.time_slots[placement.time_slot?];
+            let days: String = "MTWRFSU"
+                .chars()
+                .enumerate()
+                .filter_map(|(i, day)| (slot.days.days & (1 << i) != 0).then_some(day))
+                .collect();
+            let time = format!(
+                "{days}{:02}{:02}+{}",
+                slot.start_time.minutes / 60,
+                slot.start_time.minutes % 60,
+                slot.duration.minutes,
+            );
+            let room = &input.rooms[placement.room?].name;
+            let names: Vec<_> =
+                std::iter::once(&section.name).chain(aliases.get(&section.name).into_iter().flatten()).collect();
+            let prefixes: BTreeSet<_> =
+                names.iter().map(|name| name.split_whitespace().next().unwrap_or(name)).collect();
+            let instructors: Vec<_> = section.faculty.iter().map(|&index| &input.faculty[index].name).collect();
+            Some(json!({
+                "names": names, "prefixes": prefixes, "instructors": instructors,
+                "is_placed": true, "room": room, "time_slot": time, "problems": problems[index],
+            }))
+        })
+        .collect();
+    write!(out, "window.placement = ")?;
+    serde_json::to_writer_pretty(&mut out, &rows)?;
+    writeln!(out, ";")?;
+    Ok(())
+}

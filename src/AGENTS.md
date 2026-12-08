@@ -4,8 +4,11 @@ Timetabling SAT System
 Input Overview
 --------------
 
-Input is loaded from the SQLite timetable database by `input.rs`.  The solver
-builds an immutable `Input` containing:
+`marmot-solve` loads a verified gRPC snapshot and converts server-prepared
+natural-key records to dense indices in `prepared_input.rs`. The server
+handles preparation and faculty preference rebucketing. The SQLite loader
+is available with `legacy-fixtures` for differential verification. The
+solver builds an immutable `Input` containing:
 
 *   `rooms`: rooms usable by the selected departments.
 *   `time_slots`: named meeting patterns with days, start time, and duration.

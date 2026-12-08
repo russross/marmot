@@ -52,7 +52,7 @@ Data structures
 Data flow
 ---------
 
-1.  `scripts/install_semester.py` gathers the current curriculum database and Fall 2026
+1.  `scripts/install_semester.py` gathers the current curriculum from a verified server snapshot and Fall 2026
     and Spring 2026 faculty sources into one snapshot. It never reads a Spring 2027
     `computingfaculty.py`. This is the only workflow that reads the wider Marmot tree.
 2.  `SemesterRepository.load(path)` strictly validates that snapshot during server startup.

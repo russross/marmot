@@ -1,18 +1,15 @@
 use crate::error::Result;
 use crate::options::*;
 use crate::print::*;
-use crate::sat_solver::*;
 use crate::score::MAX_PRIORITY;
-use crate::search::*;
 use crate::solver::*;
-use crate::sqlite::*;
 use std::collections::HashMap;
+use std::io::Write;
 use std::process::ExitCode;
-use std::time::Instant;
 
-static DEFAULT_DB_PATH: &str = "../data/timetable.db";
+use prost::Message;
 
-pub fn run() -> ExitCode {
+pub async fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     match &args[1..] {
         [help] if matches!(help.as_str(), "-h" | "--help") => {
@@ -20,8 +17,10 @@ pub fn run() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         [command, help]
-            if matches!(command.as_str(), "gen" | "sat" | "dfs" | "print" | "dump" | "tweak")
-                && matches!(help.as_str(), "-h" | "--help") =>
+            if matches!(
+                command.as_str(),
+                "gen" | "sat" | "dfs" | "print" | "dump" | "tweak" | "snapshot" | "viewer"
+            ) && matches!(help.as_str(), "-h" | "--help") =>
         {
             print_usage(Some(command.clone()));
             return ExitCode::SUCCESS;
@@ -29,7 +28,28 @@ pub fn run() -> ExitCode {
         _ => {}
     }
 
-    match dispatch_subcommands(&args) {
+    let [_, endpoint, tail @ ..] = args.as_slice() else {
+        print_usage(None);
+        return ExitCode::FAILURE;
+    };
+    let mut command = vec![args[0].clone()];
+    match tail {
+        [] => command.push("sat".into()),
+        [name, value] if name == "search" => {
+            command.extend(["gen".into(), "--time".into(), value.clone()]);
+        }
+        [name, value] if name == "dfs" && !value.starts_with('-') => {
+            command.extend(["dfs".into(), "--dfs-depth".into(), value.clone(), "--repeat".into(), "false".into()]);
+        }
+        _ => command.extend_from_slice(tail),
+    }
+    if let [_, name, help] = command.as_slice()
+        && matches!(help.as_str(), "-h" | "--help")
+    {
+        print_usage(Some(name.clone()));
+        return ExitCode::SUCCESS;
+    }
+    match dispatch_subcommands(endpoint.clone(), &command).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -38,126 +58,70 @@ pub fn run() -> ExitCode {
     }
 }
 
-fn dispatch_subcommands(args: &[String]) -> Result<()> {
-    match parse_args(args) {
-        Ok(Opts::Gen(config)) => {
-            let input = load_input(&config.db_path, &[], config.show_faculty_preference_priorities)?;
-            let mut id = None;
-            let mut schedule = if config.starting_id >= 0 {
-                let mut schedule = Schedule::new(&input);
-                load_schedule(
-                    &config.db_path,
-                    &input,
-                    &mut schedule,
-                    if config.starting_id == 0 { None } else { Some(config.starting_id) },
-                )?;
-                schedule
-            } else {
-                println!("running warmup for {}", sec_to_string(config.warmup_seconds));
-                let Some(schedule) = warmup(&input, config.warmup_seconds) else {
-                    return Err("failed to generate a schedule in the warmup stage".into());
-                };
-                id = Some(save_schedule(&config.db_path, &input, &schedule, "warmup schedule", None)?);
-                schedule
-            };
-            let best = solve(&config, &input, &mut schedule, config.solve_seconds, |schedule, message| {
-                id = Some(save_schedule(&config.db_path, &input, schedule, message, id)?);
-                Ok(())
-            });
-            print_schedule(&input, &best);
-            print_problems(&input, &best);
-            Ok(())
-        }
+async fn dispatch_subcommands(
+    endpoint: String,
+    args: &[String],
+) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use crate::prepared_input::SolverSnapshot;
+    use crate::remote_solver::{Algorithm, load_snapshot, save_candidate, solve_interruptible};
 
-        Ok(Opts::Sat(config)) => {
-            let input = load_input(&config.db_path, &[], config.show_faculty_preference_priorities)?;
-            let mut id = None;
-            let schedule = generate_schedule(&config, &input, |schedule, message| {
-                if id.is_none() {
-                    print!("\r\x1b[K");
-                }
-                id = Some(save_schedule(&config.db_path, &input, schedule, message, id)?);
-                Ok(())
-            })?;
-            if config.schedule_output == ScheduleOutput::All {
-                print_schedule(&input, &schedule);
-            }
-            if config.schedule_output != ScheduleOutput::None {
-                print_problems(&input, &schedule);
-            }
-            Ok(())
+    let command = parse_args(args).map_err(|error| error.to_string())?;
+    let (operation, stop) = operation();
+    #[cfg(unix)]
+    let _signals = shutdown_signals(stop.clone())?;
+    match command {
+        Opts::Gen(config) => {
+            validate_start(config.starting_id)?;
+            solve_interruptible(endpoint, operation, stop, Algorithm::Search(config)).await?;
         }
-
-        Ok(Opts::Dfs(config)) => {
-            let input = load_input(&config.db_path, &[], config.show_faculty_preference_priorities)?;
-            let mut schedule = Schedule::new(&input);
-            load_schedule(
-                &config.db_path,
-                &input,
-                &mut schedule,
-                if config.starting_id == 0 { None } else { Some(config.starting_id) },
-            )?;
-            let pre_score = schedule.score;
-            let mut save_id = None;
-            let mut iterations = 0;
-            let start = Instant::now();
-            let mut walk = Walk::new(schedule.score);
-            loop {
-                let before = schedule.score;
-                print!("running dfs with max depth {}", config.dfs_depth);
-                walk.try_dfs(&input, &mut schedule, config.dfs_depth, false);
-                iterations += 1;
-                if schedule.score < before {
-                    let comment = format!(
-                        "dfs at depth {}, {} iteration{} over {}",
-                        config.dfs_depth,
-                        iterations,
-                        if iterations == 1 { "" } else { "s" },
-                        ms_to_string(start.elapsed().as_millis())
-                    );
-                    save_id = Some(save_schedule(&config.db_path, &input, &schedule, &comment, save_id)?);
-                }
-                if schedule.score >= before || !config.repeat {
-                    break;
-                }
-            }
-            if schedule.score < pre_score {
-                println!("score improved from {} to {} over {} iterations", pre_score, schedule.score, iterations);
-            }
-            Ok(())
+        Opts::Sat(config) => {
+            solve_interruptible(endpoint, operation, stop, Algorithm::Sat(config)).await?;
         }
-
-        Ok(Opts::Print(config)) => {
-            let input = load_input(&config.db_path, &[], config.show_faculty_preference_priorities)?;
-            let mut schedule = Schedule::new(&input);
-            load_schedule(
-                &config.db_path,
-                &input,
-                &mut schedule,
-                if config.starting_id == 0 { None } else { Some(config.starting_id) },
-            )?;
+        Opts::Dfs(config) => {
+            require_active_id(config.starting_id)?;
+            solve_interruptible(endpoint, operation, stop, Algorithm::DepthFirst(config)).await?;
+        }
+        Opts::Print(config) => {
+            require_active_id(config.starting_id)?;
+            let (_, cache, source) = load_snapshot(&endpoint).await?;
+            if config.show_faculty_preference_priorities {
+                SolverSnapshot::print_preferences(&cache.snapshot())?;
+            }
+            let schedule = source.active_schedule()?;
             println!("score: {}", schedule.score);
-            print_schedule(&input, &schedule);
-            print_problems(&input, &schedule);
-            Ok(())
+            if let Some(metadata) = &source.metadata {
+                println!("{}", metadata.comment);
+                if !metadata.optimum_score_prefix.is_empty() {
+                    println!("certified score prefix: {:?}", metadata.optimum_score_prefix);
+                }
+            }
+            print_schedule(&source.input, &schedule);
+            print_problems(&source.input, &schedule);
         }
-
-        Ok(Opts::Dump(config)) => {
-            let input = load_input(&config.db_path, &[], config.show_faculty_preference_priorities)?;
-            dump_input(&[], &input);
-            Ok(())
+        Opts::Snapshot => {
+            let mut reader = crate::sync::wire::snapshot_sync_client::SnapshotSyncClient::connect(endpoint).await?;
+            let cache = crate::sync_client::SnapshotCache::load(&mut reader).await?;
+            std::io::stdout().lock().write_all(&cache.snapshot().encode_to_vec())?;
         }
-
-        Ok(Opts::Tweak(config)) => {
-            let input = load_input(&config.db_path, &[], config.show_faculty_preference_priorities)?;
-            let mut schedule = Schedule::new(&input);
-            load_schedule(
-                &config.db_path,
-                &input,
-                &mut schedule,
-                if config.starting_id == 0 { None } else { Some(config.starting_id) },
-            )?;
-
+        Opts::Viewer => {
+            let (_, cache, source) = load_snapshot(&endpoint).await?;
+            crate::prepared_input::write_viewer(&cache.snapshot(), &source, std::io::stdout().lock())?;
+        }
+        Opts::Dump(config) => {
+            let (_, cache, source) = load_snapshot(&endpoint).await?;
+            if config.show_faculty_preference_priorities {
+                SolverSnapshot::print_preferences(&cache.snapshot())?;
+            }
+            dump_input(&[], &source.input);
+        }
+        Opts::Tweak(config) => {
+            require_active_id(config.starting_id)?;
+            let (_, cache, source) = load_snapshot(&endpoint).await?;
+            if config.show_faculty_preference_priorities {
+                SolverSnapshot::print_preferences(&cache.snapshot())?;
+            }
+            let input = &source.input;
+            let mut schedule = source.active_schedule()?;
             let mut parsed_tweaks = Vec::new();
             for tweak in &config.tweaks {
                 // Look up section by name
@@ -224,28 +188,43 @@ fn dispatch_subcommands(args: &[String]) -> Result<()> {
 
             // Apply tweaks
             for (section_idx, time_slot_idx, room_idx) in &parsed_tweaks {
-                let _undo = move_section(&input, &mut schedule, *section_idx, *time_slot_idx, room_idx);
+                let _undo = move_section(input, &mut schedule, *section_idx, *time_slot_idx, room_idx);
             }
 
-            // Create comment describing the tweaks
-            let tweak_descriptions: Vec<String> =
-                config.tweaks.iter().map(|t| format!("{}→{},{}", t.section, t.room, t.time_slot)).collect();
-            let comment = format!("tweaked: {}", tweak_descriptions.join("; "));
-
-            // Save the new schedule
-            save_schedule(&config.db_path, &input, &schedule, &comment, None)?;
-
-            // Print the result
-            print_schedule(&input, &schedule);
-            print_problems(&input, &schedule);
-            Ok(())
-        }
-
-        Err(msg) => {
-            print_usage(args.get(1).cloned());
-            Err(msg)
+            let comment = config
+                .tweaks
+                .iter()
+                .map(|tweak| format!("{}→{},{}", tweak.section, tweak.room, tweak.time_slot))
+                .collect::<Vec<_>>()
+                .join(", ");
+            save_candidate(
+                endpoint,
+                operation,
+                &source,
+                &schedule,
+                crate::sync::wire::SolveMetadata { comment: format!("tweaked: {comment}"), ..Default::default() },
+            )
+            .await?;
+            print_schedule(input, &schedule);
+            print_problems(input, &schedule);
         }
     }
+    Ok(())
+}
+
+fn operation() -> (Vec<u8>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::{Arc, atomic::AtomicBool};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    (format!("solve-{}-{timestamp}", std::process::id()).into_bytes(), Arc::new(AtomicBool::new(false)))
+}
+
+fn validate_start(id: i64) -> std::result::Result<(), &'static str> {
+    if matches!(id, -1 | 0) { Ok(()) } else { Err("Only -1 (fresh warmup) and 0 (active placement) are supported") }
+}
+
+fn require_active_id(id: i64) -> std::result::Result<(), &'static str> {
+    if id == 0 { Ok(()) } else { Err("Only placement ID 0 (active placement) is supported") }
 }
 
 fn parse_args(args: &[String]) -> Result<Opts> {
@@ -254,7 +233,6 @@ fn parse_args(args: &[String]) -> Result<Opts> {
     match parser.command.as_ref() {
         "gen" => {
             let mut opts = GenOpts::default();
-            parser.string("-d", "--db-path", &mut opts.db_path)?;
             parser.duration("-w", "--warmup", &mut opts.warmup_seconds)?;
             parser.int64("-i", "--id", &mut opts.starting_id)?;
             parser.duration("-t", "--time", &mut opts.solve_seconds)?;
@@ -273,7 +251,6 @@ fn parse_args(args: &[String]) -> Result<Opts> {
 
         "sat" => {
             let mut opts = SatOpts::default();
-            parser.string("-d", "--db-path", &mut opts.db_path)?;
             parser.minimum_hallpasses("", "--min-hallpass", &mut opts.minimum_hallpasses)?;
             parser.value("--search", &mut opts.search)?;
             parser.boolean("", "--sat-timings", &mut opts.sat_timings)?;
@@ -296,7 +273,6 @@ fn parse_args(args: &[String]) -> Result<Opts> {
 
         "dfs" => {
             let mut opts = DfsOpts::default();
-            parser.string("-d", "--db-path", &mut opts.db_path)?;
             parser.int64("-i", "--id", &mut opts.starting_id)?;
             parser.uint("-p", "--dfs-depth", &mut opts.dfs_depth)?;
             parser.boolean("-r", "--repeat", &mut opts.repeat)?;
@@ -307,16 +283,24 @@ fn parse_args(args: &[String]) -> Result<Opts> {
 
         "print" => {
             let mut opts = PrintOpts::default();
-            parser.string("-d", "--db-path", &mut opts.db_path)?;
             parser.int64("-i", "--id", &mut opts.starting_id)?;
             parser.boolean("", "--show-faculty-preference-priorities", &mut opts.show_faculty_preference_priorities)?;
             parser.leftover()?;
             Ok(Opts::Print(opts))
         }
 
+        "viewer" => {
+            parser.leftover()?;
+            Ok(Opts::Viewer)
+        }
+
+        "snapshot" => {
+            parser.leftover()?;
+            Ok(Opts::Snapshot)
+        }
+
         "dump" => {
             let mut opts = DumpOpts::default();
-            parser.string("-d", "--db-path", &mut opts.db_path)?;
             parser.boolean("", "--show-faculty-preference-priorities", &mut opts.show_faculty_preference_priorities)?;
             parser.leftover()?;
             Ok(Opts::Dump(opts))
@@ -324,7 +308,6 @@ fn parse_args(args: &[String]) -> Result<Opts> {
 
         "tweak" => {
             let mut opts = TweakOpts::default();
-            parser.string("-d", "--db-path", &mut opts.db_path)?;
             parser.int64("-i", "--id", &mut opts.starting_id)?;
             parser.boolean("", "--show-faculty-preference-priorities", &mut opts.show_faculty_preference_priorities)?;
             while parser.tweak_specs("-t", "--tweak", &mut opts.tweaks)? {}
@@ -345,30 +328,20 @@ enum Opts {
     Dfs(DfsOpts),
     Print(PrintOpts),
     Dump(DumpOpts),
+    Snapshot,
+    Viewer,
     Tweak(TweakOpts),
 }
 
+#[derive(Default)]
 pub struct PrintOpts {
-    pub db_path: String,
     pub starting_id: i64,
     pub show_faculty_preference_priorities: bool,
 }
 
-impl Default for PrintOpts {
-    fn default() -> Self {
-        Self { db_path: DEFAULT_DB_PATH.to_string(), starting_id: 0, show_faculty_preference_priorities: false }
-    }
-}
-
+#[derive(Default)]
 pub struct DumpOpts {
-    pub db_path: String,
     pub show_faculty_preference_priorities: bool,
-}
-
-impl Default for DumpOpts {
-    fn default() -> Self {
-        Self { db_path: DEFAULT_DB_PATH.to_string(), show_faculty_preference_priorities: false }
-    }
 }
 
 #[derive(Debug)]
@@ -378,41 +351,23 @@ pub struct TweakSpec {
     pub time_slot: String,
 }
 
+#[derive(Default)]
 pub struct TweakOpts {
-    pub db_path: String,
     pub starting_id: i64,
     pub tweaks: Vec<TweakSpec>,
     pub show_faculty_preference_priorities: bool,
 }
 
 pub struct DfsOpts {
-    pub db_path: String,
     pub starting_id: i64,
     pub dfs_depth: usize,
     pub repeat: bool,
     pub show_faculty_preference_priorities: bool,
 }
 
-impl Default for TweakOpts {
-    fn default() -> Self {
-        Self {
-            db_path: DEFAULT_DB_PATH.to_string(),
-            starting_id: 0,
-            tweaks: Vec::new(),
-            show_faculty_preference_priorities: false,
-        }
-    }
-}
-
 impl Default for DfsOpts {
     fn default() -> Self {
-        Self {
-            db_path: DEFAULT_DB_PATH.to_string(),
-            starting_id: 0,
-            dfs_depth: 4,
-            repeat: true,
-            show_faculty_preference_priorities: false,
-        }
+        Self { starting_id: 0, dfs_depth: 4, repeat: true, show_faculty_preference_priorities: false }
     }
 }
 
@@ -420,15 +375,14 @@ fn print_usage(command: Option<String>) {
     match command.as_deref() {
         Some("gen") => {
             let default = GenOpts::default();
-            eprintln!("Usage: marmot gen [options]");
+            eprintln!("Usage: marmot-solve ENDPOINT gen [options]");
             eprintln!();
             eprintln!("Options:");
-            eprintln!("  -d, --db-path <path>           Database path (default: {})", default.db_path);
             eprintln!(
                 "  -w, --warmup <duration>        Warmup period (default: {})",
                 sec_to_string(default.warmup_seconds)
             );
-            eprintln!("  -i, --id <int>                 ID of schedule to start from (0 to use best in DB)");
+            eprintln!("  -i, --id <int>                 Start policy (0 uses active placement, -1 runs warmup)");
             eprintln!(
                 "  -t, --time <duration>          Total time (default: {})",
                 sec_to_string(default.solve_seconds)
@@ -458,10 +412,9 @@ fn print_usage(command: Option<String>) {
 
         Some("sat") => {
             let default = SatOpts::default();
-            eprintln!("Usage: marmot sat [options]");
+            eprintln!("Usage: marmot-solve ENDPOINT sat [options]");
             eprintln!();
             eprintln!("Options:");
-            eprintln!("  -d, --db-path <path>           Database path (default: {})", default.db_path);
             eprintln!("      --search <linear|binary>  Hallpass search strategy (default: binary)");
             eprintln!("      --stop-after-priority <0..49>  Stop after optimizing this priority");
             eprintln!("      --schedule-output <all|problems|none>  Console schedule output (default: problems)");
@@ -479,11 +432,10 @@ fn print_usage(command: Option<String>) {
 
         Some("dfs") => {
             let default = DfsOpts::default();
-            eprintln!("Usage: marmot dfs [options]");
+            eprintln!("Usage: marmot-solve ENDPOINT dfs [options]");
             eprintln!();
             eprintln!("Options:");
-            eprintln!("  -d, --db-path <path>           Database path (default: {})", default.db_path);
-            eprintln!("  -i, --id <int>                 ID of schedule to start from (0 to use best in DB)");
+            eprintln!("  -i, --id <int>                 Placement selector (0 uses active placement)");
             eprintln!("  -p, --dfs-depth <int>          DFS depth (default: {})", default.dfs_depth);
             eprintln!("  -r, --repeat <bool>            Repeat automatically on success (default: {})", default.repeat);
             print_preference_balance_usage();
@@ -491,42 +443,49 @@ fn print_usage(command: Option<String>) {
 
         Some("print") => {
             let default = PrintOpts::default();
-            eprintln!("Usage: marmot print [options]");
+            eprintln!("Usage: marmot-solve ENDPOINT print [options]");
             eprintln!();
             eprintln!("Options:");
-            eprintln!("  -d, --db-path <path>           Database path (default: {})", default.db_path);
             eprintln!(
-                "  -i, --id <int>                 ID of schedule to use (0 to use best in DB, default: {})",
+                "  -i, --id <int>                 Placement selector (0 uses active placement, default: {})",
                 default.starting_id
             );
             print_preference_balance_usage();
         }
 
+        Some("viewer") => {
+            eprintln!("Usage: marmot-solve ENDPOINT viewer");
+            eprintln!("Write the active schedule as JavaScript for the schedule viewer.");
+        }
+
+        Some("snapshot") => {
+            eprintln!("Usage: marmot-solve ENDPOINT snapshot");
+            eprintln!("Write the verified active snapshot as marmot.sync.v1.Snapshot protobuf to stdout.");
+        }
+
         Some("dump") => {
-            let default = DumpOpts::default();
-            eprintln!("Usage: marmot dump [options]");
+            eprintln!("Usage: marmot-solve ENDPOINT dump [options]");
             eprintln!();
             eprintln!("Options:");
-            eprintln!("  -d, --db-path <path>           Database path (default: {})", default.db_path);
             print_preference_balance_usage();
         }
 
         Some("tweak") => {
-            let default = TweakOpts::default();
-            eprintln!("Usage: marmot tweak [options]");
+            eprintln!("Usage: marmot-solve ENDPOINT tweak [options]");
             eprintln!();
             eprintln!("Options:");
-            eprintln!("  -d, --db-path <path>           Database path (default: {})", default.db_path);
-            eprintln!("  -i, --id <int>                 ID of schedule to start from (0 to use best in DB)");
+            eprintln!("  -i, --id <int>                 Placement selector (0 uses active placement)");
             eprintln!("  -t, --tweak <section,room,time> Move a section to specified room and time (repeatable)");
             print_preference_balance_usage();
             eprintln!();
             eprintln!("Examples:");
-            eprintln!("  marmot tweak -i 123 -t \"CS 3400-01,Smith 108,MWF0900+50\" -t \"MATH 3400-01,-,TR1030+75\"");
+            eprintln!(
+                "  marmot-solve ENDPOINT tweak -t \"CS 3400-01,Smith 108,MWF0900+50\" -t \"MATH 3400-01,-,TR1030+75\""
+            );
         }
 
         _ => {
-            eprintln!("Usage: marmot <command> [options]");
+            eprintln!("Usage: marmot-solve ENDPOINT <command> [options]");
             eprintln!();
             eprintln!("Commands:");
             eprintln!("  gen        Generate a new schedule from scratch");
@@ -534,9 +493,11 @@ fn print_usage(command: Option<String>) {
             eprintln!("  dfs        Try to improve a schedule using bounded DFS");
             eprintln!("  print      Print a schedule to the console");
             eprintln!("  dump       Dump the input data to the console");
+            eprintln!("  viewer     Export the active schedule as viewer JavaScript");
+            eprintln!("  snapshot   Export a verified active snapshot as protobuf");
             eprintln!("  tweak      Make manual adjustments to an existing schedule");
             eprintln!();
-            eprintln!("For more help run: marmot <command> -h");
+            eprintln!("For more help run: marmot-solve ENDPOINT <command> -h");
         }
     }
 }
@@ -591,14 +552,6 @@ impl CliParser {
             .remove(short)
             .map(|val| (short.to_string(), val))
             .or_else(|| self.pairs.remove(long).map(|val| (long.to_string(), val)))
-    }
-
-    fn string(&mut self, short: &str, long: &str, s: &mut String) -> Result<()> {
-        if let Some((_, val)) = self.pair(short, long) {
-            *s = val;
-        }
-
-        Ok(())
     }
 
     // Typed options report their accepted values at the command boundary.
@@ -698,6 +651,25 @@ impl CliParser {
             Ok(false)
         }
     }
+}
+
+#[cfg(unix)]
+fn shutdown_signals(
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::io::Result<tokio::task::JoinHandle<()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    Ok(tokio::spawn(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {},
+            _ = terminate.recv() => {},
+            _ = hangup.recv() => {},
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }))
 }
 
 #[cfg(test)]
