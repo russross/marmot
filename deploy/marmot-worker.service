@@ -1,0 +1,12 @@
+[Unit]
+Description=Marmot solver worker
+After=network-online.target
+
+[Service]
+Environment=MARMOT_WORKER_TOKEN_FILE=%h/.config/marmot/workstation.token
+ExecStart=%h/.local/bin/marmot-solve https://marmot.russross.com workstation 3600 98304
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

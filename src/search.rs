@@ -156,12 +156,9 @@ pub(crate) fn solve_scoped(
                     commas(walk.big_step_count),
                     commas(walk.little_step_count)
                 );
-                match save(schedule, &msg) {
-                    Ok(()) => {}
-                    Err(e) => {
-                        println!("quitting due to save error: {}", e);
-                        return best;
-                    }
+                if let Err(error) = save(schedule, &msg) {
+                    println!("quitting due to checkpoint error: {error}");
+                    return best;
                 }
             } else if schedule.score < walk.best_score_since_rehome {
                 if config.dfs_depth == 0 {
@@ -176,6 +173,10 @@ pub(crate) fn solve_scoped(
             }
         } else {
             walk.step_back(input, schedule);
+        }
+        if let Err(error) = save(schedule, "") {
+            println!("quitting due to checkpoint error: {error}");
+            return best;
         }
     }
     println!(
@@ -372,6 +373,9 @@ pub(crate) fn warmup_scoped(
                 let mut count = 0;
                 'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
                     for maybe_room in &rooms_adapter(&input.sections[section].rooms) {
+                        if !input.allows_destination(section, time_slot, *maybe_room) {
+                            continue;
+                        }
                         match schedule.has_hard_conflict(input, section, time_slot, maybe_room, pins) {
                             Some((true, _)) => continue 'time_loop,
                             Some(_) => continue,
@@ -406,6 +410,9 @@ pub(crate) fn warmup_scoped(
             let mut count = 0;
             'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
                 for maybe_room in &rooms_adapter(&input.sections[section].rooms) {
+                    if !input.allows_destination(section, time_slot, *maybe_room) {
+                        continue;
+                    }
                     match schedule.has_hard_conflict(input, section, time_slot, maybe_room, pins) {
                         Some((true, _)) => continue 'time_loop,
                         Some(_) => continue,
@@ -498,6 +505,9 @@ pub fn climb(input: &Input, schedule: &mut Schedule, log: &mut Vec<PlacementLog>
             // try each time slot/room combination
             'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
                 for room in rooms_adapter(&input.sections[section].rooms) {
+                    if !input.allows_destination(section, time_slot, room) {
+                        continue;
+                    }
                     // the current location is off limits, i.e., no moves that do not move anything
                     if schedule.placements[section].time_slot == Some(time_slot)
                         && schedule.placements[section].room == room
@@ -566,6 +576,9 @@ pub fn step_down(input: &Input, schedule: &mut Schedule, walk: &mut Walk) -> boo
         // try each time slot
         'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
             for room in rooms_adapter(&input.sections[section].rooms) {
+                if !input.allows_destination(section, time_slot, room) {
+                    continue;
+                }
                 let candidate = Move { section, time_slot: Some(time_slot), room };
 
                 // the current location is off limits, i.e., no moves that do not move anything
@@ -684,6 +697,9 @@ fn dfs_helper(
         // try each time slot/room combination
         'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
             for room in rooms_adapter(&input.sections[section].rooms) {
+                if !input.allows_destination(section, time_slot, room) {
+                    continue;
+                }
                 // the current location is off limits, i.e., no moves that do not move anything
                 if schedule.placements[section].time_slot == Some(time_slot)
                     && schedule.placements[section].room == room

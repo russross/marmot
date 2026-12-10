@@ -1,4 +1,4 @@
-import init, { Cache, bind_policy_review, decode_policy_review, decode_root, decode_identity, decode_session, decode_solve_preview, encode_commit, encode_login, encode_set_password } from "./generated/marmot_browser.js";
+import init, { Cache, bind_policy_review, decode_policy_review, decode_root, decode_identity, decode_session, decode_solve_id, decode_solve_status, decode_worker_directory, encode_solve_id, encode_commit, encode_login, encode_set_password } from "./generated/marmot_browser.js";
 import { Dataset, type Delta } from "./records";
 import { InspectionIndex, type Inspection, type Query, type Scope } from "./inspection";
 import { Draft, type DraftEntry, type DraftPreview, type PlacementDraftEntry, type PlacementEdit, type WriteResult } from "./draft";
@@ -78,12 +78,57 @@ export interface PlacementReview {
     readonly decision: CommitPreview;
 }
 
-export interface SolverPreview {
-    readonly root: string;
-    readonly movable: readonly string[];
-    readonly edits: readonly PlacementEdit[];
-    readonly score_delta: readonly number[];
-    readonly solve_metadata?: readonly number[] | null;
+
+
+export interface SolverSettings {
+    readonly engine: "sat" | "search" | "dfs";
+    readonly improve?: boolean;
+    readonly dfsDepth?: number;
+    readonly seconds: number;
+    readonly memoryBytes: number;
+    readonly stopAfterPriority?: number;
+    readonly minimumHallpasses?: Readonly<Record<number, number>>;
+}
+
+export interface SolveRequest {
+    readonly worker: string;
+    readonly source: "live" | "draft";
+    readonly sections?: readonly string[];
+    readonly personal?: boolean;
+    readonly settings: SolverSettings;
+}
+
+export interface SolverWorker {
+    readonly name: string;
+    readonly busy: boolean;
+    readonly max_seconds: number;
+    readonly max_memory_bytes: number;
+    readonly engines: readonly SolverSettings["engine"][];
+    readonly active_run: { readonly id: string } | null;
+}
+
+export interface SolveStatus {
+    readonly run: { readonly id: string };
+    readonly phase: string;
+    readonly elapsed_ms: number;
+    readonly memory_bytes: number;
+    readonly peak_memory_bytes: number;
+    readonly completed_priority: number | null;
+    readonly current_priority: number | null;
+    readonly probe_hallpasses: number | null;
+    readonly sat_variables: number;
+    readonly sat_clauses: number;
+    readonly proven_score_prefix: readonly number[];
+    readonly limits: {
+        readonly seconds: number;
+        readonly memory_bytes: number;
+        readonly engine: SolverSettings["engine"];
+    } | null;
+    readonly detail: string;
+    readonly best_score: readonly number[];
+    readonly terminal: boolean;
+    readonly candidate: { readonly edits: readonly PlacementEdit[]; readonly score_delta: readonly number[] } | null;
+    readonly staged?: boolean;
 }
 
 export interface Session {
@@ -102,11 +147,13 @@ export interface Session {
     preview(): DraftPreview | null;
     reviewDraft(): CommitPreview | null;
     reviewMove(edit: PlacementEdit): PlacementReview;
-    reviewPlacement(edits: readonly PlacementEdit[], initialize?: boolean): PlacementReview;
+    reviewPlacement(edits: readonly PlacementEdit[], initialize?: boolean, options?: { readonly forSolve?: boolean }): PlacementReview;
     stagePlacement(review: PlacementReview): void;
     refreshPlacement(): Promise<readonly PlacementDraftEntry[]>;
-    solvePreview(sections?: readonly string[], mode?: "speculative" | "placement"): Promise<SolverPreview>;
-    reviewSolverPreview(candidate: SolverPreview | Uint8Array): PlacementReview;
+    watchSolvers(signal?: AbortSignal): AsyncIterable<readonly SolverWorker[]>;
+    startSolve(request: SolveRequest): Promise<string>;
+    watchSolve(id: string, signal?: AbortSignal): AsyncIterable<SolveStatus>;
+    cancelSolve(id: string): Promise<void>;
     reviewPolicy(changes: readonly PolicyChange[]): Promise<PolicyReview>;
     applyPolicy(review: PolicyReview): Promise<string>;
     setPassword(account: string, password: string | null): Promise<void>;
@@ -317,16 +364,16 @@ class ClientSession implements Session {
         return this.reviewPlacement(edits, this.summary().placement === "absent");
     }
 
-    reviewPlacement(edits: readonly PlacementEdit[], initialize = false): PlacementReview {
-        return this.reviewPlacementDraft(edits, initialize);
-    }
-
-    private reviewPlacementDraft(edits: readonly PlacementEdit[], initialize: boolean, metadata?: Uint8Array): PlacementReview {
+    reviewPlacement(
+        edits: readonly PlacementEdit[],
+        initialize = false,
+        options?: { readonly forSolve?: boolean },
+    ): PlacementReview {
         this.abort.signal.throwIfAborted();
         const original = this.draft;
         const draft = (original ?? new Draft("batch", this.term())).withPlacement(edits, this.assignment, initialize);
-        draft.solveMetadata = metadata;
-        const decision = this.previewCommit(encode_commit(draft.term, new Uint8Array([1]), draft.changes(), undefined, undefined, draft.solveMetadata));
+        const request = encode_commit(draft.term, new Uint8Array([1]), draft.changes());
+        const decision = this.previewCommit(request, options?.forSolve ?? false);
         const review: PlacementReview = { root: this.publishedRoot, edits: structuredClone(edits), decision };
         if (decision.status === "accepted") {
             this.placementReviews.set(review, {
@@ -350,19 +397,74 @@ class ClientSession implements Session {
         this.publishDraft();
     }
 
-    async solvePreview(sections: readonly string[] = [], mode: "speculative" | "placement" = "speculative"): Promise<SolverPreview> {
-        this.abort.signal.throwIfAborted();
-        if (!this.identity) throw new Error("Sign in before requesting a solver preview.");
-        const request = this.cache.encode_solve_preview([...sections], mode === "placement");
-        return JSON.parse(decode_solve_preview(await this.transport.call("PreviewSolve", request))) as SolverPreview;
+    private draftRevision = 0;
+    private readonly solveCaptures = new Map<string, { root: string; revision: number; liveOverDraft: boolean }>();
+
+    async *watchSolvers(signal?: AbortSignal): AsyncGenerator<readonly SolverWorker[]> {
+        for await (const bytes of this.transport.solverStream("Workers", undefined, signal)) {
+            yield (JSON.parse(decode_worker_directory(bytes)) as { workers: SolverWorker[] }).workers;
+        }
     }
 
-    reviewSolverPreview(candidate: SolverPreview | Uint8Array): PlacementReview {
+    async startSolve(request: SolveRequest): Promise<string> {
         this.abort.signal.throwIfAborted();
-        const preview = candidate instanceof Uint8Array ? JSON.parse(decode_solve_preview(candidate)) as SolverPreview : candidate;
-        if (preview.root !== this.publishedRoot) throw new Error("The solver candidate uses a stale snapshot.");
-        return this.reviewPlacementDraft(preview.edits, this.summary().placement === "absent",
-            preview.solve_metadata ? Uint8Array.from(preview.solve_metadata) : undefined);
+        if (!this.identity) throw new Error("Sign in before starting a solve.");
+        const draft = this.draft;
+        if (request.source === "draft") {
+            if (!draft) throw new Error("Open a draft before solving on pending edits.");
+            draft.requireOpen();
+        }
+        const capture = {
+            root: this.publishedRoot, revision: this.draftRevision,
+            liveOverDraft: request.source === "live" && !!draft,
+        };
+        const draftBytes = encode_commit(this.term(), crypto.getRandomValues(new Uint8Array(16)),
+            request.source === "draft" ? draft!.changes() : "[]");
+        const bytes = this.cache.encode_start_solve(draftBytes, request.worker, [...(request.sections ?? [])],
+            request.personal ?? false, JSON.stringify({
+                engine: request.settings.engine, improve: request.settings.improve ?? false,
+                dfs_depth: request.settings.dfsDepth ?? 0,
+                seconds: request.settings.seconds, memory_bytes: request.settings.memoryBytes,
+                stop_after_priority: request.settings.stopAfterPriority ?? null,
+                minimum_hallpasses: request.settings.minimumHallpasses ?? {},
+            }));
+        let response: Uint8Array;
+        try {
+            response = await this.transport.call("Start", bytes);
+        } catch (error) {
+            if (error instanceof RpcError || this.abort.signal.aborted) throw error;
+            response = await this.transport.call("Start", bytes);
+        }
+        const id = decode_solve_id(response);
+        this.solveCaptures.set(id, capture);
+        return id;
+    }
+
+    async *watchSolve(id: string, signal?: AbortSignal): AsyncGenerator<SolveStatus> {
+        for await (const bytes of this.transport.solverStream("Watch", encode_solve_id(id), signal)) {
+            const status = JSON.parse(decode_solve_status(bytes)) as SolveStatus;
+            const capture = this.solveCaptures.get(id);
+            if (!status.terminal || !capture) {
+                yield status;
+                continue;
+            }
+            this.solveCaptures.delete(id);
+            let staged = false;
+            if (status.candidate && !capture.liveOverDraft && capture.root === this.publishedRoot
+                && capture.revision === this.draftRevision) {
+                const initialize = this.summary().placement === "absent" && !this.draft?.hasPlacement;
+                const review = this.reviewPlacement(status.candidate.edits, initialize);
+                if (review.decision.status === "accepted") {
+                    this.stagePlacement(review);
+                    staged = true;
+                }
+            }
+            yield { ...status, staged };
+        }
+    }
+
+    async cancelSolve(id: string): Promise<void> {
+        await this.transport.call("Cancel", encode_solve_id(id));
     }
 
     async reviewPolicy(changes: readonly PolicyChange[]): Promise<PolicyReview> {
@@ -413,11 +515,11 @@ class ClientSession implements Session {
         ));
     }
 
-    private previewCommit(request: Uint8Array): CommitPreview {
+    private previewCommit(request: Uint8Array, deferScore = false): CommitPreview {
         this.abort.signal.throwIfAborted();
         if (!this.actor) return { status: "denied" };
         return JSON.parse(this.cache.preview_transaction(
-            this.actor, this.identity?.actingRole === "college-admin", request,
+            this.actor, this.identity?.actingRole === "college-admin", request, deferScore,
         )) as CommitPreview;
     }
 
@@ -526,6 +628,7 @@ class ClientSession implements Session {
     }
 
     private publishDraft(): void {
+        this.draftRevision++;
         if (!this.listeners.size) return;
         const preview = this.preview();
         const prior = this.lastDraft;

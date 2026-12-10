@@ -1,6 +1,9 @@
 //! Delegation provenance and Cedar decisions for committed scheduling grants.
 use super::{Action, Authorization, Binding, Effect, Resource, SCHEMA_VERSION, Scope};
-use crate::wire::{AuthorizationState, Empty, PolicyScope, SchedulingGrant, SchedulingRestriction, policy_scope};
+use crate::wire::{
+    AuthorizationState, Empty, PolicyScope, SchedulingGrant, SchedulingRestriction, Section, policy_scope,
+};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -65,6 +68,7 @@ pub struct GrantBook {
     closed_departments: BTreeSet<String>,
     term_closed: bool,
     protected_score_prefix: usize,
+    pub(crate) protect_placement_only: bool,
     administrator_policy: Authorization,
 }
 
@@ -126,6 +130,7 @@ impl GrantBook {
             closed_departments,
             term_closed,
             protected_score_prefix: 0,
+            protect_placement_only: false,
             administrator_policy,
         })
     }
@@ -161,6 +166,77 @@ impl GrantBook {
             ));
         }
         Ok(false)
+    }
+
+    pub fn allows_personal_preferences<S: Borrow<Section>>(
+        &self,
+        actor: &str,
+        resource: Resource<'_>,
+        sections: impl IntoIterator<Item = S>,
+    ) -> Result<bool, String> {
+        if resource.faculty_owner != Some(actor) || self.preference_forbidden(actor, resource)? {
+            return Ok(false);
+        }
+        if self.allows(actor, false, Action::PersonalPlacement, resource)? {
+            return Ok(true);
+        }
+        for section in sections {
+            let section = section.borrow();
+            if section.primary_section.is_some()
+                || section.unscheduled
+                || !section.faculty.iter().any(|instructor| instructor == actor)
+            {
+                continue;
+            }
+            let key = format!("assignment/{}", section.code);
+            let assignment = Resource {
+                term: resource.term,
+                key: &key,
+                department: Some(&section.department),
+                faculty_owner: None,
+                instructors: &section.faculty,
+            };
+            if self.allows(actor, false, Action::PersonalPlacement, assignment)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn preference_forbidden(&self, actor: &str, resource: Resource<'_>) -> Result<bool, String> {
+        let closed = self.term_closed
+            || resource.department.is_some_and(|department| self.closed_departments.contains(department));
+        for action in [Action::FacultyPreferences, Action::PersonalPlacement] {
+            let decision = self.administrator_policy.evaluate(actor, false, action, resource, closed)?;
+            if decision.diagnostics().reason().next().is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn issuers(
+        &self,
+        actor: &str,
+        action: Action,
+        resource: Resource<'_>,
+    ) -> Result<Option<BTreeSet<String>>, String> {
+        for grant in self.grants.values().filter(|grant| grant.grantee == actor && grant.action == action) {
+            if self.valid_chain(&grant.name, resource)? {
+                let mut issuers = BTreeSet::new();
+                let mut link = grant;
+                loop {
+                    issuers.insert(link.issuer.clone());
+                    let Some(parent) = &link.parent else {
+                        break;
+                    };
+                    link = &self.grants[parent];
+                }
+                return Ok(Some(issuers));
+            }
+        }
+        Ok(None)
     }
 
     /// A child can be narrower than its parent. Both policies are evaluated
@@ -223,7 +299,7 @@ impl GrantBook {
             state.term_closed,
         )?;
         book.with_password_grants(state.password_self_service.into_iter().collect())
-            .with_protected_score_prefix(state.protected_score_prefix)
+            .with_score_protection(state.protected_score_prefix, state.protect_placement_only)
     }
 
     pub fn to_wire(&self) -> AuthorizationState {
@@ -235,6 +311,7 @@ impl GrantBook {
             closed_departments: self.closed_departments.iter().cloned().collect(),
             term_closed: self.term_closed,
             protected_score_prefix: self.protected_score_prefix as u32,
+            protect_placement_only: self.protect_placement_only,
             password_self_service: self.password_self_service.iter().cloned().collect(),
         }
     }
@@ -263,11 +340,12 @@ impl GrantBook {
         )
     }
 
-    pub fn with_protected_score_prefix(mut self, prefix: u32) -> Result<Self, String> {
+    pub fn with_score_protection(mut self, prefix: u32, placement_only: bool) -> Result<Self, String> {
         if prefix as usize > crate::score::PRIORITY_LEVELS {
             return Err("protected score prefix exceeds the supported priority count".into());
         }
         self.protected_score_prefix = prefix as usize;
+        self.protect_placement_only = placement_only;
         Ok(self)
     }
 

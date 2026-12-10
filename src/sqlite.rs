@@ -58,8 +58,18 @@ pub fn load_input(db_path: &str, departments: &[String], show_faculty_preference
     println!(" took {}ms", start.elapsed().as_millis());
 
     let section_blocks = Input::derive_section_blocks(sections.iter().map(|section| section.name.as_str()));
-    let mut input =
-        Input { term_name, rooms, time_slots, faculty, sections, criteria, time_slot_conflicts, section_blocks };
+    let mut input = Input {
+        term_name,
+        rooms,
+        time_slots,
+        faculty,
+        sections,
+        criteria,
+        time_slot_conflicts,
+        section_blocks,
+        #[cfg(feature = "search")]
+        restricted_rooms: Default::default(),
+    };
     rebalance_faculty_preferences(&mut input, show_faculty_preference_priorities)?;
     merge_shared_day_off_preferences(&mut input.criteria)?;
     crate::preparation::group_interval_preferences(&mut input);

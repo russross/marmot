@@ -163,7 +163,6 @@ export const editHelp = {
     delete: "delete TYPE KEY · Remove an input.",
     rename: "rename TYPE KEY NEW_KEY · Rename an input using server cascades.",
     begin: "begin · Open an input batch. Edits outside a batch autocommit.",
-    "import-solve": "import-solve FILE · Review and stage a solver preview in the local draft.",
     commit: "commit [preview | refresh [TYPE KEY]] · Save, preview, or replace captured before-values.",
     rollback: "rollback [TYPE KEY] · Discard the batch or one captured edit.",
 };
@@ -218,17 +217,6 @@ export async function runEdit(session: Session, command: string, args: string[])
             session.begin();
             console.log("Batch opened.");
             break;
-        case "import-solve": {
-            const [path, ...rest] = args;
-            if (!path) throw new Error("Supply a solver preview file.");
-            requireEnd(rest);
-            const review = session.reviewSolverPreview(new Uint8Array(await Bun.file(path).arrayBuffer()));
-            const reason = decisionMessage(review.decision);
-            if (reason !== undefined) throw new Error(reason);
-            session.stagePlacement(review);
-            console.log("Solver preview staged.");
-            break;
-        }
         case "commit": {
             const [mode, ...rest] = args;
             if (mode === "preview") {

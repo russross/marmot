@@ -1,7 +1,7 @@
 //! Verified browser snapshot and incremental reconciliation.
 use marmot::authorization::{Action, GrantBook, GrantScope, record_key, scope_resource};
 use marmot::merkle::{Hash, NodeView, Tree};
-use marmot::transactions::{CommitError, preview_commit, propose_move};
+use marmot::transactions::{CommitError, preview_commit_with_score_guard, propose_move};
 use marmot::wire::{
     CommitRequest as SharedCommitRequest, Leaf as SharedLeaf, Path as SharedPath, Record as SharedRecord,
     Snapshot as SharedSnapshot, record::Value as SharedValue,
@@ -77,15 +77,6 @@ enum CommitPreview {
     },
 }
 
-#[derive(Serialize)]
-struct SolverPreview {
-    root: String,
-    movable: Vec<String>,
-    edits: Vec<wire::ProposedPlacement>,
-    score_delta: Vec<i32>,
-    solve_metadata: Option<Vec<u8>>,
-}
-
 #[wasm_bindgen]
 impl Cache {
     #[wasm_bindgen(constructor)]
@@ -134,13 +125,24 @@ impl Cache {
             return book.allows_account_action(actor, college_admin, action, account);
         }
         let resource = scope_resource(&GrantScope::Resource(key.into()), |key| values.get(key).cloned())?;
-        book.allows(actor, college_admin, action, resource.in_term(&term))
+        let resource = resource.in_term(&term);
+        if book.allows(actor, college_admin, action, resource)? {
+            return Ok(true);
+        }
+        if action == Action::FacultyPreferences {
+            let sections = values.values().filter_map(|value| match value {
+                SharedValue::Section(section) => Some(section),
+                _ => None,
+            });
+            return book.allows_personal_preferences(actor, resource, sections);
+        }
+        Ok(false)
     }
 
-    pub fn preview_transaction(&self, actor: &str, college_admin: bool, bytes: &[u8]) -> Result<String> {
+    pub fn preview_transaction(&self, actor: &str, college_admin: bool, bytes: &[u8], defer_score: bool) -> Result<String> {
         let request = SharedCommitRequest::decode(bytes).map_err(display)?;
         let snapshot = self.snapshot();
-        let preview = match preview_commit(&snapshot, &request, actor, college_admin) {
+        let preview = match preview_commit_with_score_guard(&snapshot, &request, actor, college_admin, !defer_score) {
             Ok(review) => {
                 let (score_delta, eligibility_digest) =
                     review.map_or((None, None), |review| (Some(review.expected_delta), review.eligibility_digest));
@@ -199,10 +201,24 @@ impl Cache {
         serde_json::to_string(&edits).map_err(display)
     }
 
-    pub fn encode_solve_preview(&self, sections: Vec<String>, restrict_to_placement: bool) -> Vec<u8> {
-        wire::SolvePreviewRequest { base: Some(Root { hash: self.root.to_vec() }), sections, restrict_to_placement }
-            .encode_to_vec()
+    pub fn encode_start_solve(
+        &self,
+        draft: &[u8],
+        worker: String,
+        sections: Vec<String>,
+        personal: bool,
+        settings: &str,
+    ) -> Result<Vec<u8>> {
+        Ok(wire::StartSolve {
+            base: Some(Root { hash: self.root.to_vec() }),
+            draft: Some(CommitRequest::decode(draft).map_err(display)?),
+            worker,
+            sections,
+            personal,
+            settings: Some(serde_json::from_str(settings).map_err(display)?),
+        }.encode_to_vec())
     }
+
 
     pub fn encode_policy(&self, term: String, operation_id: &[u8], changes: &str) -> Result<Vec<u8>> {
         let leaf = self.leaves.get(&vec![b"authorization".to_vec()]).ok_or("missing authorization state")?;
@@ -488,18 +504,23 @@ pub fn decode_policy_review(result: &[u8]) -> Result<String> {
 }
 
 #[wasm_bindgen]
-pub fn decode_solve_preview(bytes: &[u8]) -> Result<String> {
-    let proposal = wire::SolvePreview::decode(bytes).map_err(display)?;
-    let root = proposal.base.ok_or("missing solve root")?;
-    let root = root_hash(&root)?.iter().map(|byte| format!("{byte:02x}")).collect();
-    serde_json::to_string(&SolverPreview {
-        root,
-        movable: proposal.movable,
-        edits: proposal.edits,
-        score_delta: proposal.score_delta,
-        solve_metadata: proposal.solve_metadata.map(|metadata| metadata.encode_to_vec()),
-    })
-    .map_err(display)
+pub fn decode_solve_id(bytes: &[u8]) -> Result<String> {
+    Ok(wire::SolveId::decode(bytes).map_err(display)?.id)
+}
+
+#[wasm_bindgen]
+pub fn encode_solve_id(id: String) -> Vec<u8> {
+    wire::SolveId { id }.encode_to_vec()
+}
+
+#[wasm_bindgen]
+pub fn decode_worker_directory(bytes: &[u8]) -> Result<String> {
+    serde_json::to_string(&wire::WorkerDirectory::decode(bytes).map_err(display)?).map_err(display)
+}
+
+#[wasm_bindgen]
+pub fn decode_solve_status(bytes: &[u8]) -> Result<String> {
+    serde_json::to_string(&wire::SolveStatus::decode(bytes).map_err(display)?).map_err(display)
 }
 
 #[wasm_bindgen]

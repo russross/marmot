@@ -245,7 +245,11 @@ fn apply_edit(
         }
         Change::SetProtectedScorePrefix(prefix) if college_admin => {
             can(Action::Grant, &GrantScope::Term)?;
-            policies::set_score_protection(db, prefix)
+            policies::set_score_protection(db, prefix, false)
+        }
+        Change::SetScoreProtection(protection) if college_admin => {
+            can(Action::Grant, &GrantScope::Term)?;
+            policies::set_score_protection(db, protection.prefix, protection.placement_only)
         }
         _ => Err(CommitError::Forbidden),
     }
@@ -372,12 +376,7 @@ impl DepartmentAccessContext<'_> {
         let mut actions = INPUT_ACTIONS.to_vec();
         let (scope, resource) = match kind {
             Kind::Chair => {
-                actions.extend([
-                    Action::Grant,
-                    Action::ManageFacultyEditing,
-                    Action::PreviewSolve,
-                    Action::SubmitDepartment,
-                ]);
+                actions.extend([Action::Grant, Action::ManageFacultyEditing, Action::SubmitDepartment]);
                 (GrantScope::Department(access.department.clone()), department.clone())
             }
             Kind::FacultyPeerEdits => (GrantScope::Department(access.department.clone()), department.clone()),

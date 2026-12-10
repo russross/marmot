@@ -2,6 +2,7 @@ use marmot::server::SchedulingService;
 use marmot::sync::wire::{Term, accounts_server::AccountsServer};
 use marmot::sync::wire::{scheduling_server::SchedulingServer, snapshot_sync_server::SnapshotSyncServer};
 use marmot::wire::policy_administration_server::PolicyAdministrationServer;
+use marmot::wire::solver_runs_server::SolverRunsServer;
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -71,7 +72,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .layer(tonic_web::GrpcWebLayer::new())
         .add_service(AccountsServer::new(writes.clone()))
         .add_service(PolicyAdministrationServer::new(writes.clone()))
-        .add_service(SchedulingServer::new(writes))
+        .add_service(SchedulingServer::new(writes.clone()))
+        .add_service(SolverRunsServer::new(writes).max_decoding_message_size(32 * 1024 * 1024))
         .add_service(SnapshotSyncServer::new(sync))
         .serve(address)
         .await;

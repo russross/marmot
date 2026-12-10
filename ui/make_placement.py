@@ -11,8 +11,8 @@ def main() -> None:
     parser.add_argument("--endpoint", default="http://127.0.0.1:50051")
     args = parser.parse_args()
     checkout = Path(__file__).resolve().parents[1]
-    solver = os.environ.get("MARMOT_SOLVER", str(checkout / "target/debug/marmot-solve"))
-    os.execvp(solver, [solver, args.endpoint, "viewer"])
+    report = os.environ.get("MARMOT_REPORT", str(checkout / "target/debug/marmot-report"))
+    os.execvp(report, [report, args.endpoint, "viewer"])
 
 
 if __name__ == "__main__":

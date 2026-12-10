@@ -10,3 +10,5 @@ Solver operation
 ----------------
 
 SAT minimizes the lexicographic score by bounding violations per level while preserving bounds at earlier levels. Priority zero requires zero violations. Probe order, totalizer leaf ordering, and room-conflict encoding preserve feasibility and scores. A feasible result at a positive minimum hint does not prove that smaller bounds are impossible. Publish only the proven prefix. Search maintains criterion and section score caches, uses move logs for undo, and accounts for every displaced section. Solver runs start from immutable input and keep candidates local until publication. Compare optimization variants on the same fixture, placement and scoring policy.
+
+See the [solver integration contract](solver.md) for worker operation and draft staging.

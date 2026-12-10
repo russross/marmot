@@ -7,20 +7,19 @@ use crate::sync::wire::accounts_server::Accounts;
 use crate::sync::wire::record::Value;
 use crate::sync::wire::scheduling_server::Scheduling;
 use crate::sync::wire::{
-    CommitRequest, Empty, LoginRequest, LoginSession, Record, Root, SessionIdentity, SetPasswordRequest, SolvePreview,
-    SolvePreviewRequest, Term,
+    CommitRequest, Empty, LoginRequest, LoginSession, Record, Root, SessionIdentity, SetPasswordRequest, Term,
 };
 use crate::sync::{Published, SyncService};
 use prost::Message;
 use std::collections::BTreeSet;
 use std::path::Path as FilePath;
 use std::sync::Arc;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use tonic::{Request, Response, Status};
 
 pub(crate) mod logging;
 mod policy;
-mod solve_preview;
+mod solver_runs;
 #[cfg(test)]
 use crate::transactions::cascade;
 use crate::transactions::{CommitAuthority, Rename, SchedulingTransaction, canonical, decode, invalid, prepare};
@@ -30,7 +29,7 @@ use logging::{Effects, TransactionLog};
 pub struct SchedulingService {
     store: Arc<Store>,
     publisher: watch::Sender<Arc<Published>>,
-    solve_slot: Arc<Semaphore>,
+    solvers: Arc<std::sync::Mutex<solver_runs::Registry>>,
 }
 
 impl SchedulingService {
@@ -42,7 +41,7 @@ impl SchedulingService {
             Ok(published)
         })?;
         let (publisher, sync) = SyncService::new(initial);
-        Ok((Self { store: Arc::new(store), publisher, solve_slot: Arc::new(Semaphore::new(1)) }, sync))
+        Ok((Self { store: Arc::new(store), publisher, solvers: Default::default() }, sync))
     }
 
     pub fn bootstrap(&self, term: Term, account: &str, password: &str) -> Result<(), CommitError> {
@@ -123,10 +122,6 @@ impl Accounts for SchedulingService {
 
 #[tonic::async_trait]
 impl Scheduling for SchedulingService {
-    async fn preview_solve(&self, request: Request<SolvePreviewRequest>) -> Result<Response<SolvePreview>, Status> {
-        self.scoped_preview(request).await
-    }
-
     async fn commit(&self, request: Request<CommitRequest>) -> Result<Response<Root>, Status> {
         let credentials = policy::credentials(&request);
         let request = request.into_inner();

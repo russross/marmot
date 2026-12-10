@@ -28,6 +28,19 @@ pub(crate) type PlacementPins = BTreeMap<usize, (Option<usize>, Option<usize>)>;
 pub(crate) type RestrictedRooms = BTreeMap<(usize, usize), Option<usize>>;
 pub(crate) type CandidateFilter<'a> = dyn FnMut(&Schedule) -> Result<bool> + 'a;
 
+pub(crate) struct SatProbe {
+    pub priority: u8,
+    pub hallpasses: ScoreLevel,
+    pub variables: i32,
+    pub clauses: usize,
+}
+
+pub(crate) struct SatControl<'a, 'filter> {
+    pub stop: Option<&'a AtomicBool>,
+    pub filter: Option<&'filter mut CandidateFilter<'filter>>,
+    pub probe: Option<&'a dyn Fn(SatProbe)>,
+}
+
 struct SatRun<'a, 'filter> {
     config: &'a SatOpts,
     criteria: &'a SatCriteria,
@@ -35,6 +48,7 @@ struct SatRun<'a, 'filter> {
     timings: Vec<ProbeTiming>,
     stop: Option<&'a AtomicBool>,
     filter: Option<&'filter mut CandidateFilter<'filter>>,
+    probe: Option<&'a dyn Fn(SatProbe)>,
     excluded: Vec<Vec<i32>>,
     fixed_unplaced: ScoreLevel,
 }
@@ -64,6 +78,7 @@ impl<'a> SatRun<'a, '_> {
             timings: Vec::new(),
             stop: None,
             filter: None,
+            probe: None,
             excluded: Vec::new(),
             fixed_unplaced,
         })
@@ -85,6 +100,14 @@ impl<'a> SatRun<'a, '_> {
         let start = Instant::now();
         for clause in &self.excluded {
             encoding.add_clause(clause.clone());
+        }
+        if let Some(probe) = self.probe {
+            probe(SatProbe {
+                priority,
+                hallpasses: limits.levels[priority as usize],
+                variables: encoding.last_var,
+                clauses: encoding.clauses.len(),
+            });
         }
         let result = loop {
             if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
@@ -166,13 +189,24 @@ pub fn generate_schedule_interruptible(
     generate_scoped_schedule(config, input, &PlacementPins::new(), &RestrictedRooms::new(), stop, None, save)
 }
 
-pub(crate) fn generate_scoped_schedule<'filter>(
+fn generate_scoped_schedule<'filter>(
     config: &SatOpts,
     input: &Input,
     pins: &PlacementPins,
     rooms: &RestrictedRooms,
     stop: Option<&AtomicBool>,
     filter: Option<&'filter mut CandidateFilter<'filter>>,
+    save: impl FnMut(&Schedule, &str) -> Result<()>,
+) -> Result<Schedule> {
+    generate_observed_schedule(config, input, pins, rooms, SatControl { stop, filter, probe: None }, save)
+}
+
+pub(crate) fn generate_observed_schedule<'filter>(
+    config: &SatOpts,
+    input: &Input,
+    pins: &PlacementPins,
+    rooms: &RestrictedRooms,
+    control: SatControl<'_, 'filter>,
     mut save: impl FnMut(&Schedule, &str) -> Result<()>,
 ) -> Result<Schedule> {
     let start_time = Instant::now();
@@ -181,8 +215,9 @@ pub(crate) fn generate_scoped_schedule<'filter>(
     let sat_criteria = SatCriteria::from_input(input)?;
     validate_minimum_hallpasses(config, &sat_criteria)?;
     let mut run = SatRun::new(config, input, &sat_criteria, pins, rooms)?;
-    run.stop = stop;
-    run.filter = filter;
+    run.stop = control.stop;
+    run.filter = control.filter;
+    run.probe = control.probe;
     println!(
         "Loaded {} constraints across {} priority levels",
         sat_criteria.total_criteria_count(),
@@ -226,11 +261,7 @@ pub(crate) fn generate_scoped_schedule<'filter>(
         }
 
         // save after each priority level
-        let msg = if priority == sat_criteria.max_priority() {
-            "SAT generated: complete".to_string()
-        } else {
-            format!("SAT generated: up to priority level {}", priority)
-        };
+        let msg = format!("SAT generated: up to priority level {priority}");
         let Some(schedule) = &mut best else {
             unreachable!("best schedule cannot be none");
         };
@@ -748,6 +779,8 @@ mod tests {
             sections: vec![],
             criteria: vec![],
             section_blocks: Vec::new(),
+            #[cfg(feature = "search")]
+            restricted_rooms: Default::default(),
             time_slot_conflicts: vec![],
         };
         let criteria = SatCriteria::new();

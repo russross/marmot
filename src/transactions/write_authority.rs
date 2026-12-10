@@ -23,6 +23,8 @@ pub(super) struct PlacementChanges<'a> {
     pub policy_renames: &'a [(String, String)],
     pub renames: &'a [Rename],
     pub personal: bool,
+    pub baseline: Option<&'a Published>,
+    pub enforce_scores: bool,
 }
 
 impl CommitAuthority<'_> {
@@ -43,6 +45,7 @@ impl CommitAuthority<'_> {
             return Ok(false);
         }
         if resource.key.starts_with("assignment/")
+            && resource.instructors.iter().any(|instructor| instructor == self.actor)
             && self
                 .book
                 .allows(self.actor, self.college_admin, Action::PersonalPlacement, resource.in_term(self.term))
@@ -53,9 +56,27 @@ impl CommitAuthority<'_> {
         Err(CommitError::ActionDenied { action: Action::Placement, resource: resource.key.clone() })
     }
 
-    fn check_facet(&self, action: Action, resource: &RecordResource) -> Result<bool, CommitError> {
+    fn check_facet(&self, base: &Records, action: Action, resource: &RecordResource) -> Result<bool, CommitError> {
         if action == Action::Placement {
             return self.check_placement(resource);
+        }
+        if action == Action::FacultyPreferences {
+            let resource = resource.in_term(self.term);
+            if self.book.allows(self.actor, self.college_admin, action, resource).map_err(invalid)? {
+                return Ok(false);
+            }
+            let sections = base.iter().filter_map(|(key, bytes)| {
+                if key.starts_with(b"section/")
+                    && let Ok(Value::Section(section)) = decode(bytes)
+                {
+                    Some(section)
+                } else {
+                    None
+                }
+            });
+            if self.book.allows_personal_preferences(self.actor, resource, sections).map_err(invalid)? {
+                return Ok(true);
+            }
         }
         self.check(action, resource)?;
         Ok(false)
@@ -106,12 +127,12 @@ impl CommitAuthority<'_> {
                 .map(|resource| prior_resource(resource, renames, implicit_renames));
             for action in actions {
                 if let Some(resource) = &source {
-                    personal |= self.check_facet(action, resource)?;
+                    personal |= self.check_facet(base, action, resource)?;
                 }
                 if let Some(resource) = &destination
                     && source.as_ref().is_none_or(|old| old.department != resource.department)
                 {
-                    personal |= self.check_facet(action, resource)?;
+                    personal |= self.check_facet(base, action, resource)?;
                 }
                 if action == Action::SectionRoomOptions && !self.college_admin {
                     let old_rooms = specified_rooms(base, before.as_ref())?;
@@ -142,6 +163,9 @@ impl CommitAuthority<'_> {
         }
         if personal {
             for change in changes {
+                if change.key.strip_prefix(b"preferences/") == Some(self.actor.as_bytes()) {
+                    continue;
+                }
                 let section = change.key.strip_prefix(b"assignment/").ok_or(CommitError::Forbidden)?;
                 let mut key = b"section/".to_vec();
                 key.extend_from_slice(section);
@@ -236,27 +260,29 @@ impl CommitAuthority<'_> {
         next: &Published,
         changes: PlacementChanges<'_>,
     ) -> Result<(), CommitError> {
-        let PlacementChanges { assignments, policy_renames, renames, personal } = changes;
+        let PlacementChanges { assignments, policy_renames, renames, personal, baseline, enforce_scores } = changes;
         if self.college_admin {
             return Ok(());
         }
         let previous = prepare(base, &BTreeSet::new())?;
         let old = SolverSnapshot::decode(previous.snapshot().clone()).map_err(|error| invalid(error.to_string()))?;
         let new = SolverSnapshot::decode(next.snapshot().clone()).map_err(|error| invalid(error.to_string()))?;
-        let personal_actor = if personal {
-            let actor = old
+        if personal
+            && enforce_scores
+            && let Some(baseline) = baseline
+        {
+            let source =
+                SolverSnapshot::decode(baseline.snapshot().clone()).map_err(|error| invalid(error.to_string()))?;
+            let actor = source
                 .input
                 .faculty
                 .iter()
                 .position(|faculty| faculty.name == self.actor)
                 .ok_or(CommitError::Forbidden)?;
-            let before = old.schedule().map_err(|error| invalid(error.to_string()))?;
+            let before = source.schedule().map_err(|error| invalid(error.to_string()))?;
             let after = new.schedule().map_err(|error| invalid(error.to_string()))?;
             check_personal_placement(&before, &after, actor).map_err(CommitError::PersonalScore)?;
-            Some(actor)
-        } else {
-            None
-        };
+        }
         let mut old_to_new = BTreeMap::new();
         for (old, new) in policy_renames {
             if let (Some(old), Some(new)) = (old.strip_prefix("section/"), new.strip_prefix("section/")) {
@@ -288,11 +314,6 @@ impl CommitAuthority<'_> {
             if before.map(|(_, assignment)| assignment) == after {
                 continue;
             }
-            if let Some(actor) = personal_actor
-                && !old.input.sections.iter().any(|section| section.name == *code && section.faculty.contains(&actor))
-            {
-                return Err(CommitError::Forbidden);
-            }
             if let Some((source, _)) = before {
                 let target = self.target(base, format!("assignment/{source}"))?;
                 if personal {
@@ -321,7 +342,7 @@ impl CommitAuthority<'_> {
         }
         check_room_options(self, base, records, &old, &new, &old_to_new, policy_renames)?;
         let protected = self.book.protected_score_prefix();
-        if protected > 0 && (old.placement_exists || new.placement_exists) {
+        if enforce_scores && protected > 0 && (old.placement_exists || new.placement_exists) {
             let score = |source: &SolverSnapshot, published: &Published| {
                 if source.placement_exists {
                     published_score(published)
@@ -329,7 +350,14 @@ impl CommitAuthority<'_> {
                     Ok(Schedule::new(&source.input).score.levels.map(i32::from).to_vec())
                 }
             };
-            let before = score(&old, &previous)?;
+            let before = if self.book.protect_placement_only {
+                let Some(baseline) = baseline else {
+                    return Ok(());
+                };
+                published_score(baseline)?
+            } else {
+                score(&old, &previous)?
+            };
             let after = score(&new, next)?;
             protect_score(&before[..protected], &after[..protected])?;
         }

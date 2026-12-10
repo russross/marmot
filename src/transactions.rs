@@ -154,6 +154,17 @@ pub fn preview_commit(
     actor: &str,
     college_admin: bool,
 ) -> Result<Option<ScoreReview>, CommitError> {
+    preview_commit_with_score_guard(snapshot, request, actor, college_admin, true)
+}
+
+/// Validate a draft intended as a solver's starting point.
+pub fn preview_commit_with_score_guard(
+    snapshot: &Snapshot,
+    request: &CommitRequest,
+    actor: &str,
+    college_admin: bool,
+    enforce_scores: bool,
+) -> Result<Option<ScoreReview>, CommitError> {
     if actor.is_empty() {
         return Err(CommitError::Unauthenticated);
     }
@@ -166,7 +177,7 @@ pub fn preview_commit(
     let authority = CommitAuthority { book: &book, actor, college_admin, term: &request.term };
     let transaction = SchedulingTransaction::parse(request)?;
     let mut records = apply_changes(&base, &transaction.changes)?;
-    Ok(transaction.evaluate(&base, &mut records, &authority, true, || {})?.review)
+    Ok(transaction.evaluate_with_scores(&base, &mut records, &authority, enforce_scores, enforce_scores, || {})?.review)
 }
 
 pub(crate) fn snapshot_records(snapshot: &Snapshot) -> Result<(Records, Option<AuthorizationState>), CommitError> {
@@ -230,12 +241,40 @@ impl SchedulingTransaction {
         Ok(Self { changes, renames, policy_renames, metadata, review })
     }
 
+    pub(crate) fn project_prior_placement(&self, base: &Records, records: &Records) -> Result<Published, CommitError> {
+        let mut baseline = records.clone();
+        baseline.retain(|key, _| !key.starts_with(b"assignment/") && key != b"solve_metadata");
+        if let Some(placement) = base.get(b"placement".as_slice()) {
+            baseline.insert(b"placement".to_vec(), placement.clone());
+        }
+        baseline.extend(
+            base.iter()
+                .filter(|(key, _)| key.starts_with(b"assignment/"))
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        cascade(&mut baseline, &self.renames)?;
+        prepare(&baseline, &BTreeSet::new())
+    }
+
+    #[cfg(feature = "server")]
     pub fn evaluate(
         &self,
         base: &Records,
         records: &mut Records,
         authority: &CommitAuthority<'_>,
         preview_score: bool,
+        authorized: impl FnOnce(),
+    ) -> Result<EvaluatedTransaction, CommitError> {
+        self.evaluate_with_scores(base, records, authority, preview_score, true, authorized)
+    }
+
+    pub(crate) fn evaluate_with_scores(
+        &self,
+        base: &Records,
+        records: &mut Records,
+        authority: &CommitAuthority<'_>,
+        preview_score: bool,
+        enforce_scores: bool,
         authorized: impl FnOnce(),
     ) -> Result<EvaluatedTransaction, CommitError> {
         let mut policy_renames = self.policy_renames.clone();
@@ -255,22 +294,7 @@ impl SchedulingTransaction {
         if review.is_some() && !placement_write {
             return Err(invalid("score review requires a placement write"));
         }
-        let baseline = if placement_write && (preview_score || review.is_some()) {
-            let mut baseline = records.clone();
-            baseline.retain(|key, _| !key.starts_with(b"assignment/") && key != b"solve_metadata");
-            if let Some(placement) = base.get(b"placement".as_slice()) {
-                baseline.insert(b"placement".to_vec(), placement.clone());
-            }
-            baseline.extend(
-                base.iter()
-                    .filter(|(key, _)| key.starts_with(b"assignment/"))
-                    .map(|(key, value)| (key.clone(), value.clone())),
-            );
-            cascade(&mut baseline, renames)?;
-            Some(prepare(&baseline, &BTreeSet::new())?)
-        } else {
-            None
-        };
+        let baseline = if placement_write { Some(self.project_prior_placement(base, records)?) } else { None };
         let implicit_renames = cascade(records, renames)?;
         if !matches!(base.get(b"term".as_slice()).map(|term| decode(term)).transpose()?,
             Some(Value::Term(term)) if term.name == authority.term)
@@ -310,10 +334,17 @@ impl SchedulingTransaction {
             base,
             records,
             &next,
-            PlacementChanges { assignments: &assignments, policy_renames: &policy_renames, renames, personal },
+            PlacementChanges {
+                assignments: &assignments,
+                policy_renames: &policy_renames,
+                renames,
+                personal,
+                baseline: baseline.as_ref(),
+                enforce_scores,
+            },
         )?;
         authorized();
-        let score_delta = if let Some(baseline) = baseline {
+        let score_delta = if let Some(baseline) = baseline.filter(|_| preview_score || review.is_some()) {
             let before = published_score(&baseline)?;
             let after = published_score(&next)?;
             let delta: Vec<_> = after.iter().zip(&before).map(|(a, b)| a - b).collect();

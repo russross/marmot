@@ -81,7 +81,6 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
 
     let distinct_attempt = CommitRequest { operation_id: b"another seed".to_vec(), ..seed };
     assert_eq!(writer.commit(distinct_attempt).await.unwrap_err().code(), tonic::Code::Aborted);
-    #[cfg(feature = "cli")]
     {
         use marmot::sync::wire::{
             AvailabilityWindow, ConflictGroup, Faculty, FacultyAvailability, Section, Slot, SlotTag,
@@ -180,41 +179,18 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             .await
             .unwrap();
 
-        // Native SAT produces a draft without changing the active root.
-        let path = directory.path().join("candidate.pb");
-        let output_path = path.clone();
-        let password_path = directory.path().join("optimizer-password");
-        std::fs::write(&password_path, "initial").unwrap();
-        let solver_endpoint = endpoint.clone();
-        let base = reader.get_root(Empty {}).await.unwrap().into_inner();
-        let output = tokio::task::spawn_blocking(move || {
-            std::process::Command::new(env!("CARGO_BIN_EXE_marmot-solve"))
-                .args([solver_endpoint.as_str(), "sat", "--candidate"])
-                .arg(output_path)
-                .env("MARMOT_ACCOUNT", "Admin")
-                .env("MARMOT_PASSWORD_FILE", password_path)
-                .env("MARMOT_ACTING_ROLE", "college-admin")
-                .output()
-                .unwrap()
-        })
-        .await
-        .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let candidate = marmot::wire::SolvePreview::decode(std::fs::read(path).unwrap().as_slice()).unwrap();
-        assert_eq!(candidate.base, Some(base.clone()));
-        assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), base);
         let mut changes = vec![Change {
             before: None,
             after: Some(Record { value: Some(Value::Placement(marmot::wire::Placement {})) }),
             rename: false,
         }];
-        changes.extend(candidate.edits.into_iter().map(|edit| Change {
+        changes.extend([("CS 1010-01", "M0900"), ("CS 1020-01", "M1000")].into_iter().map(|(section, slot)| Change {
             before: None,
             after: Some(Record {
                 value: Some(Value::Assignment(marmot::wire::Assignment {
-                    section: edit.section,
-                    slot: edit.slot.unwrap(),
-                    room: edit.room,
+                    section: section.into(),
+                    slot: slot.into(),
+                    room: None,
                 })),
             }),
             rename: false,
@@ -224,21 +200,13 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             operation_id: b"reviewed first solve".to_vec(),
             term: "Fall 2027".into(),
             changes,
-            solve_metadata: candidate.solve_metadata,
+            solve_metadata: None,
             score_review: None,
         };
         request.score_review =
             marmot::transactions::preview_commit(&cache.snapshot(), &request, "Admin", true).unwrap();
         writer.commit(request).await.unwrap();
         let snapshot = reader.bulk_load(Empty {}).await.unwrap().into_inner();
-        assert!(snapshot.leaves.iter().any(|leaf| matches!(
-            Record::decode(leaf.value.as_slice()).unwrap().value,
-            Some(Value::SolveMetadata(metadata))
-                if metadata.comment.starts_with("SAT generated")
-                    && !metadata.optimum_score_prefix.is_empty()
-                    && metadata.objective_hash.len() == 32
-                    && metadata.assignment_hash.len() == 32
-        )));
         assert_eq!(
             snapshot
                 .leaves
@@ -302,10 +270,6 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
         assert_eq!(writer.commit(rename).await.unwrap().into_inner(), changed);
         let snapshot = reader.bulk_load(Empty {}).await.unwrap().into_inner();
         assert_eq!(snapshot.root, Some(changed.clone()));
-        assert!(snapshot.leaves.iter().any(|leaf| matches!(
-            Record::decode(leaf.value.as_slice()).unwrap().value,
-            Some(Value::SolveMetadata(metadata)) if metadata.optimum_score_prefix.is_empty()
-        )));
         let mut reconnected = SnapshotSyncClient::connect(endpoint.clone()).await.unwrap();
         assert!(cache.reconcile(&mut reconnected).await.unwrap());
         assert_eq!(cache.snapshot().root, Some(changed.clone()));
@@ -938,76 +902,6 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         .unwrap()
         .into_inner();
     let mut delegate_writer = SchedulingClient::connect(endpoint.clone()).await.unwrap();
-    let solve_base = reader.get_root(Empty {}).await.unwrap().into_inner();
-    let solve_request = |base: marmot::wire::Root, sections: Vec<String>| {
-        let mut request = Request::new(marmot::wire::SolvePreviewRequest {
-            base: Some(base),
-            sections,
-            restrict_to_placement: false,
-        });
-        request.metadata_mut().insert_bin("marmot-session-bin", MetadataValue::from_bytes(&chair.token));
-        request
-    };
-    let candidate =
-        delegate_writer.preview_solve(solve_request(solve_base.clone(), vec![])).await.unwrap().into_inner();
-    assert_eq!(candidate.movable, ["CS 1010-01"]);
-    assert!(candidate.edits.iter().all(|edit| edit.section == "CS 1010-01"));
-    assert_eq!(candidate.score_delta[0], 0);
-    assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), solve_base);
-    assert_eq!(
-        delegate_writer
-            .preview_solve(solve_request(solve_base.clone(), vec!["MATH 1010-01".into()]))
-            .await
-            .unwrap_err()
-            .code(),
-        Code::PermissionDenied
-    );
-
-    #[cfg(feature = "cli")]
-    {
-        use prost::Message;
-
-        let directory = tempfile::tempdir().unwrap();
-        let password = directory.path().join("chair-password");
-        std::fs::write(&password, "chair").unwrap();
-        let candidates = tokio::task::spawn_blocking(move || {
-            let run = |args: &[&str]| {
-                let output = std::process::Command::new(env!("CARGO_BIN_EXE_marmot-solve"))
-                    .arg(&endpoint)
-                    .args(args)
-                    .env("MARMOT_ACCOUNT", "Chair")
-                    .env("MARMOT_PASSWORD_FILE", &password)
-                    .env_remove("MARMOT_ACTING_ROLE")
-                    .output()
-                    .unwrap();
-                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-                output.stdout
-            };
-            let mut candidates = vec![run(&["preview", "CS 1010-01"])];
-            for args in [
-                vec!["sat"],
-                vec!["gen", "--id", "-1", "--time", "1s", "--warmup", "1s"],
-                vec!["dfs", "--id", "0", "--dfs-depth", "1", "--repeat", "false"],
-            ] {
-                let destination = directory.path().join(format!("{}.pb", args[0]));
-                let mut args = args;
-                args.extend(["--candidate", destination.to_str().unwrap()]);
-                run(&args);
-                candidates.push(std::fs::read(destination).unwrap());
-            }
-            candidates
-        })
-        .await
-        .unwrap();
-        for artifact in candidates {
-            let candidate = marmot::wire::SolvePreview::decode(artifact.as_slice()).unwrap();
-            assert_eq!(candidate.base.as_ref(), Some(&solve_base));
-            assert_eq!(candidate.movable, ["CS 1010-01"]);
-            assert!(candidate.edits.iter().all(|edit| edit.section == "CS 1010-01"));
-        }
-        assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), solve_base);
-    }
-
     let list = |days| Record {
         value: Some(Value::Preferences(marmot::wire::FacultyPreferenceList {
             faculty: "Chair".into(),
@@ -1031,15 +925,6 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     let stale = request(&active, "stale closure", vec![close(true)]);
     assert_eq!(policy.apply(authenticate(stale, &chair.token, false)).await.unwrap_err().code(), Code::Aborted);
     policy.apply(authenticate(request(&delegated, "submit", vec![close(true)]), &chair.token, false)).await.unwrap();
-    assert_eq!(
-        delegate_writer.preview_solve(solve_request(solve_base, vec![])).await.unwrap_err().code(),
-        Code::Aborted,
-    );
-    let closed_root = reader.get_root(Empty {}).await.unwrap().into_inner();
-    assert_eq!(
-        delegate_writer.preview_solve(solve_request(closed_root, vec![])).await.unwrap_err().code(),
-        Code::PermissionDenied,
-    );
     let closed = current(&mut reader).await;
     assert_eq!(closed.closed_departments, ["Computing"]);
     assert_eq!(closed.grants, delegated.grants);
@@ -1264,14 +1149,20 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         "personal move plus inputs",
         vec![assignment_edit(assignment.clone(), moved.clone()), change_record(Some(avoid("Chair")), Some(list(1)))],
     );
-    assert!(matches!(
-        marmot::transactions::preview_commit(&cache.snapshot(), mixed.get_ref(), "Chair", false),
-        Err(marmot::transactions::CommitError::Forbidden)
-    ));
-    assert_eq!(delegate_writer.commit(mixed).await.unwrap_err().code(), Code::PermissionDenied);
-    delegate_writer.commit(move_request).await.unwrap();
+    let delta = marmot::transactions::preview_commit(&cache.snapshot(), mixed.get_ref(), "Chair", false)
+        .unwrap()
+        .unwrap()
+        .expected_delta;
+    assert_eq!(delta, [0; 50]);
+    delegate_writer.commit(mixed).await.unwrap();
     delegate_writer
-        .commit(chair_commit("personal return", vec![assignment_edit(moved.clone(), assignment.clone())]))
+        .commit(chair_commit(
+            "personal return with preferences",
+            vec![
+                assignment_edit(moved.clone(), assignment.clone()),
+                change_record(Some(list(1)), Some(avoid("Chair"))),
+            ],
+        ))
         .await
         .unwrap();
 
@@ -1302,20 +1193,6 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         Err(marmot::transactions::CommitError::PersonalScore(message)) if message.contains("outside the acting faculty")
     ));
     assert_eq!(delegate_writer.commit(peer_effect).await.unwrap_err().code(), Code::PermissionDenied);
-    let base = reader.get_root(Empty {}).await.unwrap().into_inner();
-    let candidate = delegate_writer
-        .preview_solve(solve_request(base.clone(), vec!["CS 1010-01".into()]))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(candidate.edits[0].slot.as_deref(), Some("M1000"));
-    let mut restricted = solve_request(base.clone(), vec!["CS 1010-01".into()]);
-    restricted.get_mut().restrict_to_placement = true;
-    let candidate = delegate_writer.preview_solve(restricted).await.unwrap().into_inner();
-    assert_eq!(candidate.movable, ["CS 1010-01"]);
-    assert!(candidate.edits.is_empty());
-    assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), base);
-
     writer
         .commit(admin_edit(
             "restore individual teacher",
@@ -1406,18 +1283,38 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         marmot::transactions::preview_commit(&cache.snapshot(), protected.get_ref(), "Chair", false),
         Err(marmot::transactions::CommitError::ProtectedScore { priority: 0, before: 1, after: 2 })
     ));
+    assert!(
+        marmot::transactions::preview_commit_with_score_guard(
+            &cache.snapshot(),
+            protected.get_ref(),
+            "Chair",
+            false,
+            false,
+        )
+        .is_ok()
+    );
     let denied = delegate_writer.commit(protected).await.unwrap_err();
     assert_eq!(denied.code(), Code::PermissionDenied);
     assert_eq!(denied.message(), "protected score at priority 0 would worsen from 1 to 2");
     let open = current(&mut reader).await;
     policy
         .apply(authenticate(
-            request(&open, "disable protection", vec![policy_change::Change::SetProtectedScorePrefix(0)]),
+            request(
+                &open,
+                "protect placement on edited input",
+                vec![policy_change::Change::SetScoreProtection(marmot::wire::ScoreProtection {
+                    prefix: 10,
+                    placement_only: true,
+                })],
+            ),
             &admin.token,
             true,
         ))
         .await
         .unwrap();
+    let active = current(&mut reader).await;
+    assert_eq!(active.protected_score_prefix, 10);
+    assert!(active.protect_placement_only);
     delegate_writer
         .commit(chair_commit("reviewed displacement", vec![edit_time.clone(), remove_assignment]))
         .await
@@ -1459,19 +1356,6 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         .unwrap();
     delegate_writer.commit(chair_commit("specify room", vec![room_options])).await.unwrap();
 
-    let placement_solve_request = |base| {
-        let mut request = solve_request(base, vec!["CS 1010-01".into()]);
-        request.get_mut().restrict_to_placement = true;
-        request
-    };
-    let base = reader.get_root(Empty {}).await.unwrap().into_inner();
-    let pinned = delegate_writer.preview_solve(placement_solve_request(base.clone())).await.unwrap().into_inner();
-    assert!(pinned.movable.is_empty());
-    assert!(pinned.edits.is_empty());
-    let speculative =
-        delegate_writer.preview_solve(solve_request(base, vec!["CS 1010-01".into()])).await.unwrap().into_inner();
-    assert_eq!(speculative.edits[0].room.as_deref(), Some("Lab"));
-
     let place = Change {
         before: None,
         after: Some(Record {
@@ -1496,12 +1380,6 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         ))
         .await
         .unwrap();
-    let base = reader.get_root(Empty {}).await.unwrap().into_inner();
-    let released = delegate_writer.preview_solve(placement_solve_request(base.clone())).await.unwrap().into_inner();
-    assert_eq!(released.movable, ["CS 1010-01"]);
-    assert_eq!(released.edits[0].room.as_deref(), Some("Lab"));
-    assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), base);
-
     delegate_writer.commit(chair_commit("place in lab", vec![place])).await.unwrap();
     let open = current(&mut reader).await;
     policy

@@ -7,7 +7,7 @@ Build and run
 1.  Install Bun, the Rust `wasm32-unknown-unknown` target, `protoc`, and `wasm-bindgen-cli` 0.2.129. The CLI version must match `client/wasm/Cargo.toml`.
 2.  From the repository root, run `bun install --cwd client --frozen-lockfile` and `make -C client wasm`.
 3.  Start a scheduling server and seed a fresh term if needed. See [Term server](../spec/server.md).
-4.  Run `bun run client/repl.ts http://127.0.0.1:50051`. Run `make -C client check` to type-check and exercise synchronization against a disposable server.
+4.  Run `bun run client/repl.ts https://marmot.russross.com`. Run `make -C client check` to type-check and exercise synchronization against a disposable server.
 
 The terminal and browser use the same entry point and WebAssembly module. Bun reads the generated module locally. For browser deployment, run `make -C client browser` and publish `client/generated/browser/marmot.js` and `marmot_browser_bg.wasm` together. Serve the WASM with `Content-Type: application/wasm`. Use a same-origin URL that forwards gRPC-Web POSTs to the server and streams response bodies without buffering. A cross-origin deployment needs its own CORS configuration. The server URL may include a proxy prefix, which must be stripped before the request reaches the gRPC service.
 
@@ -46,3 +46,5 @@ Use `add`, `edit`, `delete`, and `rename` for the supported input types. A confl
 Each edit outside a batch attempts a save immediately. In a batch, `commit preview` marks stale entries and shows the proposed changes. `commit refresh` replaces stale before-values for the entire draft. Add `TYPE KEY` to refresh one entry. Refresh reports the values it replaced and preserves the proposed after-value. A plain `commit` always submits the captured before-values. `rollback TYPE KEY` withdraws the edit entirely. An accepted commit is followed by the same synchronized input and prepared-data reports as edits from another client.
 
 See the [client session API](../spec/api.md) for inspection, editing and draft semantics.
+
+See [deployment and UI integration](../deploy/README.md) for the shared development server and published TypeScript declarations.

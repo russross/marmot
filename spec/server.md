@@ -19,9 +19,9 @@ Build and lifecycle
     make -C client wasm
     data/seed-server --dry-run
     data/seed-server --apply http://HOST:PORT
-    target/debug/marmot-solve http://HOST:PORT preview [--placement] [SECTION ...] > candidate.pb
+    marmot-solve https://HOST WORKER MAX_SECONDS MAX_MEMORY_MIB
 
-Local bootstrap creates the term and first administrator atomically. Seeding submits the input graph as one authenticated client draft. The optional seed placement is reviewed and committed through the same client draft path as an interactive placement. See [the import notes](../data/README.md). Keep the term identity stable. Publish initial inputs even when no placement exists. A solver can produce the first placement, including a partial one. Subsequent saves edit that same placement. The native solver preview command uses the caller’s credentials and emits a read-only SolvePreview for the verified root. An omitted section list uses all activities permitted by PreviewSolve. Calling the native solver with only the endpoint runs the scoped preview. Native SAT, search and DFS commands authenticate and evaluate PreviewSolve against a verified snapshot. They pin every other activity, including unplaced activities, and check the session and root again before writing a candidate file. The tweak command prepares manual placement changes for draft review. A session imports the candidate, reviews it under the acting user’s Cedar authority, and submits the ordinary draft. Local optimization can include an objective certificate, which the server independently validates.
+Local bootstrap creates the term and first administrator atomically. Seeding submits the input graph as one authenticated client draft. The optional seed placement is reviewed and committed through the same client draft path as an interactive placement. See [the import notes](../data/README.md). Keep the term identity stable. Publish initial inputs even when no placement exists. A solver can produce the first placement, including a partial one. Subsequent saves edit that same placement. Reporting tools use `marmot-report` to read verified snapshots. See [the worker protocol](solver.md).
 
 Internal services
 -----------------
@@ -37,7 +37,11 @@ Internal services
 | Accounts.SetPassword | SetPasswordRequest → Empty. A missing password clears the target verifier. |
 | PolicyAdministration.Preview | Authenticated PolicyChangeRequest → prospective AuthorizationState. Evaluates the same batch as Apply and rolls back all changes. |
 | PolicyAdministration.Apply | Authenticated PolicyChangeRequest → Root. Compares the expected SHA-256 of the canonical AuthorizationState protobuf. Duplicate policy names and unavailable foreign-key targets reject a policy batch with INVALID_ARGUMENT. An optional expected result digest binds the reviewed expansion. All changes are authorized against the original state and published atomically. |
-| Scheduling.PreviewSolve | Authenticated SolvePreviewRequest(root, sections) → a read-only SAT candidate. Activities outside Cedar-authorized scope are pinned. Placement mode uses placement and destination-room authority and reviews the resulting candidate under ordinary transaction rules. A stale root gives ABORTED. |
+| SolverRuns.Workers | Authenticated stream of available workers and visible active runs. |
+| SolverRuns.Start | Reserve an idle worker and prepare the selected live or draft problem. |
+| SolverRuns.Watch | Authorized progress stream with a terminal status and optional candidate for the initiator. |
+| SolverRuns.Cancel | Authorized request for a graceful stop. |
+| SolverRuns.Attach | Worker-authenticated bidirectional stream for dispatch, progress, cancellation and completion. |
 | Scheduling.Commit | CommitRequest(operation_id, term, changes, solve_metadata?) → Root. Optimistic conflicts give ABORTED, invalid inputs INVALID_ARGUMENT, and unexpected storage failures INTERNAL. |
 
 Native gRPC and gRPC-Web reach the same service. The server serializes validation, SQLite commit, and publication. It periodically rebuilds an independent projection under the writer lock. On divergence, save a versioned SnapshotAudit of both complete snapshots and publish the database-derived copy. See [Transactions](transactions.md), [Entropy](entropy.md) and [protobuf layouts](../proto/sync.proto).
@@ -56,3 +60,13 @@ Server logging
 The server writes logs to stderr. The service manager supplies timestamps and application identity. The default level emits dataset counts, snapshot roots, diagnostics and active score at startup, along with client attachment, bulk downloads, reconciliation rounds, audit repairs and one outcome line per scheduling or policy transaction. A transaction line identifies the operation, authenticated account, acting context, preconditions, authorization, write outcome and object kinds. The regular account context uses resource-specific grants. The college-admin context selects term-wide authority. Successful transactions report effective placement changes by owning department, count moved activities, identify displacements and record score changes by priority. An input-only edit can change the active score. The score and placement summary compare the actual published states on either side of the serialized transaction.
 
 Set `MARMOT_LOG=debug` to include changed objects and before/after values for changed fields, Cedar decisions and diagnostic policy IDs, delegation chain decisions and reconciled leaf paths. Assignment, placement and solve metadata changes use the placement summary at both levels. Logs omit credentials and tokens.
+
+
+Deployment
+----------
+
+The Alpine deployment uses a static x86-64 musl binary and bundled SQLite. The OpenRC service runs on the deployment host against its local SQLite database with WAL enabled. Caddy terminates HTTPS, forwards native gRPC and gRPC-Web, allows cross-origin UI requests, and publishes browser assets and integration docs under separate routes. See [deployment and UI integration](../deploy/README.md).
+
+Snapshot RPC logs report the peer IP. For loopback connections they prefer a single valid IP in `X-Forwarded-For`, which the deployment's Caddy instance sets from its incoming connection. Other connections and missing or invalid forwarded addresses use the transport peer.
+
+On Russ's workstation, `/etc/fstab` generates a systemd automount for `/home/russ/marmot/mnt` with a 30-minute idle timeout. The SSHFS transport wrapper at `/usr/local/libexec/marmot-sshfs-ssh` runs SSH as `russ` in batch mode and uses that account's `ocean` host alias and multiplexing settings. Deployment accesses the path to trigger the mount, then verifies the SSHFS filesystem before publishing.

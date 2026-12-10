@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS department_closure (
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS score_protection (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-    prefix INTEGER NOT NULL CHECK(prefix BETWEEN 0 AND 50)
+    prefix INTEGER NOT NULL CHECK(prefix BETWEEN 0 AND 50),
+    placement_only INTEGER NOT NULL CHECK(placement_only IN (0, 1))
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS term_closure (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1)
@@ -160,10 +161,14 @@ pub fn load(db: &Connection, term: &str) -> Result<GrantBook, CommitError> {
     let closed_departments =
         string_set(db, "SELECT department FROM department_closure")?.into_iter().map(|key| decode_key(&key)).collect();
     let term_closed = db.prepare("SELECT singleton FROM term_closure")?.next()? == State::Row;
-    let mut statement = db.prepare("SELECT prefix FROM score_protection")?;
-    let prefix = if statement.next()? == State::Row { statement.read::<i64, _>(0)? as u32 } else { 0 };
+    let mut statement = db.prepare("SELECT prefix, placement_only FROM score_protection")?;
+    let (prefix, placement_only) = if statement.next()? == State::Row {
+        (statement.read::<i64, _>(0)? as u32, statement.read::<i64, _>(1)? != 0)
+    } else {
+        (0, false)
+    };
     GrantBook::new(term.to_owned(), administrators, grants, restrictions, closed_departments, term_closed)
-        .and_then(|book| book.with_password_grants(password_self_service).with_protected_score_prefix(prefix))
+        .and_then(|book| book.with_password_grants(password_self_service).with_score_protection(prefix, placement_only))
         .map_err(CommitError::Invalid)
 }
 
@@ -275,14 +280,15 @@ pub(crate) fn set_administrator(db: &Connection, account: &str, granted: bool) -
     Ok(())
 }
 
-pub(crate) fn set_score_protection(db: &Connection, prefix: u32) -> Result<(), CommitError> {
+pub(crate) fn set_score_protection(db: &Connection, prefix: u32, placement_only: bool) -> Result<(), CommitError> {
     if prefix as usize > crate::score::PRIORITY_LEVELS {
         return Err(CommitError::Invalid("protected score prefix exceeds the supported priority count".into()));
     }
     let mut statement = db.prepare(
-        "INSERT INTO score_protection VALUES (1, ?1) ON CONFLICT(singleton) DO UPDATE SET prefix = excluded.prefix",
+        "INSERT INTO score_protection VALUES (1, ?1, ?2) ON CONFLICT(singleton) DO UPDATE SET prefix = excluded.prefix, placement_only = excluded.placement_only",
     )?;
     statement.bind((1, i64::from(prefix)))?;
+    statement.bind((2, i64::from(placement_only)))?;
     statement.next()?;
     Ok(())
 }

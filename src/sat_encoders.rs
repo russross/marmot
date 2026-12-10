@@ -2206,6 +2206,8 @@ mod tests {
             sections: vec![section("A", 0, &[0, 1]), section("B", 1, &[]), section("C", 2, &[0, 1])],
             criteria: vec![],
             section_blocks: Vec::new(),
+            #[cfg(feature = "search")]
+            restricted_rooms: Default::default(),
             time_slot_conflicts: vec![vec![true, false, false], vec![false, true, false], vec![false, false, true]],
         };
         let mut encoding = Encoding::new();
@@ -2254,6 +2256,8 @@ mod tests {
             sections: vec![section("A", 0, &[0, 1]), section("B", 1, &[0, 1]), section("C", 2, &[0, 1])],
             criteria: vec![],
             section_blocks: Vec::new(),
+            #[cfg(feature = "search")]
+            restricted_rooms: Default::default(),
             time_slot_conflicts: vec![vec![true, false, false], vec![false, true, false], vec![false, false, true]],
         };
         let mut encoding = Encoding::new();

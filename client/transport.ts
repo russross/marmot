@@ -16,8 +16,8 @@ function status(code: string | null, message: string | null): void {
     throw new RpcError(code === null ? 2 : Number(code), description);
 }
 
-type Unary = "BulkLoad" | "GetRoot" | "GetNodes" | "ReportReconciliation" | "Commit" | "Login" | "WhoAmI" | "Apply" | "Preview" | "SetPassword" | "PreviewSolve";
-type Method = Unary | "WatchRoot";
+type Unary = "BulkLoad" | "GetRoot" | "GetNodes" | "ReportReconciliation" | "Commit" | "Login" | "WhoAmI" | "Apply" | "Preview" | "SetPassword" | "Start" | "Cancel";
+type Method = Unary | "WatchRoot" | "Workers" | "Watch";
 
 export class Transport {
     private readonly endpoint: string;
@@ -50,18 +50,23 @@ export class Transport {
         return this.frames("WatchRoot", empty, this.signal);
     }
 
+    solverStream(method: "Workers" | "Watch", bytes: Uint8Array = empty, signal = this.signal): AsyncGenerator<Uint8Array> {
+        return this.frames(method, bytes, AbortSignal.any([signal, this.signal]));
+    }
+
     private async *frames(method: Method, bytes: Uint8Array, signal: AbortSignal): AsyncGenerator<Uint8Array> {
         const request = new Uint8Array(5 + bytes.length);
         new DataView(request.buffer).setUint32(1, bytes.length);
         request.set(bytes, 5);
-        const service = (method === "Commit" || method === "PreviewSolve") ? "Scheduling" : (method === "Login" || method === "SetPassword" || method === "WhoAmI") ? "Accounts"
+        const solving = method === "Workers" || method === "Watch" || method === "Start" || method === "Cancel";
+        const service = solving ? "SolverRuns" : (method === "Commit") ? "Scheduling" : (method === "Login" || method === "SetPassword" || method === "WhoAmI") ? "Accounts"
             : (method === "Apply" || method === "Preview") ? "PolicyAdministration" : "SnapshotSync";
         const headers = new Headers({
             "content-type": "application/grpc-web+proto",
             accept: "application/grpc-web+proto",
             "x-grpc-web": "1",
         });
-        if ((method === "Commit" || method === "Apply" || method === "Preview" || method === "PreviewSolve" || method === "WhoAmI") && this.session) {
+        if ((solving || method === "Commit" || method === "Apply" || method === "Preview" || method === "WhoAmI") && this.session) {
             headers.set("marmot-session-bin", this.session.token);
             if (this.session.actingRole) headers.set("marmot-acting-role", this.session.actingRole);
         }

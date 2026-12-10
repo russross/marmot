@@ -12,11 +12,11 @@ DEFAULT_ENDPOINT = "http://127.0.0.1:50051"
 
 
 def read_snapshot(endpoint: str, expected_root: str | None = None):
-    solver = environ.get("MARMOT_SOLVER", str(ROOT / "target/debug/marmot-solve"))
+    report = environ.get("MARMOT_REPORT", str(ROOT / "target/debug/marmot-report"))
     # The protocol client verifies the Merkle root. The Python consumers
     # decode the same snapshot contract without reading any server storage.
     try:
-        result = subprocess.run([solver, endpoint, "snapshot"], capture_output=True, timeout=30)
+        result = subprocess.run([report, endpoint, "snapshot"], capture_output=True, timeout=30)
     except subprocess.TimeoutExpired as error:
         raise ValueError("snapshot request timed out") from error
     if result.returncode:

@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+
+description="Marmot scheduling server"
+supervisor=supervise-daemon
+command=/home/russ/marmot/bin/marmot-server
+command_args="/home/russ/marmot/db/timetable.db 127.0.0.1:50051"
+command_user="russ"
+export MARMOT_WORKER_CREDENTIALS=/home/russ/marmot/worker-credentials
+umask=0077
+respawn_delay=2
+respawn_max=5
+respawn_period=60
+
+depend() {
+	need localmount
+}

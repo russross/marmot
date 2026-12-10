@@ -4,6 +4,8 @@ use crate::merkle::NodeView;
 use crate::server::logging::{DEBUG, hex};
 #[cfg(feature = "server")]
 use prost::Message;
+#[cfg(feature = "server")]
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -28,6 +30,19 @@ impl SyncService {
     }
 }
 
+#[cfg(feature = "server")]
+fn peer_ip<T>(request: &Request<T>) -> Option<IpAddr> {
+    let peer = request.remote_addr()?.ip();
+    if peer.is_loopback()
+        && let Some(forwarded) = request.metadata().get("x-forwarded-for")
+        && let Ok(forwarded) = forwarded.to_str()
+        && let Ok(ip) = forwarded.parse()
+    {
+        return Some(ip);
+    }
+    Some(peer)
+}
+
 #[tonic::async_trait]
 impl SnapshotSync for SyncService {
     async fn bulk_load(&self, _request: Request<Empty>) -> Result<Response<Snapshot>, Status> {
@@ -36,7 +51,7 @@ impl SnapshotSync for SyncService {
         #[cfg(feature = "server")]
         eprintln!(
             "snapshot bulk download peer={:?} root={} leaves={} bytes={}",
-            _request.remote_addr(),
+            peer_ip(&_request),
             hex(current.tree.root().as_ref()),
             snapshot.leaves.len(),
             snapshot.encoded_len()
@@ -50,7 +65,7 @@ impl SnapshotSync for SyncService {
 
     async fn get_nodes(&self, request: Request<NodeRequest>) -> Result<Response<Nodes>, Status> {
         #[cfg(feature = "server")]
-        let peer = request.remote_addr();
+        let peer = peer_ip(&request);
         let request = request.into_inner();
         let root = request.root.ok_or_else(|| Status::invalid_argument("missing snapshot root"))?;
         let published = Arc::clone(&self.current.borrow());
@@ -84,7 +99,7 @@ impl SnapshotSync for SyncService {
     async fn report_reconciliation(&self, _request: Request<ReconciliationReport>) -> Result<Response<Empty>, Status> {
         #[cfg(feature = "server")]
         {
-            let peer = _request.remote_addr();
+            let peer = peer_ip(&_request);
             let report = _request.into_inner();
             let from = report
                 .from
@@ -124,7 +139,7 @@ impl SnapshotSync for SyncService {
         #[cfg(feature = "server")]
         eprintln!(
             "snapshot client attached peer={:?} root={}",
-            _request.remote_addr(),
+            peer_ip(&_request),
             hex(&self.current.borrow().root().hash)
         );
         // A watch is a hint stream. It begins at the current root and can

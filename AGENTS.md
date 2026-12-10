@@ -20,6 +20,7 @@ Preserve the semantics below across implementations. Change the applicable speci
 | [Entropy](spec/entropy.md)               | Anti-entropy dataset, byte encoding and reconciliation |
 | [Server](spec/server.md)                 | Persistence, RPCs, publication and library boundaries |
 | [API](spec/api.md)                       | UI-facing session, inspection, drafts and placement operations |
+| [Solver](spec/solver.md)                | Worker registration, job preparation, execution and results |
 | [Miscellaneous](spec/misc.md)            | Input preparation practices, faculty chat and solver operations |
 
 Working layout
@@ -30,3 +31,13 @@ Working layout
 *   `data/` contains the Fall 2027 college seed sources, client importer, and audit tools. `archive/` contains separate historical fixtures. Preserve term-specific provenance and exceptions when changing imports.
 *   `archive/faculty-coaching/` contains the retired faculty coaching application source. `ui/` and `sheet/` produce viewer and spreadsheet outputs.
 *   Trace changes from authored input through preparation, scoring, publication and consumers as applicable. Keep natural keys at protocol boundaries and compact solver indices local to a prepared snapshot.
+
+
+Development deployment
+----------------------
+
+*   The UI has yet to connect to Marmot. Iterate rapidly on the server, protocol, and client API as preparation for that first integration. Revisit deployment coordination when the project enters the next development phase.
+*   Keep the static Alpine server binary at `mnt/bin/marmot-server` up to date. Run `make deploy` to publish the server, browser assets, and docs. After publishing a changed binary, restart the service with `ssh ocean 'doas rc-service marmot restart'`.
+*   Run routine integration checks and seed imports through `https://marmot.russross.com` whenever practical. Use isolated instances for tests that need independent state.
+*   Rebuild the development database under `mnt/db/` as needed without warning or confirmation. Make database, protocol, and API changes directly. This phase has no backward compatibility or migration requirements.
+*   Treat `mnt/llm/` as a deployment target for the UI client's LLM agent. Maintain the integration guide in `deploy/README.md` and the full API reference in `spec/api.md`, then republish them when the deployed behavior changes. Describe the current interface and setup only. Omit upgrade, migration, and delta notes.

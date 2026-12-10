@@ -2,6 +2,8 @@
 
 use super::error::Result;
 use super::score::*;
+#[cfg(feature = "search")]
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fmt::Write;
 use std::ops;
@@ -26,6 +28,10 @@ pub struct Input {
     pub sections: Vec<Section>,
     pub section_blocks: Vec<SectionBlock>,
     pub criteria: Vec<Criterion>,
+
+    // Run-local restrictions on otherwise eligible room and slot pairs.
+    #[cfg(feature = "search")]
+    pub(crate) restricted_rooms: BTreeMap<(usize, usize), Option<usize>>,
 
     // matrix of which time slots overlap which for fast lookup
     pub time_slot_conflicts: Vec<Vec<bool>>,
@@ -63,6 +69,11 @@ impl SectionBlock {
 }
 
 impl Input {
+    #[cfg(feature = "search")]
+    pub(crate) fn allows_destination(&self, section: usize, slot: usize, room: Option<usize>) -> bool {
+        room.and_then(|room| self.restricted_rooms.get(&(section, room))).is_none_or(|allowed| *allowed == Some(slot))
+    }
+
     pub(crate) fn derive_section_blocks<'a>(codes: impl IntoIterator<Item = &'a str>) -> Vec<SectionBlock> {
         let blocks: Vec<_> = codes.into_iter().map(SectionBlock::from_code).collect();
         if blocks.iter().all(|&block| block == SectionBlock::Full) { Vec::new() } else { blocks }

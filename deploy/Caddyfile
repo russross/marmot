@@ -1,0 +1,38 @@
+marmot.russross.com {
+	handle_path /static/* {
+		root * /home/russ/marmot/static
+		header {
+			Access-Control-Allow-Origin "*"
+			Cache-Control "no-cache"
+		}
+		file_server
+	}
+
+	handle_path /llm/* {
+		root * /home/russ/marmot/llm
+		header Access-Control-Allow-Origin "*"
+		file_server
+	}
+
+	handle /marmot.sync.v1.* {
+		header {
+			Access-Control-Allow-Origin "*"
+			Access-Control-Expose-Headers "grpc-status, grpc-message"
+		}
+		@preflight method OPTIONS
+		handle @preflight {
+			header {
+				Access-Control-Allow-Methods "POST, OPTIONS"
+				Access-Control-Allow-Headers "content-type, x-grpc-web, marmot-session-bin, marmot-acting-role"
+			}
+			respond 204
+		}
+		reverse_proxy h2c://127.0.0.1:50051 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

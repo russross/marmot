@@ -1,8 +1,6 @@
 //! Timetabling data, preparation, placement editing, and optional native services.
 #[cfg(feature = "authorization")]
 pub mod authorization;
-#[cfg(feature = "cli")]
-pub mod cli;
 #[cfg(feature = "sat")]
 pub mod cnf;
 pub mod error;
@@ -12,13 +10,11 @@ pub mod merkle;
 #[cfg(feature = "sat")]
 pub mod options;
 pub mod preparation;
-#[cfg(any(feature = "authorization", all(feature = "grpc", feature = "sat")))]
+#[cfg(any(feature = "authorization", feature = "worker", feature = "reports"))]
 mod prepared_input;
 pub mod print;
-#[cfg(any(feature = "authorization", all(feature = "grpc", feature = "sat")))]
+#[cfg(any(feature = "authorization", feature = "worker", feature = "reports"))]
 mod remote_preferences;
-#[cfg(feature = "cli")]
-pub mod remote_solver;
 #[cfg(feature = "sat")]
 pub mod sat_criteria;
 #[cfg(feature = "sat")]
@@ -34,9 +30,11 @@ pub mod search;
 pub mod server;
 #[cfg(test)]
 mod shared_day_off_tests;
-#[cfg(any(feature = "authorization", all(feature = "grpc", feature = "sat")))]
+#[cfg(feature = "authorization")]
 mod solve_metadata;
 pub mod solver;
+#[cfg(feature = "worker")]
+pub mod solver_worker;
 #[cfg(feature = "legacy-fixtures")]
 pub mod sqlite;
 #[cfg(feature = "server")]
@@ -59,3 +57,6 @@ pub mod wire {
 mod published;
 #[cfg(feature = "authorization")]
 pub mod transactions;
+
+#[cfg(feature = "reports")]
+pub mod report;

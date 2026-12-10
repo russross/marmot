@@ -10,7 +10,7 @@ export type PolicyChange =
         readonly access: "chair" | "peerEdits" | "ownPreferences"; readonly enabled: boolean }
     | { readonly kind: "closure"; readonly department?: string; readonly closed: boolean }
     | { readonly kind: "collegeRole"; readonly account: string; readonly granted: boolean; readonly createAccount?: boolean }
-    | { readonly kind: "protectedScorePrefix"; readonly count: number }
+    | { readonly kind: "protectedScorePrefix"; readonly count: number; readonly placementOnly?: boolean }
     | { readonly kind: "issueGrant"; readonly name: string; readonly grantee: string; readonly action: string;
         readonly scope: PolicyScope; readonly parent?: string; readonly delegable?: boolean }
     | { readonly kind: "revokeGrant"; readonly name: string }
@@ -36,6 +36,7 @@ export interface PolicyState {
     readonly closed_departments: readonly string[];
     readonly term_closed: boolean;
     readonly protected_score_prefix: number;
+    readonly protect_placement_only: boolean;
 }
 
 export interface PolicyReview {
@@ -68,7 +69,7 @@ export function encodePolicyChanges(changes: readonly PolicyChange[]): string {
                 change = { set_college_role: { account: edit.account, granted: edit.granted, create_account: edit.createAccount ?? false } };
                 break;
             case "protectedScorePrefix":
-                change = { set_protected_score_prefix: edit.count };
+                change = { set_score_protection: { prefix: edit.count, placement_only: edit.placementOnly ?? false } };
                 break;
             case "issueGrant":
                 change = { issue_grant: { name: edit.name, grantee: edit.grantee, issuer: "", action: edit.action,

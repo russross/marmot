@@ -12,7 +12,7 @@ mod resources;
 pub use facets::changed_facets;
 pub use resources::{RecordResource, authorize_record_change, record_key, record_resource, scope_resource};
 
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 macro_rules! actions {
     ($($action:ident),+ $(,)?) => {
@@ -60,7 +60,6 @@ actions!(
     SectionListings,
     Placement,
     PersonalPlacement,
-    PreviewSolve,
     Grant,
     ManageFacultyEditing,
     SubmitDepartment,
@@ -269,6 +268,17 @@ impl Authorization {
         resource: Resource<'_>,
         closed: bool,
     ) -> Result<bool, String> {
+        Ok(self.evaluate(actor, college_admin, action, resource, closed)?.decision() == Decision::Allow)
+    }
+
+    fn evaluate(
+        &self,
+        actor: &str,
+        college_admin: bool,
+        action: Action,
+        resource: Resource<'_>,
+        closed: bool,
+    ) -> Result<cedar_policy::Response, String> {
         let term = uid("Term", resource.term);
         let target = uid("Resource", resource.key);
         let principal = uid("User", actor);
@@ -319,7 +329,7 @@ impl Authorization {
         if let Some(error) = decision.diagnostics().errors().next() {
             return Err(error.to_string());
         }
-        Ok(decision.decision() == Decision::Allow)
+        Ok(decision)
     }
 }
 

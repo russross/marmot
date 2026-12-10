@@ -221,6 +221,8 @@ impl SolverSnapshot {
             ),
             sections: runtime_sections,
             criteria,
+            #[cfg(feature = "search")]
+            restricted_rooms: Default::default(),
             time_slot_conflicts,
         };
         use crate::faculty_preferences::merge_shared_day_off_preferences;
@@ -260,27 +262,12 @@ impl SolverSnapshot {
         })
     }
 
-    #[cfg(feature = "cli")]
+    #[cfg(feature = "reports")]
     pub(crate) fn active_schedule(&self) -> Result<Schedule, Error> {
         if !self.placement_exists {
             return Err("there is no active placement".into());
         }
         self.schedule()
-    }
-
-    #[cfg(feature = "cli")]
-    pub(crate) fn print_preferences(snapshot: &Snapshot) -> Result<(), Error> {
-        for leaf in &snapshot.leaves {
-            let Some(path) = &leaf.path else { continue };
-            if path.keys.first().is_none_or(|key| key != b"prepared") {
-                continue;
-            }
-            if let Some(Value::PreferenceReport(report)) = Record::decode(leaf.value.as_slice())?.value {
-                print!("{}", report.text);
-                return Ok(());
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn schedule(&self) -> Result<Schedule, Error> {
@@ -317,7 +304,7 @@ pub(crate) fn index<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeMap<&'
 }
 
 /// Export the existing viewer's room grid with the common scorer's penalties.
-#[cfg(feature = "cli")]
+#[cfg(feature = "reports")]
 pub(crate) fn write_viewer(
     snapshot: &Snapshot,
     source: &SolverSnapshot,

@@ -56,7 +56,7 @@ For Fall 2027, college administrators will generate and distribute initial passw
 Department controls and delegation
 ----------------------------------
 
-Define Cedar actions for editing each input facet, previewing a solve within a movable activity set, committing placements, administering bounded grants, submitting a department, and reopening it. Give the administrator macros for common changes, such as opening peer editing or restricting faculty to their own preferences. Each macro changes named grants or forbids in one transaction. Display the affected actors, actions, resources and issuing authority before applying the change.
+Define Cedar actions for editing each input facet, committing placements, administering bounded grants, submitting a department, and reopening it. Give the administrator macros for common changes, such as opening peer editing or restricting faculty to their own preferences. Each macro changes named grants or forbids in one transaction. Display the affected actors, actions, resources and issuing authority before applying the change.
 
 For delegated authority, record the grantee, issuing role, parent grant, allowable actions, resource scope, and whether further delegation is allowed. A chair can grant a colleague in another department a named activity or facet inside the chair’s delegable scope. A grant to teach or edit an activity carries only its specified actions. Editing another department’s activity requires a grant from an authority over that activity.
 
@@ -73,19 +73,28 @@ Fall 2027 operating cycle
 | Stage | Permitted work and controls |
 |-------|-----------------------------|
 | Calibrate | College imports the reference placement, maintains shared rooms, tags and programs, and evaluates curriculum constraints against the reference timetable. |
-| Department draft | Chairs add and remove faculty and sections, adjust workloads, and broaden eligibility within the department’s current room allocation. A chair can enable departmental peer editing temporarily, then withdraw it and allow only self-service preferences. Solvers can preview with other activities pinned while departmental placement commits are closed. |
+| Department draft | Chairs add and remove faculty and sections, adjust workloads, and broaden eligibility within the department’s current room allocation. A chair can enable departmental peer editing temporarily, then withdraw it and allow only self-service preferences. Chairs with active placement rights can solve with other activities pinned. Protect placement scores on edited inputs so authorized input corrections can establish a new baseline. |
 | Submit and audit | Each chair submits independently. College can reopen one department for corrections. College closes all departmental edits to audit flexibility, revise constraints, run a solve, review the resulting draft, and commit it. |
 | Refine | Reopen departmental input edits against the visible placement so faculty can translate observed problems into constraints. Repeat submission, freeze and college solving as needed. |
 | Limited placement editing | Open placement writes on managed activities and specifically delegated exceptions. Apply the protected-score and displacement rules in [Transactions](transactions.md). Manual moves and solver-generated drafts use the same commit. |
 | Release rooms | Widen the allowed room set while retaining activity ownership and score restrictions. Room access permits choosing a room for an eligible activity. Occupancy is decided when the server serializes the commit. A newly conflicting claim is rejected for review. |
 | Finalize | Freeze departmental changes. College makes final edits, verifies the accepted placement, and exports the report from that committed state for central scheduling. |
 
-Check room permissions on concrete rooms introduced by a section edit, including rooms selected through tags. Changing shared room-tag membership requires authority over the room options of every activity whose prepared room set changes, including removals. Only newly introduced rooms require permission to specify that room. Changing a time-slot tag’s membership also requires time-option authority over the sections that select that tag. Keep permission to specify a room, permission to place an activity there, and permission to edit another activity occupying it independent. An activity may have a permitted room outside the original allocation after release. A speculative solve can show a candidate while its save controls are closed. Native and server-side solver runs use the authenticated caller’s preview scope and pin activities outside that scope. A placement-mode solve pins activities outside the caller’s placement authority, limits new placements to authorized rooms, and applies ordinary transaction review to the candidate.
+Check room permissions on concrete rooms introduced by a section edit, including rooms selected through tags. Changing shared room-tag membership requires authority over the room options of every activity whose prepared room set changes, including removals. Only newly introduced rooms require permission to specify that room. Changing a time-slot tag’s membership also requires time-option authority over the sections that select that tag. Keep permission to specify a room, permission to place an activity there, and permission to edit another activity occupying it independent. An activity may have a permitted room outside the original allocation after release. A solve limits new placements to permitted rooms and checks the resulting draft under ordinary transaction rules.
 
 
 Personal placement delegation
 -----------------------------
 
-A PersonalPlacement grant authorizes a placement-only transaction on activities taught by the acting faculty member, within the grant's named scope. Check ordinary eligibility, occupancy, room authority, explicit displacement, closures and any protected score prefix as well. If any change relies on this grant, apply its limits to the entire transaction. No input edits can change the scoring objective in the same transaction.
+A PersonalPlacement grant includes editing the acting faculty member's own preference list. The holder can edit that list, place activities they teach within the grant's scope, or combine both in one transaction. Apply the personal limits to the whole transaction whenever it relies on PersonalPlacement. Other faculty lists, availability, teaching assignments and section options require their respective grants. Check ordinary eligibility, occupancy, room authority, explicit displacement, closures, forbids and the term's protected score policy.
 
 Compare curriculum conflict and anti-conflict counts lexicographically in solver priority order, including unplaced activities at priority zero. Curriculum improvement is allowed. Only the acting faculty member's personal penalties may change. Any changed penalty attributed to another faculty member fails the check, including joint requests and changes that leave aggregate counts unchanged. Unattributed penalties outside the curriculum score must also stay equal. Evaluate the before and after placements against the same prepared criteria.
+
+
+For a mixed transaction, prepare the authorized preference edits first and project the previous assignments onto those inputs. Apply the personal curriculum and individual penalty comparisons above to that projected placement and the proposed placement under the same edited objective. Apply the term's protected score policy as a separate check. Use the same semantics for manual editing, solver-assisted editing, review and commit.
+
+
+Worker admission
+----------------
+
+Starting a solver run requires effective authority to move at least one activity inside the requested scope, as well as permission to use the requested solver settings. Check current closures and delegation. A user may voluntarily narrow a run to PersonalPlacement-compatible changes. An input-only grant permits ordinary draft review and cannot by itself reserve a solver. See the [solver integration contract](solver.md).

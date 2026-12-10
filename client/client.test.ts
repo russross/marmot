@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, type Inspection, type SessionEvent } from "./index";
@@ -19,7 +19,7 @@ let port: number;
 
 async function start(): Promise<void> {
     process = Bun.spawn([serverBinary, join(directory, "term.db"), `127.0.0.1:${port}`], {
-        stdout: "ignore", stderr: "inherit",
+        stdout: "ignore", stderr: "inherit", env: { ...Bun.env, MARMOT_WORKER_CREDENTIALS: directory },
     });
     for (let i = 0; i < 50; i++) {
         try {
@@ -232,37 +232,57 @@ async function exerciseEdits(): Promise<void> {
         } finally { restricted.close(); }
 
         editor.selectScope({ level: "college" });
-        const candidate = await editor.solvePreview(["CS 2810-02"]);
-        expect(candidate.movable).toEqual(["CS 2810-02"]);
-        expect(candidate.edits).toEqual([{ section: "CS 2810-02", slot: "M0900", room: null }]);
-        expect(editor.summary().root).toBe(candidate.root);
-        const exported = Bun.spawnSync([solverBinary, endpoint, "preview", "CS 2810-02"], {
-            env: { ...Bun.env, MARMOT_ACCOUNT: credentials.account,
-                MARMOT_PASSWORD_FILE: join(directory, "admin-password"), MARMOT_ACTING_ROLE: credentials.actingRole },
+        const tokenPath = join(directory, "testworker");
+        await writeFile(tokenPath, "a-test-worker-credential-at-least-32-bytes", { mode: 0o600 });
+        const worker = Bun.spawn([solverBinary, endpoint, "testworker", "30", "256"], {
+            env: { ...Bun.env, MARMOT_WORKER_TOKEN_FILE: tokenPath },
+            stdout: "ignore", stderr: "inherit",
         });
-        if (exported.exitCode) throw new Error(exported.stderr.toString());
-        expect(editor.reviewSolverPreview(exported.stdout).edits).toEqual(candidate.edits);
-        const localPath = join(directory, "local-solve.pb");
-        const local = Bun.spawnSync([solverBinary, endpoint, "sat", "--candidate", localPath], {
-            env: { ...Bun.env, MARMOT_ACCOUNT: credentials.account,
-                MARMOT_PASSWORD_FILE: join(directory, "admin-password"), MARMOT_ACTING_ROLE: credentials.actingRole },
-        });
-        if (local.exitCode) throw new Error(local.stderr.toString());
-        expect(editor.summary().placement).toBe("absent");
-        const review = editor.reviewSolverPreview(await readFile(localPath));
-        expect(review.edits).toEqual(candidate.edits);
-        expect(review.decision.status).toBe("accepted");
-        if (review.decision.status !== "accepted") throw new Error(JSON.stringify(review.decision));
-        expect(review.decision.score_delta).toHaveLength(50);
-        expect(review.decision.eligibility_digest).toHaveLength(32);
-        expect(editor.summary().placement).toBe("absent");
-        editor.stagePlacement(review);
-        expect(editor.preview()?.initializesPlacement).toBe(true);
-        expect(editor.preview()?.placements[0]?.after).toMatchObject({ section: "CS 2810-02", slot: "M0900" });
-        expect(() => editor.stagePlacement(review)).toThrow("current draft and snapshot");
-        expect((await editor.commit()).status).toBe("saved");
-        expect(editor.summary().placement).toBe("active");
-        expect(() => editor.reviewSolverPreview(exported.stdout)).toThrow("stale snapshot");
+        try {
+            for await (const workers of editor.watchSolvers(AbortSignal.timeout(5000))) {
+                if (workers.some((entry) => entry.name === "testworker" && !entry.busy)) break;
+            }
+            editor.begin();
+            await editor.editInput({ action: "edit", ref: room, fields: { capacity: 83 } });
+            const root = editor.summary().root;
+            const id = await editor.startSolve({
+                worker: "testworker", source: "draft", sections: ["CS 2810-02"],
+                settings: { engine: "sat", seconds: 10, memoryBytes: 128 * 1024 * 1024 },
+            });
+            let terminal;
+            for await (const update of editor.watchSolve(id, AbortSignal.timeout(12000))) {
+                if (update.terminal) terminal = update;
+            }
+            expect(terminal?.phase, JSON.stringify(terminal)).toBe("complete");
+            expect(terminal?.staged).toBe(true);
+            expect(terminal?.candidate?.edits).toEqual([{ section: "CS 2810-02", slot: "M0900", room: null }]);
+            expect(editor.summary().root).toBe(root);
+            expect(editor.preview()?.entries).toHaveLength(1);
+            expect(editor.preview()?.initializesPlacement).toBe(true);
+            expect(editor.preview()?.placements[0]?.after).toMatchObject({ section: "CS 2810-02", slot: "M0900" });
+            expect((await editor.commit()).status).toBe("saved");
+            expect(editor.summary().placement).toBe("active");
+
+            const checkImprovement = async (engine: "search" | "dfs") => {
+                const root = editor.summary().root;
+                const run = await editor.startSolve({
+                    worker: "testworker", source: "live", sections: ["CS 2810-02"],
+                    settings: { engine, improve: true, dfsDepth: 1, seconds: 2, memoryBytes: 128 * 1024 * 1024 },
+                });
+                for await (const update of editor.watchSolve(run, AbortSignal.timeout(6000))) {
+                    if (!update.terminal) continue;
+                    expect(update.candidate).not.toBeNull();
+                    expect(update.staged).toBe(true);
+                }
+                expect(editor.summary().root).toBe(root);
+                editor.rollback();
+            };
+            await checkImprovement("search");
+            await checkImprovement("dfs");
+        } finally {
+            worker.kill();
+            await worker.exited;
+        }
 
         const unplace = [{ section: "CS 2810-02", slot: null }];
         editor.stagePlacement(editor.reviewPlacement(unplace));
@@ -344,8 +364,13 @@ async function exerciseEdits(): Promise<void> {
             expect(faculty.preview()?.placements).toEqual(captured);
             await until(() => faculty.summary().root === revokedRoot);
             expect(faculty.reviewDraft()?.status).toBe("denied");
-            const reopenedRoot = await editor.applyPolicy(await editor.reviewPolicy([placementGrant]));
+            const reopenedRoot = await editor.applyPolicy(await editor.reviewPolicy([
+                placementGrant,
+                { kind: "departmentAccess", name: "ross-own", department: "Computing",
+                    account: original.key, access: "ownPreferences", enabled: false },
+            ]));
             await until(() => faculty.summary().root === reopenedRoot);
+            expect(faculty.allowsAction("FacultyPreferences", "preferences/Ross Example")).toBe(true);
             await expect(faculty.commit()).rejects.toThrow("Review the current placement draft");
             expect(faculty.reviewDraft()?.status).toBe("accepted");
             expect((await faculty.commit()).status).toBe("saved");

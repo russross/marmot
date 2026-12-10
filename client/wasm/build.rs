@@ -39,6 +39,14 @@ fn main() {
         "SchedulingClosure",
         "CollegeRoleChange",
         "ProposedPlacement",
+        "ScoreProtection",
+        "SolveSettings",
+        "SolveStatus",
+        "SolvePreview",
+        "SolveId",
+        "SolverWorker",
+        "WorkerDirectory",
+        "Root",
         "Empty",
     ] {
         config.type_attribute(name, "#[derive(serde::Serialize, serde::Deserialize)]");
