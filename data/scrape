@@ -5,10 +5,12 @@
 # ]
 # ///
 
+import json
 import re
 import sys
 from dataclasses import dataclass
 from decimal import Decimal
+from pathlib import Path
 
 from pyquery import PyQuery as pq
 
@@ -36,35 +38,7 @@ class CreditHours:
             return f'{self.minimum} credit {"hour" if self.minimum == 1 else "hours"}'
         return f'{self.minimum}-{self.maximum} credit hours'
 
-    def arguments(self) -> str:
-        return f'{self.minimum}, {self.maximum}'
-
-prefixes = {
-    'CS':         'Computing',
-    'IT':         'Computing',
-    'SE':         'Computing',
-    'SD':         'Computing',
-    'DES':        'Design',
-    'IXD':        'Design',
-    'UXD':        'Design',
-    'BIOL':       'Biological Sciences',
-    'BTEC':       'Biological Sciences',
-    'CHEM':       'Chemistry and Biochemistry',
-    'ENER':       'Earth, Energy and Environmental Science',
-    'ENVS':       'Earth, Energy and Environmental Science',
-    'GEO':        'Earth, Energy and Environmental Science',
-    'GEOG':       'Earth, Energy and Environmental Science',
-    'SCI':        'Earth, Energy and Environmental Science',
-    # SET 1000 is a college-wide career-planning course, not a department
-    # scheduling assignment in the current posted subject files.
-    'SET':        'College of Science, Engineering and Technology',
-    'MATH':       'Math',
-    'ECE':        'Engineering',
-    'ENGR':       'Engineering',
-    'MECH':       'Engineering',
-    'MTRN':       'Engineering',
-    'PHYS':       'Engineering',
-} 
+prefixes = json.loads(Path(__file__).with_name("curated.json").read_text())["prefixes"]
 
 pages = [
     'cs', 'it', 'se', 'sd',
@@ -153,14 +127,6 @@ def crawl_prefix(prefix):
             'rot': (fa, sp, su),
         }
 
-depts = set()
-print('import queries')
-print()
-print('def build_courses(db: queries.DB) -> None:')
-print("    print('building departments')")
-for dept in sorted(set(prefixes.values())):
-    print(f'    db.make_department({repr(dept)})')
-
 for page in pages:
     crawl_prefix(page)
 
@@ -204,22 +170,6 @@ for (name, override) in manual_overrides.items():
         for elt in lst:
             if elt not in courses[name][kind]:
                 courses[name][kind].append(elt)
-
-print()
-print("    print('building courses')")
-for name in sorted(courses.keys()):
-    data = courses[name]
-    title = data['title']
-    dept = prefixes[name[:name.index(' ')]]
-    (fall, spring, summer) = data['rot']
-    credit_hours = data['credit_hours']
-    print(f'    db.make_course({repr(dept)}, {repr(name)}, {repr(title)}, {credit_hours.arguments()})')
-    if fall:
-        print(f"    db.add_course_rotation({repr(name)}, 'fall')")
-    if spring:
-        print(f"    db.add_course_rotation({repr(name)}, 'spring')")
-    if summer:
-        print(f"    db.add_course_rotation({repr(name)}, 'summer')")
 
 unresolved: set[str] = set()
 warnings: set[str] = set()
@@ -270,21 +220,17 @@ def filter_courses(lst, context):
 
     return filtered
 
-print()
-print("    print('adding prereqs')")
-for (name, data) in sorted(courses.items()):
-    lst = filter_courses(data['pre'], name)
-    if len(lst) == 0:
-        continue
-    print(f'    db.add_prereqs({repr(name)}, {repr(lst)})')
-
-print()
-print("    print('adding coreqs')")
-for (name, data) in sorted(courses.items()):
-    lst = filter_courses(data['co'], name)
-    if len(lst) == 0:
-        continue
-    print(f'    db.add_coreqs({repr(name)}, {repr(lst)})')
+records = [
+    dict(
+        code=name, department=prefixes[name.split()[0]], title=data["title"],
+        prerequisites=filter_courses(data["pre"], name),
+        corequisites=filter_courses(data["co"], name),
+        rotations=[term for term, offered in zip(("fall", "spring", "summer"), data["rot"], strict=True) if offered],
+        minimum_credits=float(data["credit_hours"].minimum),
+        maximum_credits=float(data["credit_hours"].maximum),
+    )
+    for name, data in sorted(courses.items())
+]
 
 for message in sorted(warnings):
     print(f'warning: {message}', file=sys.stderr)
@@ -292,3 +238,5 @@ if unresolved:
     for message in sorted(unresolved):
         print(f'error: {message}', file=sys.stderr)
     raise SystemExit('catalog contains unresolved college course references')
+json.dump(records, sys.stdout, indent=2, ensure_ascii=False)
+print()

@@ -143,7 +143,15 @@ async function main(): Promise<void> {
     }
     const endpoint = process.argv[2] ?? "http://127.0.0.1:50051";
     if (process.argv.length > 3) throw new Error("Usage: bun run repl.ts [SERVER_URL]");
-    const session = await connect(endpoint);
+    const account = process.env.MARMOT_ACCOUNT;
+    const passwordFile = process.env.MARMOT_PASSWORD_FILE;
+    if (Boolean(account) !== Boolean(passwordFile)) throw new Error("Set both MARMOT_ACCOUNT and MARMOT_PASSWORD_FILE.");
+    const credentials = account && passwordFile ? {
+        account,
+        password: (await Bun.file(passwordFile).text()).replace(/[\r\n]+$/, ""),
+        actingRole: process.env.MARMOT_ACTING_ROLE === "college-admin" ? "college-admin" as const : undefined,
+    } : undefined;
+    const session = await connect(endpoint, { credentials });
     const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
     const input = createInterface({ input: process.stdin, output: process.stdout, terminal, prompt: "marmot> " });
     const unsubscribe = session.subscribe((event) => {

@@ -1,0 +1,151 @@
+//! Facet selection for canonical scheduling records.
+use super::Action::{self, *};
+use crate::wire::record::Value;
+
+/// Return each facet touched by a replacement. Creates and removals cover all
+/// facets of their record. Identity and linked effects are checked separately.
+pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Action> {
+    let mut actions = Vec::new();
+    match (before, after) {
+        (Some(a), Some(b)) if a == b => {}
+        (Some(Value::Faculty(a)), Some(Value::Faculty(b))) => {
+            if a.phone != b.phone {
+                actions.push(FacultyProfile);
+            }
+            if (a.name.as_str(), &a.employee_number) != (b.name.as_str(), &b.employee_number) {
+                actions.push(FacultyIdentity);
+            }
+            if a.department != b.department {
+                actions.push(FacultyAffiliation);
+            }
+            if (a.minimum_workload_credits, a.maximum_workload_credits)
+                != (b.minimum_workload_credits, b.maximum_workload_credits)
+            {
+                actions.push(FacultyWorkload);
+            }
+        }
+        (Some(Value::Availability(a)), Some(Value::Availability(b))) => {
+            if a.windows != b.windows {
+                actions.push(FacultyAvailability);
+            }
+            if a.blocked_slots != b.blocked_slots {
+                actions.push(FacultyHardExclusions);
+            }
+        }
+        (Some(Value::Section(a)), Some(Value::Section(b))) => {
+            if (&a.code, &a.course, &a.department, a.seats_capacity, a.waitlist_capacity, &a.campus)
+                != (&b.code, &b.course, &b.department, b.seats_capacity, b.waitlist_capacity, &b.campus)
+            {
+                actions.push(SectionRegistration);
+            }
+            if (a.unscheduled, a.credit_hours, a.workload_factor) != (b.unscheduled, b.credit_hours, b.workload_factor)
+            {
+                actions.push(SectionDelivery);
+            }
+            if a.faculty != b.faculty {
+                actions.push(SectionRoster);
+            }
+            if (&a.rooms, &a.room_tags, a.requires_room) != (&b.rooms, &b.room_tags, b.requires_room) {
+                actions.push(SectionRoomOptions);
+            }
+            if (&a.slots, &a.slot_tags) != (&b.slots, &b.slot_tags) {
+                actions.push(SectionTimeOptions);
+            }
+            if (&a.primary_section, &a.supplemental_for) != (&b.primary_section, &b.supplemental_for) {
+                actions.push(SectionListings);
+            }
+        }
+        (Some(Value::Course(a)), Some(Value::Course(b))) => {
+            if (&a.code, &a.title, &a.prerequisites, &a.corequisites, a.minimum_credits, a.maximum_credits, &a.format)
+                != (
+                    &b.code,
+                    &b.title,
+                    &b.prerequisites,
+                    &b.corequisites,
+                    b.minimum_credits,
+                    b.maximum_credits,
+                    &b.format,
+                )
+            {
+                actions.push(CourseCatalog);
+            }
+            if a.department != b.department {
+                actions.push(CourseOwnership);
+            }
+            if (a.section_count_override, &a.rotations) != (b.section_count_override, &b.rotations) {
+                actions.push(CourseOfferingPlan);
+            }
+        }
+        (before, after) => {
+            actions.extend(before.into_iter().flat_map(facets).copied());
+            for action in after.into_iter().flat_map(facets).copied() {
+                if !actions.contains(&action) {
+                    actions.push(action);
+                }
+            }
+        }
+    }
+    actions
+}
+
+fn facets(value: &Value) -> &'static [Action] {
+    match value {
+        Value::Term(_) => &[Calendar],
+        Value::Department(_) => &[Department],
+        Value::Program(_) => &[ProgramProfile],
+        Value::Building(_) => &[Building],
+        Value::Room(_) => &[Room],
+        Value::Slot(_) => &[Slot],
+        Value::RoomTag(_) => &[RoomGroup],
+        Value::SlotTag(_) => &[SlotGroup],
+        Value::CourseFormat(_) => &[CourseFormat],
+        Value::Course(_) => &[CourseCatalog, CourseOwnership, CourseOfferingPlan],
+        Value::Faculty(_) => &[FacultyProfile, FacultyIdentity, FacultyAffiliation, FacultyWorkload],
+        Value::Availability(_) => &[FacultyAvailability, FacultyHardExclusions],
+        Value::Preferences(_) => &[FacultyPreferences],
+        Value::Section(_) => &[
+            SectionRegistration,
+            SectionDelivery,
+            SectionRoster,
+            SectionRoomOptions,
+            SectionTimeOptions,
+            SectionListings,
+        ],
+        Value::ConflictGroup(_) | Value::AntiConflict(_) => &[CurriculumRule],
+        Value::Assignment(_) | Value::Placement(_) => &[Placement],
+        Value::SectionConflict(_)
+        | Value::Diagnostic(_)
+        | Value::PlacementScore(_)
+        | Value::SolveMetadata(_)
+        | Value::PreferenceReport(_)
+        | Value::Authorization(_) => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{Faculty, Section};
+
+    #[test]
+    fn replacements_check_every_changed_facet() {
+        let faculty = Faculty { name: "Alice".into(), department: "Computing".into(), ..Default::default() };
+        let updated = Faculty { phone: Some("123".into()), minimum_workload_credits: Some(8.0), ..faculty.clone() };
+        let before = Value::Faculty(faculty);
+        let after = Value::Faculty(updated);
+        assert_eq!(changed_facets(Some(&before), Some(&after)), [FacultyProfile, FacultyWorkload]);
+        assert_eq!(changed_facets(None, Some(&after)), facets(&after));
+
+        let section = Section { code: "CS 1010-01".into(), ..Default::default() };
+        let updated = Section {
+            faculty: vec!["Alice".into()],
+            room_tags: vec!["Labs".into()],
+            primary_section: Some("CS 1010-02".into()),
+            ..section.clone()
+        };
+        assert_eq!(
+            changed_facets(Some(&Value::Section(section)), Some(&Value::Section(updated))),
+            [SectionRoster, SectionRoomOptions, SectionListings]
+        );
+    }
+}

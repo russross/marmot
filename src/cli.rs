@@ -4,8 +4,11 @@ use crate::print::*;
 use crate::score::MAX_PRIORITY;
 use crate::solver::*;
 use std::collections::HashMap;
+use std::fs::OpenOptions;
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use prost::Message;
 
@@ -19,7 +22,7 @@ pub async fn run() -> ExitCode {
         [command, help]
             if matches!(
                 command.as_str(),
-                "gen" | "sat" | "dfs" | "print" | "dump" | "tweak" | "snapshot" | "viewer"
+                "gen" | "sat" | "dfs" | "print" | "dump" | "tweak" | "snapshot" | "viewer" | "preview"
             ) && matches!(help.as_str(), "-h" | "--help") =>
         {
             print_usage(Some(command.clone()));
@@ -34,7 +37,7 @@ pub async fn run() -> ExitCode {
     };
     let mut command = vec![args[0].clone()];
     match tail {
-        [] => command.push("sat".into()),
+        [] => command.push("preview".into()),
         [name, value] if name == "search" => {
             command.extend(["gen".into(), "--time".into(), value.clone()]);
         }
@@ -63,23 +66,38 @@ async fn dispatch_subcommands(
     args: &[String],
 ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use crate::prepared_input::SolverSnapshot;
-    use crate::remote_solver::{Algorithm, load_snapshot, save_candidate, solve_interruptible};
+    use crate::remote_solver::{Algorithm, candidate_preview, load_snapshot, preview_scoped, solve_interruptible};
 
-    let command = parse_args(args).map_err(|error| error.to_string())?;
-    let (operation, stop) = operation();
+    let mut args = args.to_vec();
+    let mut output = "marmot-candidate.pb".to_owned();
+    if matches!(args.get(1).map(String::as_str), Some("gen" | "sat" | "dfs" | "tweak"))
+        && let Some(index) = args.iter().position(|arg| arg == "--candidate")
+    {
+        output = args
+            .get(index + 1)
+            .filter(|path| !path.starts_with('-'))
+            .ok_or("--candidate requires a file path")?
+            .clone();
+        args.drain(index..=index + 1);
+    }
+    let command = parse_args(&args).map_err(|error| error.to_string())?;
+    let stop = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     let _signals = shutdown_signals(stop.clone())?;
     match command {
         Opts::Gen(config) => {
             validate_start(config.starting_id)?;
-            solve_interruptible(endpoint, operation, stop, Algorithm::Search(config)).await?;
+            let candidate = solve_interruptible(endpoint, stop, Algorithm::Search(config)).await?;
+            write_candidate(Path::new(&output), &candidate)?;
         }
         Opts::Sat(config) => {
-            solve_interruptible(endpoint, operation, stop, Algorithm::Sat(config)).await?;
+            let candidate = solve_interruptible(endpoint, stop, Algorithm::Sat(config)).await?;
+            write_candidate(Path::new(&output), &candidate)?;
         }
         Opts::Dfs(config) => {
             require_active_id(config.starting_id)?;
-            solve_interruptible(endpoint, operation, stop, Algorithm::DepthFirst(config)).await?;
+            let candidate = solve_interruptible(endpoint, stop, Algorithm::DepthFirst(config)).await?;
+            write_candidate(Path::new(&output), &candidate)?;
         }
         Opts::Print(config) => {
             require_active_id(config.starting_id)?;
@@ -97,6 +115,10 @@ async fn dispatch_subcommands(
             }
             print_schedule(&source.input, &schedule);
             print_problems(&source.input, &schedule);
+        }
+        Opts::Preview { sections, restrict_to_placement } => {
+            let preview = preview_scoped(endpoint, sections, restrict_to_placement).await?;
+            std::io::stdout().lock().write_all(&preview.encode_to_vec())?;
         }
         Opts::Snapshot => {
             let mut reader = crate::sync::wire::snapshot_sync_client::SnapshotSyncClient::connect(endpoint).await?;
@@ -197,14 +219,11 @@ async fn dispatch_subcommands(
                 .map(|tweak| format!("{}→{},{}", tweak.section, tweak.room, tweak.time_slot))
                 .collect::<Vec<_>>()
                 .join(", ");
-            save_candidate(
-                endpoint,
-                operation,
-                &source,
-                &schedule,
-                crate::sync::wire::SolveMetadata { comment: format!("tweaked: {comment}"), ..Default::default() },
-            )
-            .await?;
+            let base = cache.snapshot().root.ok_or("verified solve root is missing")?;
+            let metadata =
+                crate::sync::wire::SolveMetadata { comment: format!("tweaked: {comment}"), ..Default::default() };
+            let candidate = candidate_preview(base, &source, &schedule, Some(metadata))?;
+            write_candidate(Path::new(&output), &candidate)?;
             print_schedule(input, &schedule);
             print_problems(input, &schedule);
         }
@@ -212,11 +231,11 @@ async fn dispatch_subcommands(
     Ok(())
 }
 
-fn operation() -> (Vec<u8>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    use std::sync::{Arc, atomic::AtomicBool};
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    (format!("solve-{}-{timestamp}", std::process::id()).into_bytes(), Arc::new(AtomicBool::new(false)))
+fn write_candidate(path: &Path, candidate: &crate::sync::wire::SolvePreview) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(&candidate.encode_to_vec())?;
+    println!("Draft candidate saved to {}", path.display());
+    Ok(())
 }
 
 fn validate_start(id: i64) -> std::result::Result<(), &'static str> {
@@ -228,6 +247,13 @@ fn require_active_id(id: i64) -> std::result::Result<(), &'static str> {
 }
 
 fn parse_args(args: &[String]) -> Result<Opts> {
+    if let [_, command, sections @ ..] = args
+        && command == "preview"
+    {
+        let restrict_to_placement = sections.first().is_some_and(|arg| arg == "--placement");
+        let sections = sections[usize::from(restrict_to_placement)..].to_vec();
+        return Ok(Opts::Preview { sections, restrict_to_placement });
+    }
     let mut parser = CliParser::from_args(args)?;
 
     match parser.command.as_ref() {
@@ -328,6 +354,7 @@ enum Opts {
     Dfs(DfsOpts),
     Print(PrintOpts),
     Dump(DumpOpts),
+    Preview { sections: Vec<String>, restrict_to_placement: bool },
     Snapshot,
     Viewer,
     Tweak(TweakOpts),
@@ -372,6 +399,10 @@ impl Default for DfsOpts {
 }
 
 fn print_usage(command: Option<String>) {
+    if matches!(command.as_deref(), Some("gen" | "sat" | "dfs" | "tweak")) {
+        eprintln!("Writes a draft candidate to marmot-candidate.pb. Use --candidate FILE to choose another path.");
+    }
+
     match command.as_deref() {
         Some("gen") => {
             let default = GenOpts::default();
@@ -458,6 +489,13 @@ fn print_usage(command: Option<String>) {
             eprintln!("Write the active schedule as JavaScript for the schedule viewer.");
         }
 
+        Some("preview") => {
+            eprintln!("Usage: marmot-solve ENDPOINT preview [--placement] [SECTION ...]");
+            eprintln!("Write a read-only, Cedar-scoped marmot.sync.v1.SolvePreview protobuf to stdout.");
+            eprintln!("Use --placement to restrict the candidate to current placement authority.");
+            eprintln!("Set MARMOT_ACCOUNT and MARMOT_PASSWORD_FILE to authenticate.");
+        }
+
         Some("snapshot") => {
             eprintln!("Usage: marmot-solve ENDPOINT snapshot");
             eprintln!("Write the verified active snapshot as marmot.sync.v1.Snapshot protobuf to stdout.");
@@ -494,6 +532,7 @@ fn print_usage(command: Option<String>) {
             eprintln!("  print      Print a schedule to the console");
             eprintln!("  dump       Dump the input data to the console");
             eprintln!("  viewer     Export the active schedule as viewer JavaScript");
+            eprintln!("  preview    Export an authorized solver candidate as protobuf");
             eprintln!("  snapshot   Export a verified active snapshot as protobuf");
             eprintln!("  tweak      Make manual adjustments to an existing schedule");
             eprintln!();

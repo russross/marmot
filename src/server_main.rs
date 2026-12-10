@@ -1,5 +1,8 @@
 use marmot::server::SchedulingService;
+use marmot::sync::wire::{Term, accounts_server::AccountsServer};
 use marmot::sync::wire::{scheduling_server::SchedulingServer, snapshot_sync_server::SnapshotSyncServer};
+use marmot::wire::policy_administration_server::PolicyAdministrationServer;
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
@@ -10,7 +13,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("marmot-server: {error}");
+            eprintln!("{error}");
             ExitCode::FAILURE
         }
     }
@@ -18,8 +21,30 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [mode, database, term, start, end, admin, holidays @ ..] = args.as_slice()
+        && mode == "bootstrap"
+    {
+        let mut password = String::new();
+        io::stdin().read_line(&mut password)?;
+        let password = password.trim_end_matches(['\r', '\n']);
+        let (service, _) = SchedulingService::open(Path::new(database))
+            .map_err(|error| format!("open scheduling database: {error:?}"))?;
+        service
+            .bootstrap(
+                Term {
+                    name: term.clone(),
+                    start_date: start.clone(),
+                    end_date: end.clone(),
+                    holidays: holidays.to_vec(),
+                },
+                admin,
+                password,
+            )
+            .map_err(|error| format!("bootstrap scheduling database: {error:?}"))?;
+        return Ok(());
+    }
     let [database, address] = args.as_slice() else {
-        return Err("usage: marmot-server DATABASE LISTEN_ADDRESS".into());
+        return Err("usage: marmot-server DATABASE LISTEN_ADDRESS or marmot-server bootstrap DATABASE TERM START END ADMIN [HOLIDAY...] (password on stdin)".into());
     };
     let address: SocketAddr = address.parse()?;
     let (writes, sync) =
@@ -33,15 +58,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let auditor = auditor.clone();
             let directory = audit_directory.clone();
             match tokio::task::spawn_blocking(move || auditor.audit(&directory)).await {
-                Ok(Ok(_)) => {}
+                Ok(Ok(false)) => {}
+                Ok(Ok(true)) => eprintln!("snapshot audit repaired publication"),
                 Ok(Err(error)) => eprintln!("snapshot audit failed: {error:?}"),
                 Err(error) => eprintln!("snapshot audit worker failed: {error}"),
             }
         }
     });
+    eprintln!("listening on {address}");
     let result = Server::builder()
         .accept_http1(true)
         .layer(tonic_web::GrpcWebLayer::new())
+        .add_service(AccountsServer::new(writes.clone()))
+        .add_service(PolicyAdministrationServer::new(writes.clone()))
         .add_service(SchedulingServer::new(writes))
         .add_service(SnapshotSyncServer::new(sync))
         .serve(address)

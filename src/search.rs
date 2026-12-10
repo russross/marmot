@@ -29,10 +29,22 @@ pub fn solve_interruptible(
     schedule: &mut Schedule,
     seconds: u64,
     stop: Option<Arc<AtomicBool>>,
+    save: impl FnMut(&Schedule, &str) -> crate::error::Result<()>,
+) -> Schedule {
+    solve_scoped(config, input, schedule, seconds, stop, &[], save)
+}
+
+pub(crate) fn solve_scoped(
+    config: &GenOpts,
+    input: &Input,
+    schedule: &mut Schedule,
+    seconds: u64,
+    stop: Option<Arc<AtomicBool>>,
+    pins: &[usize],
     mut save: impl FnMut(&Schedule, &str) -> crate::error::Result<()>,
 ) -> Schedule {
     let mut best = schedule.clone();
-    let mut walk = Walk::with_stop(best.score, stop);
+    let mut walk = Walk::with_pins(best.score, stop, pins);
     let mut bias = config.bias_min;
     let mut bias_delta = config.bias_step;
 
@@ -112,7 +124,7 @@ pub fn solve_interruptible(
                             sec_to_string(config.warmup_seconds)
                         );
                         if let Some(new_schedule) =
-                            warmup_interruptible(input, config.warmup_seconds, walk.stop.as_deref())
+                            warmup_scoped(input, config.warmup_seconds, walk.stop.as_deref(), pins, Some(schedule))
                         {
                             *schedule = new_schedule;
                         } else {
@@ -176,6 +188,7 @@ pub fn solve_interruptible(
 }
 
 pub struct Walk {
+    pinned_count: usize,
     stop: Option<Arc<AtomicBool>>,
     pub taboo: Vec<usize>,
     pub step_log: Vec<PlacementLog>,
@@ -197,9 +210,14 @@ impl Walk {
     }
 
     pub fn with_stop(score: Score, stop: Option<Arc<AtomicBool>>) -> Self {
+        Self::with_pins(score, stop, &[])
+    }
+
+    pub(crate) fn with_pins(score: Score, stop: Option<Arc<AtomicBool>>, pins: &[usize]) -> Self {
         Walk {
+            pinned_count: pins.len(),
             stop,
-            taboo: Vec::new(),
+            taboo: pins.to_vec(),
             step_log: Vec::new(),
             big_step_size: Vec::new(),
 
@@ -223,7 +241,7 @@ impl Walk {
     }
 
     pub fn rehome(&mut self, score: Score) {
-        self.taboo.clear();
+        self.taboo.truncate(self.pinned_count);
         self.step_log.clear();
         self.big_step_size.clear();
 
@@ -313,22 +331,40 @@ pub fn warmup(input: &Input, seconds: u64) -> Option<Schedule> {
 }
 
 pub fn warmup_interruptible(input: &Input, seconds: u64, stop: Option<&AtomicBool>) -> Option<Schedule> {
+    warmup_scoped(input, seconds, stop, &[], None)
+}
+
+pub(crate) fn warmup_scoped(
+    input: &Input,
+    seconds: u64,
+    stop: Option<&AtomicBool>,
+    pins: &[usize],
+    baseline: Option<&Schedule>,
+) -> Option<Schedule> {
     let stopped = || stop.is_some_and(|flag| flag.load(Ordering::Relaxed));
     let start = Instant::now();
     let mut best = None;
     let mut best_pre_climb_score = None;
     let mut count = 0;
-    let taboo = Vec::new();
+    let mut start_schedule = Schedule::new(input);
+    if let Some(baseline) = baseline {
+        for &section in pins {
+            let placement = &baseline.placements[section];
+            if let Some(time) = placement.time_slot {
+                move_section(input, &mut start_schedule, section, time, &placement.room);
+            }
+        }
+    }
     while !stopped() && start.elapsed().as_secs() < seconds {
         count += 1;
-        let mut schedule = Schedule::new(input);
+        let mut schedule = start_schedule.clone();
         while !stopped() && schedule.score.unplaced() > 0 {
             // find the most-constrained section
             // and the number of room/time combos available to it
             let mut most_constrained = (None, None);
             for section in 0..schedule.placements.len() {
                 // only examine unplaced sections
-                if schedule.placements[section].time_slot.is_some() {
+                if schedule.placements[section].time_slot.is_some() || pins.contains(&section) {
                     continue;
                 }
 
@@ -336,7 +372,7 @@ pub fn warmup_interruptible(input: &Input, seconds: u64, stop: Option<&AtomicBoo
                 let mut count = 0;
                 'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
                     for maybe_room in &rooms_adapter(&input.sections[section].rooms) {
-                        match schedule.has_hard_conflict(input, section, time_slot, maybe_room, &taboo) {
+                        match schedule.has_hard_conflict(input, section, time_slot, maybe_room, pins) {
                             Some((true, _)) => continue 'time_loop,
                             Some(_) => continue,
                             None => count += 1,
@@ -370,7 +406,7 @@ pub fn warmup_interruptible(input: &Input, seconds: u64, stop: Option<&AtomicBoo
             let mut count = 0;
             'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
                 for maybe_room in &rooms_adapter(&input.sections[section].rooms) {
-                    match schedule.has_hard_conflict(input, section, time_slot, maybe_room, &taboo) {
+                    match schedule.has_hard_conflict(input, section, time_slot, maybe_room, pins) {
                         Some((true, _)) => continue 'time_loop,
                         Some(_) => continue,
                         None => {
@@ -395,7 +431,7 @@ pub fn warmup_interruptible(input: &Input, seconds: u64, stop: Option<&AtomicBoo
                 // do a climb
                 let mut log = Vec::new();
                 if !stopped() {
-                    climb(input, &mut schedule, &mut log, &taboo);
+                    climb(input, &mut schedule, &mut log, pins);
                 }
 
                 // is this a new best?
@@ -701,5 +737,37 @@ fn dfs_helper(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scoped_tests {
+    use super::*;
+
+    #[test]
+    fn rehoming_preserves_pinned_unplaced_sections_and_occupants() {
+        let mut input = crate::shared_day_off_tests::input();
+        input.sections.truncate(3);
+        input.faculty.clear();
+        input.criteria.clear();
+        for section in &mut input.sections {
+            section.criteria.clear();
+            section.faculty.clear();
+            section.rooms.clear();
+            section.time_slots.truncate(1);
+            section.hard_conflicts.clear();
+        }
+        input.sections[1].time_slots = input.sections[0].time_slots.clone();
+        input.sections[0].hard_conflicts.push(1);
+        input.sections[1].hard_conflicts.push(0);
+        let slot = input.sections[0].time_slots[0].time_slot;
+        let mut schedule = Schedule::new(&input);
+        move_section(&input, &mut schedule, 0, slot, &None);
+        let mut walk = Walk::with_pins(schedule.score, None, &[0, 2]);
+        walk.rehome(schedule.score);
+        assert!(!walk.step_forward(&input, &mut schedule));
+        assert_eq!(schedule.placements[0].time_slot, Some(slot));
+        assert_eq!(schedule.placements[1].time_slot, None);
+        assert_eq!(schedule.placements[2].time_slot, None);
     }
 }

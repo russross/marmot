@@ -11,7 +11,7 @@ browser: wasm
 	cp generated/marmot_browser_bg.wasm generated/browser/
 
 server:
-	cargo build --manifest-path ../Cargo.toml --features server --bin marmot-server --locked
+	cargo build --manifest-path ../Cargo.toml --features server --bin marmot-server --bin marmot-solve --locked
 
 check: wasm server
 	bun run typecheck

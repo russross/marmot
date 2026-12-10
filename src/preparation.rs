@@ -1,4 +1,4 @@
-use crate::input::{Days, Section};
+use crate::input::{Days, Input, Section};
 use crate::score::*;
 use std::collections::BTreeMap;
 
@@ -84,9 +84,13 @@ pub fn expand_bundled_faculty_preferences(criteria: &mut Vec<Criterion>) {
 
 /// Combine only after entropy balancing: authored requests keep their positions
 /// and individual prefix tests, while final scoring sees all effective bounds.
-pub fn group_interval_preferences(criteria: &mut Vec<Criterion>) {
+pub fn group_interval_preferences(input: &mut Input) {
+    let mut criteria = std::mem::take(&mut input.criteria);
     let mut grouped = BTreeMap::new();
     criteria.retain(|criterion| {
+        if criterion.spans_preference_blocks(input) {
+            return true;
+        }
         let Criterion::OwnedFacultyPreference(pref) = criterion else { return true };
         let priority = pref.priority;
         let (days, max_gap, bound) = match pref.kind {
@@ -120,4 +124,5 @@ pub fn group_interval_preferences(criteria: &mut Vec<Criterion>) {
             distribution_intervals,
         });
     }
+    input.criteria = criteria;
 }

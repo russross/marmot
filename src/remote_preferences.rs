@@ -1,7 +1,7 @@
 //! Translate prepared faculty requests into solver criteria.
-use crate::input::{Days, Duration, Input};
+use crate::input::{Days, Duration, Input, SectionBlock};
 use crate::score::{Criterion, FacultyPreference, FacultyPreferenceKind as Kind};
-use crate::sync::wire::{FacultyPreference as WirePreference, FacultyPreferenceList, PreferenceKind as Request};
+use crate::wire::{FacultyPreference as WirePreference, FacultyPreferenceList, PreferenceKind as Request};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn add_preferences(
@@ -77,32 +77,24 @@ pub fn add_preferences(
                     vec![Kind::NoRoomSwitch { days_to_check: days, max_gap: gap }]
                 }
                 Ok(Request::WantClassesPackedIntoAsFewRoomsAsPossible) => {
-                    let options: BTreeSet<_> = taught
-                        .iter()
-                        .flat_map(|&section| &input.sections[section].rooms)
-                        .filter(|room| room.priority.is_none())
-                        .map(|room| room.room)
-                        .collect();
-                    let domains: Vec<_> = taught
-                        .iter()
-                        .map(|&section| {
-                            let rooms = &input.sections[section].rooms;
-                            if !rooms.iter().any(|room| room.priority.is_none()) {
-                                return vec![];
-                            }
-                            rooms
-                                .iter()
-                                .filter(|room| options.contains(&room.room))
-                                .map(|room| room.room)
-                                .collect::<Vec<_>>()
-                        })
-                        .filter(|domain| !domain.is_empty())
-                        .collect();
-                    let desired_max_rooms = minimum_rooms(&domains);
-                    if desired_max_rooms == 0 || domains.len() <= desired_max_rooms {
-                        continue;
+                    if input.spans_blocks(taught.iter().copied()) {
+                        let targets = SectionBlock::HALVES.map(|half| {
+                            minimum_room_target(
+                                input,
+                                taught.iter().copied().filter(|&section| half.overlaps(input.block(section))),
+                            )
+                        });
+                        if targets.iter().all(|&(limit, sections)| limit == 0 || sections <= limit) {
+                            continue;
+                        }
+                        vec![Kind::TooManyRoomsInBlocks { limits: targets.map(|(limit, _)| limit) }]
+                    } else {
+                        let (desired_max_rooms, sections) = minimum_room_target(input, taught.iter().copied());
+                        if desired_max_rooms == 0 || sections <= desired_max_rooms {
+                            continue;
+                        }
+                        vec![Kind::TooManyRooms { desired_max_rooms }]
                     }
-                    vec![Kind::TooManyRooms { desired_max_rooms }]
                 }
                 Ok(Request::AvoidTimeSlot) => taught
                     .iter()
@@ -204,6 +196,25 @@ fn scalar_setting(request: Request) -> Option<usize> {
         Request::WantClassesPackedIntoAsFewRoomsAsPossible => Some(3),
         _ => None,
     }
+}
+
+fn minimum_room_target(input: &Input, sections: impl Iterator<Item = usize> + Clone) -> (usize, usize) {
+    let options: BTreeSet<_> = sections
+        .clone()
+        .flat_map(|section| &input.sections[section].rooms)
+        .filter(|room| room.priority.is_none())
+        .map(|room| room.room)
+        .collect();
+    let domains: Vec<Vec<usize>> = sections
+        .filter_map(|section| {
+            let rooms = &input.sections[section].rooms;
+            rooms
+                .iter()
+                .any(|room| room.priority.is_none())
+                .then(|| rooms.iter().filter(|room| options.contains(&room.room)).map(|room| room.room).collect())
+        })
+        .collect();
+    (minimum_rooms(&domains), domains.len())
 }
 
 fn minimum_rooms(domains: &[Vec<usize>]) -> usize {

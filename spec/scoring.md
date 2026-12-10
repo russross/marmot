@@ -1,7 +1,7 @@
 Scoring
 =======
 
-A score is a vector of 50 violation counts, minimized lexicographically from level 0 through 49. Each unplaced activity adds one at level 0. Hard constraints must be satisfied in a complete feasible timetable. Curriculum levels occupy 0–9 and effective faculty preferences occupy 10–49. One violation increments its priority once unless a rule explicitly counts multiple occurrences. SAT hallpass budgets and incremental placement scores must describe the same violations on complete placements.
+A score is a vector of 50 violation counts, minimized lexicographically from level 0 through 49. Each unplaced activity adds one at level 0. Hard constraints must be satisfied in a complete feasible timetable. Curriculum levels occupy 0–9 and effective faculty preferences occupy 10–49. One violation increments its priority once unless a rule explicitly counts multiple occurrences. SAT hallpass budgets and incremental placement scores must describe the same violations. An activity fixed as unplaced contributes a constant at priority zero outside the variable hallpass budgets. Include that constant in reported scores and force every room variable for that activity false.
 
 Placement domains
 -----------------
@@ -18,7 +18,7 @@ Rules
 | Unplaced | One activity | One if unplaced, including in a partial schedule. |
 | Room occupancy | Activities using the same room | Overlapping meetings cannot share a room. Enforce as a placement constraint. |
 | Curriculum, faculty or supplemental conflict | Two activities | One overlap at the pair's priority. Unplaced endpoints do not overlap. Hard conflicts prohibit the placement. |
-| Anti-conflict | Source and target group | One if the source and at least one target are placed and no placed target has the source's exact slot. |
+| Anti-conflict | Source and target group | One if the source and at least one target sharing a term half are placed and no such placed target has the source's exact slot. |
 | Avoid room or time | One activity | One when the selected room or slot belongs to the penalized set at this priority. A faculty-wide avoidance can produce several independent single-activity rules. |
 | Match time patterns | Named activities | One if placed members use more than one pair of (number of meeting days, duration). |
 | Days off | Owner's schedulable activities | One if the number of empty checked days differs from the requested count. |
@@ -29,7 +29,9 @@ Rules
 | Clusters too short or long | Owner's schedulable activities | On each checked day sort meetings by start. Join successive meetings whose gap is at most the cluster gap. Duration runs from the first start to last end. Count durations strictly outside the requested bound, waiving one short cluster per day. |
 | Gaps too short or long | Owner's schedulable activities | Count gaps between successive clusters strictly outside the requested bound. Empty and single-cluster days have no gaps. |
 
-After balancing, group short-gap, long-gap and long-cluster bounds by faculty, representative day mask and maximum within-cluster gap. For each observed interval, take the smallest numeric priority among strictly violated bounds of its kind. Equal ranks count once. Evaluate the minimum and maximum gap directions independently. A gap of 120 minutes with upper bounds of 90 at priority 25 and 120 at priority 15 contributes once at 25. A gap of 121 contributes once at 15. Two such gaps contribute twice. Each short-cluster request waives its own shortest cluster per checked day and counts the remaining clusters below its threshold.
+A preference spanning more than one block kind is checked against A plus full-term meetings and B plus full-term meetings. Each half uses placed synchronous activities, including roomless meetings, and an empty half gives no violation. A mixed-block request contributes one penalty at its effective priority if either half violates it. Derive the minimum room cover separately for each half. Use the same rule in balancing, placement review, search, and SAT. Single-block requests use the usual weekly evaluation and occurrence counts.
+
+After balancing, group single-block short-gap, long-gap and long-cluster bounds by faculty, representative day mask and maximum within-cluster gap. For each observed interval, take the smallest numeric priority among strictly violated bounds of its kind. Equal ranks count once. Evaluate the minimum and maximum gap directions independently. A gap of 120 minutes with upper bounds of 90 at priority 25 and 120 at priority 15 contributes once at 25. A gap of 121 contributes once at 15. Two such gaps contribute twice. Each short-cluster request waives its own shortest cluster per checked day and counts the remaining clusters below its threshold.
 
 Rust evaluates actual placements and SAT counts classified occurrences for a fixed day pattern at each priority. Bounds used for classification include all effective priorities, even in an early SAT probe. For a pinned complete placement, a budget equal to its exact count must be feasible and a budget one lower must be infeasible with earlier levels fixed to their actual counts. A full rescore rebuilds section and global scores from placements, including rules already violated by an all-unplaced schedule.
 

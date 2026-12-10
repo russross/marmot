@@ -6,6 +6,11 @@ use std::collections::BTreeSet;
 // SAT Criterion types, mirroring the Python ConstraintType union
 #[derive(Debug, Clone)]
 pub enum SatCriterion {
+    BlockPreference {
+        criterion: usize,
+        priority: u8,
+    },
+
     // A soft conflict constraint: two sections cannot be scheduled at overlapping times
     Conflict {
         sections: [usize; 2], // Indices of the two sections
@@ -99,6 +104,7 @@ impl SatCriterion {
     // Gets the priority of this criterion
     pub fn priority(&self) -> u8 {
         match self {
+            SatCriterion::BlockPreference { priority, .. } => *priority,
             SatCriterion::Conflict { priority, .. } => *priority,
             SatCriterion::AntiConflict { priority, .. } => *priority,
             SatCriterion::RoomPreference { priority, .. } => *priority,
@@ -192,7 +198,22 @@ impl SatCriteria {
         }
 
         // Process all criteria in the input and convert them to SatCriterion
-        for criterion in &input.criteria {
+        for (index, criterion) in input.criteria.iter().enumerate() {
+            if criterion.spans_preference_blocks(input) {
+                if matches!(
+                    criterion,
+                    Criterion::OwnedFacultyPreference(FacultyPreference {
+                        kind: FacultyPreferenceKind::SameDayOffAs { .. },
+                        ..
+                    })
+                ) {
+                    return err("shared day-off preferences must be merged before SAT encoding");
+                }
+                for priority in criterion.preference_priorities() {
+                    criteria.add_criterion(SatCriterion::BlockPreference { criterion: index, priority });
+                }
+                continue;
+            }
             match criterion {
                 Criterion::SoftConflict { priority, sections } => {
                     criteria.add_criterion(SatCriterion::Conflict { sections: *sections, priority: *priority });
@@ -365,6 +386,9 @@ impl SatCriteria {
                                 desired_max_rooms: *desired_max_rooms,
                                 priority,
                             });
+                        }
+                        FacultyPreferenceKind::TooManyRoomsInBlocks { .. } => {
+                            return err("block-specific room limits require a mixed-block roster");
                         }
                         FacultyPreferenceKind::GapTooLong { days_to_check, duration, max_gap } => {
                             criteria.add_interval_bounds(

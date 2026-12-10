@@ -1,0 +1,28 @@
+{
+  "faculty_departments": {},
+  "faculty_names": {
+    "00003379": "Bart Stander",
+    "00005694": "DJ Holt",
+    "00509394": "Jeff Compas",
+    "00003177": "Joe Francom",
+    "00561665": "Kalyan Venugopal",
+    "00117731": "Matt Kearl",
+    "00227773": "Phil Daley",
+    "00171908": "Ren Quinn",
+    "00051975": "Russ Ross"
+  },
+  "cross_list_primaries": {
+    "BIOL 5100-01,BIOL 6100-01": "BIOL 5100-01",
+    "BIOL 5320-01,BIOL 6320-01": "BIOL 5320-01",
+    "BIOL 5900R-50,BIOL 6900R-50": "BIOL 5900R-50",
+    "ECE 4000-01,ECE 4005-01,MECH 4000-01,MTRN 4000-01": "MECH 4000-01",
+    "ENVS 2990R-01,GEO 2990R-01": "ENVS 2990R-01"
+  },
+  "meeting_primaries": {},
+  "courses": {},
+  "rooms": {
+    "SNOW 3": "Snow 003"
+  },
+  "omit_placements": [],
+  "section_tags": {}
+}

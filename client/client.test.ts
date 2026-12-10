@@ -1,9 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, type Inspection, type SessionEvent } from "./index";
 
+import { decode_session, encode_login } from "./generated/marmot_browser.js";
+import { Transport } from "./transport";
+
+const credentials = { account: "Admin", password: "initial", actingRole: "college-admin" as const };
+const solverBinary = new URL("../target/debug/marmot-solve", import.meta.url).pathname;
 const serverBinary = new URL("../target/debug/marmot-server", import.meta.url).pathname;
 const proto = new URL("../proto/sync.proto", import.meta.url).pathname;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -44,6 +49,11 @@ beforeAll(async () => {
     port = reservation.port!;
     endpoint = `http://127.0.0.1:${port}`;
     await reservation.stop(true);
+    const boot = Bun.spawnSync([serverBinary, "bootstrap", join(directory, "term.db"),
+        "Test Term", "2027-08-23", "2027-12-10", credentials.account],
+    { stdin: Buffer.from(credentials.password + "\n") });
+    if (boot.exitCode) throw new Error(boot.stderr.toString());
+    await writeFile(join(directory, "admin-password"), credentials.password, { mode: 0o600 });
     await start();
 });
 afterAll(async () => {
@@ -57,15 +67,10 @@ async function commit(id: string, changes: string): Promise<void> {
         stdin: Buffer.from(`operation_id: "${id}" term: "Test Term" ${changes}`),
     });
     if (encoded.exitCode) throw new Error(encoded.stderr.toString());
-    const frame = new Uint8Array(encoded.stdout.length + 5);
-    new DataView(frame.buffer).setUint32(1, encoded.stdout.length);
-    frame.set(encoded.stdout, 5);
-    const response = await fetch(`${endpoint}/marmot.sync.v1.Scheduling/Commit`, {
-        method: "POST", body: frame, headers: { "content-type": "application/grpc-web+proto", "x-grpc-web": "1" },
-    });
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const trailer = new DataView(bytes.buffer).getUint32(1) + 5;
-    expect(new TextDecoder().decode(bytes.subarray(trailer + 5))).toContain("grpc-status:0");
+    const transport = new Transport(endpoint, new AbortController().signal);
+    const token = decode_session(await transport.call("Login", encode_login(credentials.account, credentials.password)));
+    transport.authorize(token, credentials.actingRole);
+    await transport.call("Commit", encoded.stdout);
 }
 
 async function until(predicate: () => boolean): Promise<void> {
@@ -77,13 +82,13 @@ async function until(predicate: () => boolean): Promise<void> {
 }
 
 test("verified synchronization, scoped views, and optimistic input drafts", async () => {
-    const client = await connect(endpoint);
+    const client = await connect(endpoint, { credentials });
     try {
-        expect(client.summary().term).toBeNull();
+        expect(client.summary().term).toBe("Test Term");
+        expect(client.allowsAction("Calendar", "term")).toBe(true);
         const events: SessionEvent[] = [];
         client.subscribe((event) => events.push(event));
         await commit("seed", `
-            changes { after { term { name: "Test Term" } } }
             changes { after { department { name: "Computing" } } }
             changes { after { department { name: "Science" } } }
             changes { after { program { name: "Computing major" department: "Computing" } } }
@@ -94,7 +99,7 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
             changes { after { section { code: "CS 2810-01" course: "CS 2810" department: "Computing" faculty: "Ross Example" } } }
             changes { after { conflict_group { department: "Computing" program: "Computing major" name: "Required courses" courses: "CS 2810" } } }
         `);
-        await until(() => client.summary().term === "Test Term");
+        await until(() => client.summary().departments === 2);
         expect(client.summary().placement).toBe("absent");
         expect(events.some((event) => event.type === "update" && event.changes.some((change) => change.action === "added"))).toBe(true);
         const courses = client.inspect({ kind: "courses", terms: ["cs", "2810"] });
@@ -138,7 +143,7 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
         await until(() => client.connection.phase === "ready" && views.length === 3);
         expect(views[2]).toEqual([]);
         expect(events.some((event) => event.type === "update" && event.changes.some((change) => change.action === "removed"))).toBe(true);
-        const fresh = await connect(endpoint);
+        const fresh = await connect(endpoint, { credentials });
         try { expect(fresh.summary().root).toBe(client.summary().root); } finally { fresh.close(); }
         unsubscribe();
 
@@ -149,14 +154,15 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
 }, 15_000);
 
 async function exerciseEdits(): Promise<void> {
-    const editor = await connect(endpoint);
-    const peer = await connect(endpoint);
+    const editor = await connect(endpoint, { credentials });
+    const peer = await connect(endpoint, { credentials });
     const events: SessionEvent[] = [];
     editor.subscribe((event) => events.push(event));
     const course = { kind: "course", key: "CS 2810" } as const;
     const room = { kind: "room", key: "Room A" } as const;
     const section = { kind: "section", key: "CS 2810-01" } as const;
     try {
+        await editor.editInput({ action: "add", ref: { kind: "building", key: "Smith" }, fields: {} });
         expect((await editor.editInput({ action: "add", ref: room, fields: { capacity: 25 } })).status).toBe("saved");
         const saved = editor.summary().root;
         editor.begin();
@@ -165,6 +171,7 @@ async function exerciseEdits(): Promise<void> {
         await editor.editInput({ action: "edit", ref: room, fields: { building: "Smith" } });
         expect(editor.summary().root).toBe(saved);
         expect(editor.preview()?.entries).toHaveLength(2);
+        expect(editor.reviewDraft()).toEqual({ status: "accepted", score_delta: null });
         expect(editor.preview()?.entries[1].before?.value).toMatchObject({ capacity: 25 });
         expect(editor.readInput(room)?.value).toMatchObject({ capacity: 35, building: "Smith" });
         await until(() => peer.summary().root === saved);
@@ -174,6 +181,7 @@ async function exerciseEdits(): Promise<void> {
         expect(stale?.before?.value).toMatchObject({ title: "Computer Systems" });
         expect(stale?.current?.value).toMatchObject({ title: "Peer title" });
         expect(stale?.stale).toBe(true);
+        expect(editor.reviewDraft()).toEqual({ status: "conflict", keys: ["course/CS 2810"] });
         await expect(editor.commit()).rejects.toThrow("before-values differ");
         expect(editor.preview()?.entries).toHaveLength(2);
         expect(peer.readInput(room)?.value).toMatchObject({ capacity: 25 });
@@ -207,13 +215,195 @@ async function exerciseEdits(): Promise<void> {
         expect(editor.readInput({ ...section, key: "CS 2810-02" })?.value).toMatchObject({ campus: "Main" });
 
         editor.selectScope({ level: "faculty", faculty: "Ross Example" });
-        await expect(editor.editInput({ action: "edit", ref: course, fields: { title: "Outside scope" } }))
-            .rejects.toThrow("outside the editable scope");
         editor.begin();
+        expect((await editor.editInput({ action: "edit", ref: course, fields: { title: "Outside view" } })).status).toBe("staged");
+        expect(editor.reviewDraft()?.status).toBe("accepted");
         await editor.editInput({ action: "edit", ref: { kind: "availability", key: "Ross Example" },
             fields: { windows: [{ days: 3, start: 540, end: 630 }] } });
         editor.rollback();
         expect(editor.preview()).toBeNull();
+
+        const restricted = await connect(endpoint, { credentials: { account: credentials.account, password: credentials.password } });
+        try {
+            restricted.begin();
+            await restricted.editInput({ action: "edit", ref: room, fields: { capacity: 81 } });
+            expect(restricted.reviewDraft()).toEqual({ status: "denied", action: "Room", resource: "room/Room A" });
+            await expect(restricted.commit()).rejects.toThrow('Room on "room/Room A" is outside the acting authority');
+        } finally { restricted.close(); }
+
+        editor.selectScope({ level: "college" });
+        const candidate = await editor.solvePreview(["CS 2810-02"]);
+        expect(candidate.movable).toEqual(["CS 2810-02"]);
+        expect(candidate.edits).toEqual([{ section: "CS 2810-02", slot: "M0900", room: null }]);
+        expect(editor.summary().root).toBe(candidate.root);
+        const exported = Bun.spawnSync([solverBinary, endpoint, "preview", "CS 2810-02"], {
+            env: { ...Bun.env, MARMOT_ACCOUNT: credentials.account,
+                MARMOT_PASSWORD_FILE: join(directory, "admin-password"), MARMOT_ACTING_ROLE: credentials.actingRole },
+        });
+        if (exported.exitCode) throw new Error(exported.stderr.toString());
+        expect(editor.reviewSolverPreview(exported.stdout).edits).toEqual(candidate.edits);
+        const localPath = join(directory, "local-solve.pb");
+        const local = Bun.spawnSync([solverBinary, endpoint, "sat", "--candidate", localPath], {
+            env: { ...Bun.env, MARMOT_ACCOUNT: credentials.account,
+                MARMOT_PASSWORD_FILE: join(directory, "admin-password"), MARMOT_ACTING_ROLE: credentials.actingRole },
+        });
+        if (local.exitCode) throw new Error(local.stderr.toString());
+        expect(editor.summary().placement).toBe("absent");
+        const review = editor.reviewSolverPreview(await readFile(localPath));
+        expect(review.edits).toEqual(candidate.edits);
+        expect(review.decision.status).toBe("accepted");
+        if (review.decision.status !== "accepted") throw new Error(JSON.stringify(review.decision));
+        expect(review.decision.score_delta).toHaveLength(50);
+        expect(review.decision.eligibility_digest).toHaveLength(32);
+        expect(editor.summary().placement).toBe("absent");
+        editor.stagePlacement(review);
+        expect(editor.preview()?.initializesPlacement).toBe(true);
+        expect(editor.preview()?.placements[0]?.after).toMatchObject({ section: "CS 2810-02", slot: "M0900" });
+        expect(() => editor.stagePlacement(review)).toThrow("current draft and snapshot");
+        expect((await editor.commit()).status).toBe("saved");
+        expect(editor.summary().placement).toBe("active");
+        expect(() => editor.reviewSolverPreview(exported.stdout)).toThrow("stale snapshot");
+
+        const unplace = [{ section: "CS 2810-02", slot: null }];
+        editor.stagePlacement(editor.reviewPlacement(unplace));
+        await until(() => peer.summary().placement === "active");
+        peer.stagePlacement(peer.reviewPlacement(unplace));
+        await peer.commit();
+        const refreshedPlacement = await editor.refreshPlacement();
+        expect(refreshedPlacement).toHaveLength(1);
+        expect(refreshedPlacement[0].stale).toBe(true);
+        expect(editor.reviewDraft()).toBeNull();
+        expect((await editor.commit()).status).toBe("unchanged");
+
+        await editor.editInput({ action: "add", ref: { kind: "section", key: "CS 2810-03" },
+            fields: { course: course.key, department: "Computing", slots: ["M0900"], faculty: ["Ross Example"] } });
+        editor.stagePlacement(editor.reviewMove({ section: "CS 2810-02", slot: "M0900" }));
+        await editor.commit();
+        const occupiedRoot = editor.summary().root;
+        const displacement = editor.reviewMove({ section: "CS 2810-03", slot: "M0900" });
+        expect(displacement.decision.status).toBe("accepted");
+        expect(displacement.edits).toEqual([
+            { section: "CS 2810-03", slot: "M0900", room: null },
+            { section: "CS 2810-02", slot: null, room: null },
+        ]);
+        expect(editor.summary().root).toBe(occupiedRoot);
+        editor.stagePlacement(displacement);
+        expect(editor.preview()?.placements).toHaveLength(2);
+        const reverse = editor.reviewMove({ section: "CS 2810-02", slot: "M0900" });
+        expect(reverse.decision.status).toBe("accepted");
+        expect(reverse.edits).toEqual([
+            { section: "CS 2810-02", slot: "M0900", room: null },
+            { section: "CS 2810-03", slot: null, room: null },
+        ]);
+        expect(editor.preview()?.placements).toHaveLength(2);
+
+        expect((await editor.commit()).status).toBe("saved");
+
+        const stalePolicy = await editor.reviewPolicy([{ kind: "protectedScorePrefix", count: 11 }]);
+        const policy = await editor.reviewPolicy([
+            { kind: "protectedScorePrefix", count: 10 },
+            { kind: "departmentAccess", name: "ross-own", department: "Computing",
+                account: "Ross Example", access: "ownPreferences", enabled: true },
+        ]);
+        expect(policy.result.grants.find((grant) => grant.grantee === "Ross Example")).toMatchObject({
+            action: "FacultyPreferences", issuer: "Admin",
+            scope: { target: { record: "preferences/Ross Example" }, within_department: "Computing" },
+        });
+        expect(editor.summary().root).toBe(policy.root);
+        const policyRoot = await editor.applyPolicy(policy);
+        expect(editor.summary().root).toBe(policyRoot);
+        await expect(editor.applyPolicy(stalePolicy)).rejects.toThrow("before-values differ");
+        expect(editor.allowsAction("AdministerPassword", "account/Ross Example")).toBe(true);
+        expect(editor.allowsAction("AdministerPassword", "account/Absent")).toBe(false);
+        const beforePassword = editor.summary().root;
+        await editor.setPassword("Ross Example", "initial faculty");
+        expect(editor.summary().root).toBe(beforePassword);
+        const faculty = await connect(endpoint, { credentials: { account: "Ross Example", password: "initial faculty" } });
+        try {
+            const original = { kind: "faculty", key: "Ross Example" } as const;
+            const renamed = { kind: "faculty", key: "Ross Renamed" } as const;
+            expect(faculty.allowsAction("FacultyPreferences", "preferences/Ross Example")).toBe(true);
+            expect(faculty.allowsAction("ChangeOwnPassword", "account/Ross Example")).toBe(true);
+            expect(faculty.allowsAction("ChangeOwnPassword", "account/Admin")).toBe(false);
+            expect(faculty.allowsAction("AdministerPassword", "account/Ross Example")).toBe(false);
+            const placementGrant = { kind: "issueGrant", name: "ross-personal-window", grantee: original.key,
+                action: "PersonalPlacement", scope: { kind: "department", department: "Computing" } } as const;
+            await editor.applyPolicy(await editor.reviewPolicy([placementGrant]));
+            await until(() => faculty.summary().root === editor.summary().root &&
+                faculty.allowsAction("PersonalPlacement", "assignment/CS 2810-02"));
+            const swap = faculty.reviewMove({ section: "CS 2810-02", slot: "M0900" });
+            expect(swap.decision.status).toBe("accepted");
+            faculty.stagePlacement(swap);
+            const captured = faculty.preview()?.placements;
+            const revokedRoot = await editor.applyPolicy(await editor.reviewPolicy([
+                { kind: "revokeGrant", name: placementGrant.name },
+            ]));
+            await expect(faculty.commit()).rejects.toThrow("outside the acting authority");
+            expect(editor.summary().root).toBe(revokedRoot);
+            expect(faculty.preview()?.state).toBe("open");
+            expect(faculty.preview()?.placements).toEqual(captured);
+            await until(() => faculty.summary().root === revokedRoot);
+            expect(faculty.reviewDraft()?.status).toBe("denied");
+            const reopenedRoot = await editor.applyPolicy(await editor.reviewPolicy([placementGrant]));
+            await until(() => faculty.summary().root === reopenedRoot);
+            await expect(faculty.commit()).rejects.toThrow("Review the current placement draft");
+            expect(faculty.reviewDraft()?.status).toBe("accepted");
+            expect((await faculty.commit()).status).toBe("saved");
+            await until(() => editor.summary().root === faculty.summary().root);
+
+            await editor.applyPolicy(await editor.reviewPolicy([{
+                kind: "imposeRestriction", name: "pause-ross-preferences", actor: original.key,
+                action: "FacultyPreferences",
+                scope: { kind: "resource", resource: "preferences/Ross Example", withinDepartment: "Computing" },
+            }]));
+            await until(() => faculty.summary().root === editor.summary().root &&
+                !faculty.allowsAction("FacultyPreferences", "preferences/Ross Example"));
+            await editor.applyPolicy(await editor.reviewPolicy([{ kind: "removeRestriction", name: "pause-ross-preferences" }]));
+            await until(() => faculty.summary().root === editor.summary().root &&
+                faculty.allowsAction("FacultyPreferences", "preferences/Ross Example"));
+            await editor.editInput({ action: "rename", ref: original, to: renamed.key });
+            await until(() => faculty.summary().root === editor.summary().root &&
+                faculty.allowsAction("FacultyPreferences", "preferences/Ross Renamed"));
+            expect(faculty.allowsAction("ChangeOwnPassword", "account/Ross Renamed")).toBe(true);
+            expect(faculty.allowsAction("ChangeOwnPassword", "account/Ross Example")).toBe(false);
+            await faculty.setPassword(renamed.key, "updated faculty");
+            await editor.editInput({ action: "rename", ref: renamed, to: original.key });
+            await until(() => faculty.summary().root === editor.summary().root &&
+                faculty.allowsAction("FacultyPreferences", "preferences/Ross Example"));
+            await expect(faculty.setPassword("Admin", "replacement")).rejects.toThrow("outside the acting authority");
+            await editor.setPassword("Ross Example", null);
+            await expect(faculty.setPassword("Ross Example", "after reset")).rejects.toThrow("invalid or expired credentials");
+        } finally { faculty.close(); }
+
+        await editor.applyPolicy(await editor.reviewPolicy([
+            { kind: "departmentAccess", name: "ross-own", department: "Computing",
+                account: "Ross Example", access: "ownPreferences", enabled: false },
+        ]));
+
+        const onboard = { kind: "collegeRole", account: "College Collaborator", granted: true, createAccount: true } as const;
+        const onboarding = await editor.reviewPolicy([onboard]);
+        expect(onboarding.result.college_administrators).toContain(onboard.account);
+        expect(onboarding.result.password_self_service).toContain(onboard.account);
+        expect(editor.summary().root).toBe(onboarding.root);
+        expect(editor.allowsAction("AdministerPassword", "account/College Collaborator")).toBe(false);
+        await editor.applyPolicy(onboarding);
+        await expect(connect(endpoint, { credentials: { account: onboard.account, password: "unissued" } }))
+            .rejects.toThrow("invalid or expired credentials");
+        await expect(editor.reviewPolicy([onboard])).rejects.toThrow("conflicts with an existing name");
+        await editor.setPassword(onboard.account, "initial collaborator");
+        const collaborator = await connect(endpoint, {
+            credentials: { account: onboard.account, password: "initial collaborator", actingRole: "college-admin" },
+        });
+        try {
+            expect(collaborator.allowsAction("Grant", "term")).toBe(true);
+            expect(collaborator.allowsAction("ChangeOwnPassword", "account/College Collaborator")).toBe(true);
+            await editor.applyPolicy(await editor.reviewPolicy([
+                { kind: "collegeRole", account: onboard.account, granted: false },
+            ]));
+            await until(() => collaborator.summary().root === editor.summary().root &&
+                !collaborator.allowsAction("Grant", "term"));
+            expect(collaborator.allowsAction("ChangeOwnPassword", "account/College Collaborator")).toBe(true);
+        } finally { collaborator.close(); }
 
         await exerciseUnknownCommit(room);
         await exerciseRepl();
@@ -241,7 +431,7 @@ async function exerciseUnknownCommit(room: { kind: "room"; key: string }): Promi
         },
     });
     try {
-        const client = await connect(proxy.url.href);
+        const client = await connect(proxy.url.href, { credentials });
         try {
             await expect(client.editInput({ action: "edit", ref: room, fields: { capacity: 77 } }))
                 .rejects.toThrow("outcome unknown");
@@ -265,6 +455,8 @@ async function exerciseRepl(): Promise<void> {
         'rollback room "New Hall 100"', "commit preview", "commit", 'input preferences "Ross Example"', "quit",
     ];
     const repl = Bun.spawn(["bun", "run", new URL("./repl.ts", import.meta.url).pathname, endpoint], {
+        env: { ...Bun.env, MARMOT_ACCOUNT: credentials.account, MARMOT_PASSWORD_FILE: join(directory, "admin-password"),
+            MARMOT_ACTING_ROLE: credentials.actingRole },
         stdin: Buffer.from(commands.join("\n") + "\n"),
         stdout: "pipe", stderr: "pipe",
     });

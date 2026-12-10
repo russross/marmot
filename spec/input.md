@@ -1,7 +1,9 @@
 Input data graph
 ================
 
-A database contains one term. The identity of a listing is its section code. The identity of the meeting shared by cross-listings is its primary section code. A faculty member's assignment view and the instructor list on a section edit the same roster. Catalog identity, teaching responsibility, department affiliation, and curriculum interest are independent relationships.
+A database contains one term. The identity of a listing is its section code. The identity of the meeting shared by cross-listings is its primary section code. A faculty member's assignment view and the instructor list on a section edit the same roster. Catalog identity, teaching responsibility, department affiliation, and curriculum interest are independent relationships. Each program and faculty profile must reference a department in the resulting input graph. Each course references its department, its format when specified, and catalog entries for its prerequisites and corequisites. Each section references a catalog course and a department. A conflict group belongs to a program in its department and includes groups from that same program. Curriculum course and section selectors reference catalog entries and listings in the resulting graph. Renames preserve those references.
+
+For a numeric section identifier, a trailing uppercase `A` or `B` denotes the first or second half of the term. All other section codes denote full-term meetings. The suffix stays in the natural key. Preparation derives the block, and a rename can change it. A cross-list shares its primary's block, and an SI meeting inherits its parent's block.
 
 RPC record layouts
 ------------------
@@ -33,7 +35,7 @@ Editable facets
 
 Faculty profile, affiliation, workload range, hard availability, teaching roster, and ordered preference list have distinct edit meanings. A roster edit acts on its section. Separate a section's registration details, delivery and workload, room eligibility, time eligibility, listing links and actual placement. A preference referencing a section belongs to the faculty list. Course catalog details, offering rotations and section-count overrides, facility definitions and named group memberships can have different editors. Each program conflict group and each anti-conflict rule owns its complete membership. Administrative grants and delegated controls are defined in [Authorization](authorization.md).
 
-The RPC currently compares a whole Faculty or Section value. A logical permission boundary can be narrower. A rename updates the addressed natural key and references atomically. The seed operation creates related objects together and leaves placement absent.
+The RPC currently compares a whole Faculty or Section value. A logical permission boundary can be narrower. A rename updates the addressed natural key and references atomically. The current seeder creates related objects together and leaves placement absent. The planned term import can supply an initial reference placement as part of the same group.
 
 Authoring conventions and preference payloads
 ---------------------------------------------

@@ -437,6 +437,7 @@ mod tests {
             faculty: Vec::new(),
             sections,
             criteria: Vec::new(),
+            section_blocks: Vec::new(),
             time_slot_conflicts: vec![vec![false; time_slot_count]; time_slot_count],
         }
     }

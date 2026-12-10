@@ -24,10 +24,81 @@ pub struct Input {
     pub time_slots: Vec<TimeSlot>,
     pub faculty: Vec<Faculty>,
     pub sections: Vec<Section>,
+    pub section_blocks: Vec<SectionBlock>,
     pub criteria: Vec<Criterion>,
 
     // matrix of which time slots overlap which for fast lookup
     pub time_slot_conflicts: Vec<Vec<bool>>,
+}
+
+/// Derived from the canonical section code. The masks identify the halves
+/// in which a section meets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum SectionBlock {
+    A = 1,
+    B = 2,
+    Full = 3,
+}
+
+impl SectionBlock {
+    pub const HALVES: [Self; 2] = [Self::A, Self::B];
+
+    pub fn from_code(code: &str) -> Self {
+        let Some((_, identifier)) = code.rsplit_once('-') else { return Self::Full };
+        let Some((&suffix, digits)) = identifier.as_bytes().split_last() else { return Self::Full };
+        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+            return Self::Full;
+        }
+        match suffix {
+            b'A' => Self::A,
+            b'B' => Self::B,
+            _ => Self::Full,
+        }
+    }
+
+    #[inline]
+    pub fn overlaps(self, other: Self) -> bool {
+        self as u8 & other as u8 != 0
+    }
+}
+
+impl Input {
+    pub(crate) fn derive_section_blocks<'a>(codes: impl IntoIterator<Item = &'a str>) -> Vec<SectionBlock> {
+        let blocks: Vec<_> = codes.into_iter().map(SectionBlock::from_code).collect();
+        if blocks.iter().all(|&block| block == SectionBlock::Full) { Vec::new() } else { blocks }
+    }
+
+    #[inline]
+    pub fn block(&self, section: usize) -> SectionBlock {
+        if self.section_blocks.is_empty() { SectionBlock::Full } else { self.section_blocks[section] }
+    }
+
+    #[inline]
+    pub fn meetings_overlap(&self, section: usize, slot: usize, other: usize, other_slot: usize) -> bool {
+        self.time_slot_conflicts[slot][other_slot]
+            && (self.section_blocks.is_empty() || self.block(section).overlaps(self.block(other)))
+    }
+
+    pub(crate) fn spans_blocks(&self, sections: impl IntoIterator<Item = usize>) -> bool {
+        if self.section_blocks.is_empty() {
+            return false;
+        }
+        let mut first = None;
+        for section in sections {
+            if self.sections[section].time_slots.is_empty() {
+                continue;
+            }
+            let block = self.block(section);
+            if let Some(previous) = first {
+                if previous != block {
+                    return true;
+                }
+            } else {
+                first = Some(block);
+            }
+        }
+        false
+    }
 }
 
 #[derive(Clone)]

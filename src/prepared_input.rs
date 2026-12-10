@@ -4,7 +4,7 @@ use crate::input::{
     TimeSlotWithOptionalPriority,
 };
 use crate::solver::{Schedule, move_section};
-use crate::sync::wire::{Assignment, Record, Snapshot, record::Value};
+use crate::wire::{Assignment, Record, Snapshot, record::Value};
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,18 +12,18 @@ pub(crate) type Error = Box<dyn std::error::Error + Send + Sync>;
 
 enum PreferenceSource {
     Effective,
-    #[cfg(feature = "server")]
+    #[cfg(feature = "authorization")]
     Stated,
 }
 
 pub(crate) struct SolverSnapshot {
     pub(crate) input: Input,
-    #[cfg(feature = "server")]
+    #[cfg(feature = "authorization")]
     pub(crate) deferred_preferences: BTreeSet<usize>,
-    #[cfg(feature = "server")]
+    #[cfg(feature = "authorization")]
     pub(crate) preference_report: Option<String>,
     pub(crate) placement_exists: bool,
-    pub(crate) metadata: Option<crate::sync::wire::SolveMetadata>,
+    pub(crate) metadata: Option<crate::wire::SolveMetadata>,
     pub(crate) invalid_assignments: BTreeSet<String>,
     pub(crate) assignments: BTreeMap<String, Assignment>,
 }
@@ -33,7 +33,7 @@ impl SolverSnapshot {
         Self::convert(snapshot, PreferenceSource::Effective)
     }
 
-    #[cfg(feature = "server")]
+    #[cfg(feature = "authorization")]
     pub(crate) fn for_rebucketing(snapshot: Snapshot) -> Result<Self, Error> {
         Self::convert(snapshot, PreferenceSource::Stated)
     }
@@ -88,12 +88,13 @@ impl SolverSnapshot {
                 | Value::Building(_)
                 | Value::CourseFormat(_) => {}
                 Value::Diagnostic(issue) => {
-                    if matches!(issue.code.as_str(), "invalid_assignment" | "placement_conflict") {
+                    if matches!(issue.code.as_str(), "invalid_assignment" | "placement_conflict" | "hard_anti_conflict")
+                    {
                         invalid_assignments.insert(issue.section);
                     }
                 }
                 Value::Placement(_) => placement_exists = true,
-                Value::PlacementScore(_) | Value::PreferenceReport(_) => {}
+                Value::PlacementScore(_) | Value::PreferenceReport(_) | Value::Authorization(_) => {}
                 Value::SolveMetadata(value) => metadata = Some(value),
                 Value::RoomTag(_) | Value::SlotTag(_) | Value::Faculty(_) | Value::Availability(_) => {}
             }
@@ -215,6 +216,9 @@ impl SolverSnapshot {
             rooms: rooms.into_iter().map(|name| Room { name }).collect(),
             time_slots,
             faculty,
+            section_blocks: Input::derive_section_blocks(
+                sections.values().map(|section| section.supplemental_for.as_deref().unwrap_or(&section.code)),
+            ),
             sections: runtime_sections,
             criteria,
             time_slot_conflicts,
@@ -231,10 +235,10 @@ impl SolverSnapshot {
                 })
                 .map_err(|error| error.to_string())?;
                 merge_shared_day_off_preferences(&mut input.criteria).map_err(|error| error.to_string())?;
-                crate::preparation::group_interval_preferences(&mut input.criteria);
+                crate::preparation::group_interval_preferences(&mut input);
                 (BTreeSet::<usize>::new(), None::<String>)
             }
-            #[cfg(feature = "server")]
+            #[cfg(feature = "authorization")]
             PreferenceSource::Stated => {
                 crate::remote_preferences::add_preferences(&mut input, &preferences, |priority, _| Ok(Some(priority)))
                     .map_err(|error| error.to_string())?;
@@ -245,9 +249,9 @@ impl SolverSnapshot {
         crate::preparation::compute_neighbors(&mut input.sections, &input.criteria);
         Ok(Self {
             input,
-            #[cfg(feature = "server")]
+            #[cfg(feature = "authorization")]
             deferred_preferences: _deferred,
-            #[cfg(feature = "server")]
+            #[cfg(feature = "authorization")]
             preference_report: _report,
             placement_exists,
             metadata,
@@ -264,7 +268,7 @@ impl SolverSnapshot {
         self.schedule()
     }
 
-    #[cfg(feature = "sat")]
+    #[cfg(feature = "cli")]
     pub(crate) fn print_preferences(snapshot: &Snapshot) -> Result<(), Error> {
         for leaf in &snapshot.leaves {
             let Some(path) = &leaf.path else { continue };

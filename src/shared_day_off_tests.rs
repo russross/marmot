@@ -3,6 +3,8 @@ use crate::cnf::Encoding;
 use crate::faculty_preferences::merge_shared_day_off_preferences;
 #[cfg(feature = "sat")]
 use crate::faculty_preferences::rebalance_faculty_preferences;
+#[cfg(feature = "sat")]
+use crate::input::SectionBlock;
 use crate::input::{
     CreditHours, Days, Duration, Faculty, Input, Room, RoomWithOptionalPriority, Section, Time, TimeSlot,
     TimeSlotWithOptionalPriority,
@@ -60,6 +62,7 @@ pub fn owned_input() -> Input {
                 })
             })
             .collect(),
+        section_blocks: Vec::new(),
         time_slot_conflicts: vec![vec![true, false, false], vec![false, true, false], vec![false, false, true]],
     }
 }
@@ -93,7 +96,10 @@ fn satisfiable(encoding: &Encoding) -> bool {
 #[cfg(feature = "sat")]
 #[test]
 fn sat_conversion_rejects_unmerged_shared_day_off_requests() {
-    assert!(SatCriteria::from_input(&owned_input()).is_err());
+    let mut input = owned_input();
+    assert!(SatCriteria::from_input(&input).is_err());
+    input.section_blocks = vec![SectionBlock::A, SectionBlock::B, SectionBlock::Full, SectionBlock::Full];
+    assert!(SatCriteria::from_input(&input).is_err());
 }
 
 #[cfg(feature = "sat")]

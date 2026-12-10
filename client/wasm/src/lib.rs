@@ -1,7 +1,14 @@
 //! Verified browser snapshot and incremental reconciliation.
+use marmot::authorization::{Action, GrantBook, GrantScope, record_key, scope_resource};
 use marmot::merkle::{Hash, NodeView, Tree};
+use marmot::transactions::{CommitError, preview_commit, propose_move};
+use marmot::wire::{
+    CommitRequest as SharedCommitRequest, Leaf as SharedLeaf, Path as SharedPath, Record as SharedRecord,
+    Snapshot as SharedSnapshot, record::Value as SharedValue,
+};
 use prost::Message;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 
@@ -10,7 +17,9 @@ use wasm_bindgen::prelude::*;
 mod wire {
     include!(concat!(env!("OUT_DIR"), "/marmot.sync.v1.rs"));
 }
-use wire::{CommitRequest, NodeRequest, Nodes, Path, Record, Root, Snapshot, node, record};
+use wire::{
+    CommitRequest, NodeRequest, Nodes, Path, ReconciledLeaf, ReconciliationReport, Record, Root, Snapshot, node, record,
+};
 
 type Key = Vec<Vec<u8>>;
 type Leaves = BTreeMap<Key, Vec<u8>>;
@@ -38,6 +47,45 @@ struct Delta {
     after: Option<record::Value>,
 }
 
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+enum CommitPreview {
+    Accepted {
+        score_delta: Option<Vec<i32>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        eligibility_digest: Option<Vec<u8>>,
+    },
+    Denied {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        action: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resource: Option<String>,
+    },
+    PersonalScore {
+        message: String,
+    },
+    ProtectedScore {
+        priority: usize,
+        before: i32,
+        after: i32,
+    },
+    Conflict {
+        keys: Vec<String>,
+    },
+    Invalid {
+        message: String,
+    },
+}
+
+#[derive(Serialize)]
+struct SolverPreview {
+    root: String,
+    movable: Vec<String>,
+    edits: Vec<wire::ProposedPlacement>,
+    score_delta: Vec<i32>,
+    solve_metadata: Option<Vec<u8>>,
+}
+
 #[wasm_bindgen]
 impl Cache {
     #[wasm_bindgen(constructor)]
@@ -53,6 +101,124 @@ impl Cache {
         }
         let tree = verified_tree(root, &leaves)?;
         Ok(Self { root, tree, leaves, pending: None })
+    }
+
+    /// Evaluate a single action on a resource at the last verified root.
+    pub fn allows_action(&self, actor: &str, college_admin: bool, action: &str, key: &str) -> Result<bool> {
+        let action = Action::from_name(action).ok_or("unknown authorization action")?;
+        let mut values = BTreeMap::new();
+        let mut state = None;
+        let mut term = None;
+        for (path, bytes) in &self.leaves {
+            if path.first().is_some_and(|head| head == b"prepared") {
+                continue;
+            }
+            let value = SharedRecord::decode(bytes.as_slice()).map_err(display)?.value.ok_or("missing record")?;
+            match value {
+                SharedValue::Authorization(value) => state = Some(value),
+                SharedValue::Term(value) => {
+                    term = Some(value.name.clone());
+                    values.insert("term".into(), SharedValue::Term(value));
+                }
+                _ => {
+                    if let Some(key) = record_key(&value) {
+                        values.insert(key, value);
+                    }
+                }
+            }
+        }
+        let term = term.ok_or("missing term")?;
+        let book = GrantBook::from_wire(term.clone(), state.ok_or("missing authorization state")?)?;
+        if action.password() {
+            let account = key.strip_prefix("account/").ok_or("expected an account resource key")?;
+            return book.allows_account_action(actor, college_admin, action, account);
+        }
+        let resource = scope_resource(&GrantScope::Resource(key.into()), |key| values.get(key).cloned())?;
+        book.allows(actor, college_admin, action, resource.in_term(&term))
+    }
+
+    pub fn preview_transaction(&self, actor: &str, college_admin: bool, bytes: &[u8]) -> Result<String> {
+        let request = SharedCommitRequest::decode(bytes).map_err(display)?;
+        let snapshot = self.snapshot();
+        let preview = match preview_commit(&snapshot, &request, actor, college_admin) {
+            Ok(review) => {
+                let (score_delta, eligibility_digest) =
+                    review.map_or((None, None), |review| (Some(review.expected_delta), review.eligibility_digest));
+                CommitPreview::Accepted { score_delta, eligibility_digest }
+            }
+            Err(CommitError::Forbidden | CommitError::Unauthenticated) => {
+                CommitPreview::Denied { action: None, resource: None }
+            }
+            Err(CommitError::ActionDenied { action, resource }) => {
+                CommitPreview::Denied { action: Some(action.name()), resource: Some(resource) }
+            }
+            Err(CommitError::PersonalScore(message)) => CommitPreview::PersonalScore { message },
+            Err(CommitError::ProtectedScore { priority, before, after }) => {
+                CommitPreview::ProtectedScore { priority, before, after }
+            }
+            Err(CommitError::Conflict(keys)) => CommitPreview::Conflict {
+                keys: keys.iter().map(|key| String::from_utf8_lossy(key).into_owned()).collect(),
+            },
+            Err(CommitError::Invalid(message) | CommitError::ScoreReview(message)) => {
+                CommitPreview::Invalid { message }
+            }
+            Err(error) => return Err(format!("{error:?}")),
+        };
+        serde_json::to_string(&preview).map_err(display)
+    }
+
+    fn snapshot(&self) -> SharedSnapshot {
+        SharedSnapshot {
+            root: None,
+            leaves: self
+                .leaves
+                .iter()
+                .map(|(keys, value)| SharedLeaf { path: Some(SharedPath { keys: keys.clone() }), value: value.clone() })
+                .collect(),
+        }
+    }
+
+    pub fn propose_move(
+        &self,
+        section: String,
+        slot: Option<String>,
+        room: Option<String>,
+        draft: Option<Vec<u8>>,
+    ) -> Result<String> {
+        let draft = draft.as_deref().map(SharedCommitRequest::decode).transpose().map_err(display)?;
+        let edits =
+            propose_move(self.snapshot(), draft.as_ref(), marmot::wire::ProposedPlacement { section, slot, room })
+                .map_err(|error| match error {
+                    CommitError::Invalid(message) => message,
+                    other => format!("{other:?}"),
+                })?;
+        let edits: Vec<_> = edits
+            .into_iter()
+            .map(|edit| wire::ProposedPlacement { section: edit.section, slot: edit.slot, room: edit.room })
+            .collect();
+        serde_json::to_string(&edits).map_err(display)
+    }
+
+    pub fn encode_solve_preview(&self, sections: Vec<String>, restrict_to_placement: bool) -> Vec<u8> {
+        wire::SolvePreviewRequest { base: Some(Root { hash: self.root.to_vec() }), sections, restrict_to_placement }
+            .encode_to_vec()
+    }
+
+    pub fn encode_policy(&self, term: String, operation_id: &[u8], changes: &str) -> Result<Vec<u8>> {
+        let leaf = self.leaves.get(&vec![b"authorization".to_vec()]).ok_or("missing authorization state")?;
+        let record::Value::Authorization(state) =
+            Record::decode(leaf.as_slice()).map_err(display)?.value.ok_or("missing authorization record")?
+        else {
+            return Err("invalid authorization record".into());
+        };
+        Ok(wire::PolicyChangeRequest {
+            operation_id: operation_id.to_vec(),
+            term,
+            expected_policy_hash: Sha256::digest(state.encode_to_vec()).to_vec(),
+            changes: serde_json::from_str(changes).map_err(display)?,
+            expected_result_hash: None,
+        }
+        .encode_to_vec())
     }
 
     pub fn entries(&self) -> Result<String> {
@@ -153,6 +319,40 @@ impl Cache {
         self.replace_leaves(root_hash(&pending.root)?, pending.leaves)
     }
 
+    pub fn reconciliation_report(
+        &self,
+        from: &str,
+        node_rounds: u32,
+        bulk_fallback: bool,
+        paths: &str,
+    ) -> Result<Vec<u8>> {
+        let changes: Vec<(Vec<String>, bool)> = serde_json::from_str(paths).map_err(display)?;
+        let hash = (0..from.len())
+            .step_by(2)
+            .map(|start| {
+                from.get(start..start + 2)
+                    .ok_or("invalid previous root")
+                    .and_then(|byte| u8::from_str_radix(byte, 16).map_err(|_| "invalid previous root"))
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let from = Root { hash };
+        root_hash(&from)?;
+        Ok(ReconciliationReport {
+            from: Some(from),
+            to: Some(Root { hash: self.root.to_vec() }),
+            node_rounds,
+            bulk_fallback,
+            changes: changes
+                .into_iter()
+                .map(|(keys, removed)| ReconciledLeaf {
+                    path: Some(Path { keys: keys.into_iter().map(String::into_bytes).collect() }),
+                    removed,
+                })
+                .collect(),
+        }
+        .encode_to_vec())
+    }
+
     pub fn reload(&mut self, bytes: &[u8]) -> Result<String> {
         let next = Self::new(bytes)?;
         self.pending = None;
@@ -223,9 +423,83 @@ fn display(error: impl std::fmt::Display) -> String {
 
 /// Encode the exact typed change set captured by the editing session.
 #[wasm_bindgen]
-pub fn encode_commit(term: String, operation_id: &[u8], changes: &str) -> Result<Vec<u8>> {
+pub fn encode_login(account: String, password: String) -> Vec<u8> {
+    wire::LoginRequest { account, password }.encode_to_vec()
+}
+
+#[wasm_bindgen]
+pub fn decode_session(bytes: &[u8]) -> Result<Vec<u8>> {
+    let token = wire::LoginSession::decode(bytes).map_err(display)?.token;
+    if token.len() != 32 {
+        return Err("invalid login session token".into());
+    }
+    Ok(token)
+}
+
+#[wasm_bindgen]
+pub fn decode_identity(bytes: &[u8], expected_root: &str) -> Result<Option<String>> {
+    let identity = wire::SessionIdentity::decode(bytes).map_err(display)?;
+    let root = identity.root.ok_or("missing identity root")?;
+    let root = decode_root(&root.encode_to_vec())?;
+    Ok((root == expected_root).then_some(identity.account))
+}
+
+#[wasm_bindgen]
+pub fn encode_set_password(
+    token: &[u8],
+    acting_as_college_admin: bool,
+    account: String,
+    password: Option<String>,
+) -> Vec<u8> {
+    wire::SetPasswordRequest { token: token.to_vec(), acting_as_college_admin, account, password }.encode_to_vec()
+}
+
+#[wasm_bindgen]
+pub fn encode_commit(
+    term: String,
+    operation_id: &[u8],
+    changes: &str,
+    expected_delta: Option<Vec<i32>>,
+    eligibility_digest: Option<Vec<u8>>,
+    solve_metadata: Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
     let changes = serde_json::from_str(changes).map_err(display)?;
-    Ok(CommitRequest { operation_id: operation_id.to_vec(), term, changes, solve_metadata: None, score_review: None }.encode_to_vec())
+    Ok(CommitRequest {
+        operation_id: operation_id.to_vec(),
+        term,
+        changes,
+        solve_metadata: solve_metadata.as_deref().map(wire::SolveMetadata::decode).transpose().map_err(display)?,
+        score_review: expected_delta.map(|expected_delta| wire::ScoreReview { expected_delta, eligibility_digest }),
+    }
+    .encode_to_vec())
+}
+
+#[wasm_bindgen]
+pub fn bind_policy_review(request: &[u8], result: &[u8]) -> Result<Vec<u8>> {
+    let mut request = wire::PolicyChangeRequest::decode(request).map_err(display)?;
+    let state = wire::AuthorizationState::decode(result).map_err(display)?;
+    request.expected_result_hash = Some(Sha256::digest(state.encode_to_vec()).to_vec());
+    Ok(request.encode_to_vec())
+}
+
+#[wasm_bindgen]
+pub fn decode_policy_review(result: &[u8]) -> Result<String> {
+    serde_json::to_string(&wire::AuthorizationState::decode(result).map_err(display)?).map_err(display)
+}
+
+#[wasm_bindgen]
+pub fn decode_solve_preview(bytes: &[u8]) -> Result<String> {
+    let proposal = wire::SolvePreview::decode(bytes).map_err(display)?;
+    let root = proposal.base.ok_or("missing solve root")?;
+    let root = root_hash(&root)?.iter().map(|byte| format!("{byte:02x}")).collect();
+    serde_json::to_string(&SolverPreview {
+        root,
+        movable: proposal.movable,
+        edits: proposal.edits,
+        score_delta: proposal.score_delta,
+        solve_metadata: proposal.solve_metadata.map(|metadata| metadata.encode_to_vec()),
+    })
+    .map_err(display)
 }
 
 #[wasm_bindgen]

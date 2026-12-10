@@ -157,7 +157,7 @@ impl Schedule {
         // check for hard conflicts in overlapping time slots
         for &hard_conflict in &input.sections[section].hard_conflicts {
             if let &Some(other_time_slot) = &self.placements[hard_conflict].time_slot {
-                if input.time_slot_conflicts[time_slot][other_time_slot] {
+                if input.meetings_overlap(section, time_slot, hard_conflict, other_time_slot) {
                     evictees.push(hard_conflict);
                 }
             }
@@ -168,7 +168,7 @@ impl Schedule {
             for &TimeSlotPlacement { time_slot: other_time_slot, section: room_conflict } in
                 &self.room_placements[room].used_time_slots
             {
-                if input.time_slot_conflicts[time_slot][other_time_slot] {
+                if input.meetings_overlap(section, time_slot, room_conflict, other_time_slot) {
                     evictees.push(room_conflict);
                 }
             }
@@ -202,7 +202,7 @@ impl Schedule {
         // check for hard conflicts in overlapping time slots
         for &hard_conflict in &input.sections[section].hard_conflicts {
             if let &Some(other_time_slot) = &self.placements[hard_conflict].time_slot {
-                if input.time_slot_conflicts[time_slot][other_time_slot] {
+                if input.meetings_overlap(section, time_slot, hard_conflict, other_time_slot) {
                     found = true;
                     time_based = true;
                     if taboo.contains(&hard_conflict) {
@@ -217,7 +217,7 @@ impl Schedule {
             for &TimeSlotPlacement { time_slot: other_time_slot, section: hard_conflict } in
                 &self.room_placements[room].used_time_slots
             {
-                if input.time_slot_conflicts[time_slot][other_time_slot] {
+                if input.meetings_overlap(section, time_slot, hard_conflict, other_time_slot) {
                     found = true;
                     if taboo.contains(&hard_conflict) {
                         with_taboo = true;

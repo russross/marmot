@@ -1,5 +1,6 @@
 use super::input::*;
 use super::solver::*;
+use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write;
 use std::ops;
@@ -89,6 +90,7 @@ pub enum FacultyPreferenceKind {
     EvenlySpread { days_to_check: Days },
     NoRoomSwitch { days_to_check: Days, max_gap: Duration },
     TooManyRooms { desired_max_rooms: usize },
+    TooManyRoomsInBlocks { limits: [usize; 2] },
     GapTooLong { days_to_check: Days, duration: Duration, max_gap: Duration },
     GapTooShort { days_to_check: Days, duration: Duration, max_gap: Duration },
     ClusterTooLong { days_to_check: Days, duration: Duration, max_gap: Duration },
@@ -135,7 +137,7 @@ impl IntervalKind {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Penalty {
     SoftConflict {
         priority: u8,
@@ -416,6 +418,94 @@ impl Criterion {
     }
 
     pub fn check(&self, input: &Input, schedule: &Schedule) -> Vec<Penalty> {
+        if let Self::OwnedFacultyPreference(preference) = self {
+            return preference.check(input, schedule);
+        }
+        if self.spans_preference_blocks(input) {
+            let mut penalties = Vec::new();
+            for half in SectionBlock::HALVES {
+                for penalty in self.check_in_half(input, schedule, Some(half)) {
+                    if !penalties.iter().any(|prior: &Penalty| prior.get_priority() == penalty.get_priority()) {
+                        penalties.push(penalty);
+                    }
+                }
+            }
+            return penalties;
+        }
+        self.check_in_half(input, schedule, None)
+    }
+
+    pub(crate) fn spans_preference_blocks(&self, input: &Input) -> bool {
+        if input.section_blocks.is_empty() {
+            return false;
+        }
+        match self {
+            Self::FacultyPreference { sections, .. } | Self::SectionsWithDifferentTimePatterns { sections, .. } => {
+                input.spans_blocks(sections.iter().copied())
+            }
+            Self::SharedDayOffPreference { faculty, .. } => {
+                input.spans_blocks(faculty.iter().flat_map(|&member| input.faculty[member].sections.iter().copied()))
+            }
+            Self::OwnedFacultyPreference(preference) => preference.spans_blocks(input),
+            _ => false,
+        }
+    }
+
+    #[cfg(feature = "sat")]
+    pub(crate) fn preference_priorities(&self) -> Vec<u8> {
+        let mut priorities = match self {
+            Self::OwnedFacultyPreference(preference) => vec![preference.priority],
+            Self::SharedDayOffPreference { priority, .. }
+            | Self::SectionsWithDifferentTimePatterns { priority, .. } => vec![*priority],
+            Self::FacultyPreference {
+                days_off,
+                evenly_spread,
+                no_room_switch,
+                too_many_rooms,
+                distribution_intervals,
+                ..
+            } => {
+                let scalar = [
+                    days_off.map(|(priority, _)| priority),
+                    *evenly_spread,
+                    *no_room_switch,
+                    too_many_rooms.map(|(priority, _)| priority),
+                ];
+                scalar
+                    .into_iter()
+                    .flatten()
+                    .chain(distribution_intervals.iter().map(|bound| match bound {
+                        DistributionInterval::GapTooShort { priority, .. }
+                        | DistributionInterval::GapTooLong { priority, .. }
+                        | DistributionInterval::ClusterTooShort { priority, .. }
+                        | DistributionInterval::ClusterTooLong { priority, .. } => *priority,
+                    }))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        priorities.sort_unstable();
+        priorities.dedup();
+        priorities
+    }
+
+    #[cfg(feature = "sat")]
+    pub(crate) fn preference_uses_rooms(&self) -> bool {
+        match self {
+            Self::FacultyPreference { no_room_switch, too_many_rooms, .. } => {
+                no_room_switch.is_some() || too_many_rooms.is_some()
+            }
+            Self::OwnedFacultyPreference(preference) => matches!(
+                preference.kind,
+                FacultyPreferenceKind::NoRoomSwitch { .. }
+                    | FacultyPreferenceKind::TooManyRooms { .. }
+                    | FacultyPreferenceKind::TooManyRoomsInBlocks { .. }
+            ),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn check_in_half(&self, input: &Input, schedule: &Schedule, half: Option<SectionBlock>) -> Vec<Penalty> {
         match self {
             &Criterion::SoftConflict { priority, sections: [section, other] } => {
                 let Some(my_time_slot) = schedule.placements[section].time_slot else {
@@ -428,7 +518,7 @@ impl Criterion {
                 };
 
                 // we only care if there is an overlap
-                if !input.time_slot_conflicts[my_time_slot][other_time_slot] {
+                if !input.meetings_overlap(section, my_time_slot, other, other_time_slot) {
                     return Vec::new();
                 }
 
@@ -446,7 +536,7 @@ impl Criterion {
                 // only consider placed sections from the group
                 let mut placed = Vec::new();
                 for &elt in group {
-                    if schedule.is_placed(elt) {
+                    if schedule.is_placed(elt) && input.block(*single).overlaps(input.block(elt)) {
                         placed.push(elt);
                     }
                 }
@@ -505,6 +595,10 @@ impl Criterion {
                 max_gap_within_cluster,
                 distribution_intervals,
             } => {
+                let sections = placed_sections_in_half(input, schedule, sections, half);
+                if half.is_some() && sections.is_empty() {
+                    return Vec::new();
+                }
                 let mut penalties = Vec::new();
 
                 // for each day in days_to_check, a list of (start time, duration, maybe_room)
@@ -520,7 +614,7 @@ impl Criterion {
                 for day in 0..7 {
                     if days_to_check.contains(day) {
                         let mut day_schedule = Vec::new();
-                        for &section in sections {
+                        for &section in sections.iter() {
                             // find when the section was placed
                             let Some(time_slot) = schedule.placements[section].time_slot else {
                                 continue;
@@ -685,7 +779,7 @@ impl Criterion {
                 let mut patterns = Vec::new();
                 let mut scheduled_sections = Vec::new();
                 let mut time_slots = Vec::new();
-                for &section in sections {
+                for &section in placed_sections_in_half(input, schedule, sections, half).iter() {
                     if let Some(time_slot) = schedule.placements[section].time_slot {
                         patterns.push((input.time_slots[time_slot].days.len(), input.time_slots[time_slot].duration));
                         scheduled_sections.push(section);
@@ -707,16 +801,14 @@ impl Criterion {
             }
 
             &Criterion::SharedDayOffPreference { faculty, days_to_check, priority, .. } => {
-                let first_days = faculty_teaching_days(input, schedule, faculty[0], days_to_check);
-                let second_days = faculty_teaching_days(input, schedule, faculty[1], days_to_check);
-                if first_days.days == second_days.days && first_days.len() + 1 == days_to_check.len() {
+                if shared_day_off_satisfied(input, schedule, faculty, days_to_check, half) {
                     Vec::new()
                 } else {
                     vec![Penalty::SharedDayOff { priority, faculty }]
                 }
             }
 
-            Criterion::OwnedFacultyPreference(preference) => preference.check(input, schedule),
+            Criterion::OwnedFacultyPreference(preference) => preference.check_in_half(input, schedule, half),
         }
     }
 
@@ -873,6 +965,56 @@ pub fn faculty_teaching_days(input: &Input, schedule: &Schedule, faculty: usize,
     Days { days: days & days_to_check.days }
 }
 
+fn placed_sections_in_half<'a>(
+    input: &Input,
+    schedule: &Schedule,
+    sections: &'a [usize],
+    half: Option<SectionBlock>,
+) -> Cow<'a, [usize]> {
+    match half {
+        None => Cow::Borrowed(sections),
+        Some(half) => Cow::Owned(
+            sections
+                .iter()
+                .copied()
+                .filter(|&section| schedule.is_placed(section) && half.overlaps(input.block(section)))
+                .collect(),
+        ),
+    }
+}
+
+fn shared_day_off_satisfied(
+    input: &Input,
+    schedule: &Schedule,
+    faculty: [usize; 2],
+    days_to_check: Days,
+    half: Option<SectionBlock>,
+) -> bool {
+    let teaching_days = |member: usize| {
+        if half.is_none() {
+            return faculty_teaching_days(input, schedule, member, days_to_check);
+        }
+        let sections = placed_sections_in_half(input, schedule, &input.faculty[member].sections, half);
+        let days = sections
+            .iter()
+            .filter_map(|&section| schedule.placements[section].time_slot)
+            .fold(0, |days, slot| days | input.time_slots[slot].days.days);
+        Days { days: days & days_to_check.days }
+    };
+    if let Some(block) = half
+        && !faculty.iter().any(|&member| {
+            input.faculty[member]
+                .sections
+                .iter()
+                .any(|&section| schedule.is_placed(section) && block.overlaps(input.block(section)))
+        })
+    {
+        return true;
+    }
+    let [first, second] = faculty.map(teaching_days);
+    first.days == second.days && first.len() + 1 == days_to_check.len()
+}
+
 impl FacultyPreference {
     pub fn description(&self, input: &Input) -> String {
         let faculty = &input.faculty[self.faculty].name;
@@ -902,6 +1044,9 @@ impl FacultyPreference {
             FacultyPreferenceKind::TooManyRooms { desired_max_rooms } => {
                 format!("use at most {desired_max_rooms} rooms")
             }
+            FacultyPreferenceKind::TooManyRoomsInBlocks { limits: [a, b] } => {
+                format!("use at most {a} rooms in A and {b} rooms in B")
+            }
             FacultyPreferenceKind::GapTooLong { duration, .. } => format!("avoid gaps longer than {duration}"),
             FacultyPreferenceKind::GapTooShort { duration, .. } => format!("avoid gaps shorter than {duration}"),
             FacultyPreferenceKind::ClusterTooLong { duration, .. } => {
@@ -922,12 +1067,35 @@ impl FacultyPreference {
         format!("{} (stated {}): {}", self.priority, self.stated_priority, self.description(input))
     }
 
+    fn spans_blocks(&self, input: &Input) -> bool {
+        match &self.kind {
+            FacultyPreferenceKind::AvoidRooms { .. } | FacultyPreferenceKind::AvoidTimeSlots { .. } => false,
+            FacultyPreferenceKind::SameDayOffAs { other_faculty, .. } => input.spans_blocks(
+                [self.faculty, *other_faculty].iter().flat_map(|&f| input.faculty[f].sections.iter().copied()),
+            ),
+            FacultyPreferenceKind::TimePatternMatch { sections } => input.spans_blocks(sections.iter().copied()),
+            _ => input.spans_blocks(self.sections.iter().copied()),
+        }
+    }
+
     pub fn check(&self, input: &Input, schedule: &Schedule) -> Vec<Penalty> {
+        if self.spans_blocks(input) {
+            for half in SectionBlock::HALVES {
+                let mut penalties = self.check_in_half(input, schedule, Some(half));
+                if !penalties.is_empty() {
+                    penalties.truncate(1);
+                    return penalties;
+                }
+            }
+            return Vec::new();
+        }
+        self.check_in_half(input, schedule, None)
+    }
+
+    fn check_in_half(&self, input: &Input, schedule: &Schedule, half: Option<SectionBlock>) -> Vec<Penalty> {
         match &self.kind {
             &FacultyPreferenceKind::SameDayOffAs { other_faculty, days_to_check } => {
-                let own_days = faculty_teaching_days(input, schedule, self.faculty, days_to_check);
-                let other_days = faculty_teaching_days(input, schedule, other_faculty, days_to_check);
-                if own_days.days == other_days.days && own_days.len() + 1 == days_to_check.len() {
+                if shared_day_off_satisfied(input, schedule, [self.faculty, other_faculty], days_to_check, half) {
                     Vec::new()
                 } else {
                     vec![Penalty::SameDayOffAs { priority: self.priority, faculty: self.faculty, other_faculty }]
@@ -969,7 +1137,7 @@ impl FacultyPreference {
                     sections: sections.clone(),
                 };
                 criterion
-                    .check(input, schedule)
+                    .check_in_half(input, schedule, half)
                     .into_iter()
                     .map(|penalty| match penalty {
                         Penalty::SectionsWithDifferentTimePatterns { priority, sections, time_slots, .. } => {
@@ -1009,6 +1177,9 @@ impl FacultyPreference {
                     }
                     FacultyPreferenceKind::TooManyRooms { desired_max_rooms } => {
                         too_many_rooms = Some((self.priority, desired_max_rooms));
+                    }
+                    FacultyPreferenceKind::TooManyRoomsInBlocks { limits: [a, b] } => {
+                        too_many_rooms = Some((self.priority, if half == Some(SectionBlock::B) { b } else { a }));
                     }
                     FacultyPreferenceKind::GapTooLong { days_to_check: days, duration, max_gap } => {
                         days_to_check = days;
@@ -1051,10 +1222,56 @@ impl FacultyPreference {
                     max_gap_within_cluster,
                     distribution_intervals,
                 }
-                .check(input, schedule)
+                .check_in_half(input, schedule, half)
             }
         }
     }
+}
+
+/// A personal placement may improve curriculum counts and change only the
+/// acting faculty member's own penalties. Keep other, unattributed penalties
+/// unchanged, including penalties shared by the actor and a colleague.
+pub fn check_personal_placement(before: &Schedule, after: &Schedule, actor: usize) -> Result<(), String> {
+    let curriculum = |schedule: &Schedule| {
+        let mut score = [0usize; PRIORITY_LEVELS];
+        score[LEVEL_FOR_UNPLACED_SECTION as usize] =
+            schedule.placements.iter().filter(|placement| placement.time_slot.is_none()).count();
+        for penalty in schedule.penalties.iter().flatten() {
+            if matches!(penalty, Penalty::SoftConflict { .. } | Penalty::AntiConflict { .. }) {
+                score[penalty.get_priority() as usize] += 1;
+            }
+        }
+        score
+    };
+    let protected = |penalty: &&Penalty| {
+        if matches!(penalty, Penalty::SoftConflict { .. } | Penalty::AntiConflict { .. }) {
+            return false;
+        }
+        if let Penalty::SameDayOffAs { faculty, other_faculty, .. } = **penalty {
+            return faculty != actor || other_faculty != actor;
+        }
+        penalty.faculty().as_slice() != [actor]
+    };
+    let before_curriculum = curriculum(before);
+    let after_curriculum = curriculum(after);
+    if let Some((priority, (&before, &after))) =
+        before_curriculum.iter().zip(&after_curriculum).enumerate().find(|(_, (before, after))| before != after)
+        && after > before
+    {
+        return Err(format!("personal placement would worsen curriculum priority {priority} from {before} to {after}"));
+    }
+    if before.penalties.len() != after.penalties.len()
+        || before
+            .penalties
+            .iter()
+            .zip(&after.penalties)
+            .any(|(before, after)| !before.iter().filter(protected).eq(after.iter().filter(protected)))
+    {
+        return Err(
+            "personal placement would change a penalty outside the acting faculty member’s own preferences".into()
+        );
+    }
+    Ok(())
 }
 
 impl Penalty {
@@ -1397,5 +1614,51 @@ impl Penalty {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod personal_placement_tests {
+    use super::*;
+
+    fn schedule(penalties: Vec<Penalty>) -> Schedule {
+        let mut score = Score::new();
+        for penalty in &penalties {
+            score += penalty.get_priority();
+        }
+        Schedule {
+            placements: vec![],
+            room_placements: vec![],
+            penalties: vec![penalties],
+            score,
+            optimum_score_prefix: vec![],
+        }
+    }
+
+    #[test]
+    fn personal_moves_reject_equal_count_penalty_transfers() {
+        let assigned_penalty =
+            |faculty| Penalty::TimeSlotPreference { priority: 10, faculty: Some(faculty), section: 0, time_slot: 1 };
+        let before = schedule(vec![assigned_penalty(1)]);
+        let after = schedule(vec![assigned_penalty(2)]);
+        assert_eq!(before.score.levels, after.score.levels);
+        assert!(check_personal_placement(&before, &after, 0).unwrap_err().contains("outside the acting faculty"));
+    }
+
+    #[test]
+    fn personal_moves_allow_own_changes_and_curriculum_improvement_only() {
+        let curriculum = Penalty::SoftConflict { priority: 2, sections: [0, 1] };
+        let own = Penalty::DaysOff { priority: 10, faculty: 0, desired: 1, actual: 0 };
+        let peer = Penalty::DaysOff { priority: 10, faculty: 1, desired: 2, actual: 0 };
+        let joint = Penalty::SharedDayOff { priority: 11, faculty: [0, 1] };
+        let before = schedule(vec![curriculum.clone(), peer.clone()]);
+        let improved = schedule(vec![own.clone(), peer.clone()]);
+        assert!(check_personal_placement(&before, &improved, 0).is_ok());
+        assert!(check_personal_placement(&improved, &before, 0).unwrap_err().contains("curriculum priority 2"));
+        let shifted_peer = schedule(vec![Penalty::DaysOff { priority: 10, faculty: 1, desired: 2, actual: 1 }]);
+        assert!(
+            check_personal_placement(&before, &shifted_peer, 0).unwrap_err().contains("outside the acting faculty")
+        );
+        assert!(check_personal_placement(&schedule(vec![joint]), &schedule(vec![own]), 0).is_err());
     }
 }

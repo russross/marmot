@@ -1,3 +1,4 @@
+import type { Records } from "./records";
 import { buildInput, identity, inputLabel, sameInput, type InputRef, type InputValue, type InputWrite } from "./inputs";
 
 export interface DraftEntry {
@@ -10,10 +11,32 @@ export interface DraftEntry {
     readonly destinationOccupied: boolean;
 }
 
+export interface PlacementEdit {
+    readonly section: string;
+    readonly slot: string | null;
+    readonly room?: string | null;
+}
+
+export interface PlacementDraftEntry {
+    readonly section: string;
+    readonly before?: Records["assignment"];
+    readonly after?: Records["assignment"];
+    readonly current?: Records["assignment"];
+    readonly stale: boolean;
+}
+
+type AssignmentLookup = (section: string) => Records["assignment"] | undefined;
+
+function sameAssignment(a?: Records["assignment"], b?: Records["assignment"]): boolean {
+    return a?.section === b?.section && a?.slot === b?.slot && a?.room === b?.room;
+}
+
 export interface DraftPreview {
     readonly mode: "batch" | "single";
     readonly state: "open" | "refreshing" | "submitting" | "outcome-unknown";
     readonly entries: readonly DraftEntry[];
+    readonly placements: readonly PlacementDraftEntry[];
+    readonly initializesPlacement: boolean;
 }
 
 export type WriteResult = { readonly status: "staged" | "unchanged" } |
@@ -29,14 +52,22 @@ type Lookup = (ref: InputRef) => InputValue | undefined;
 
 export class Draft {
     private readonly entries = new Map<string, Entry>();
+    private readonly placements = new Map<string, Omit<PlacementDraftEntry, "current" | "stale">>();
+    private initializesPlacement = false;
+    solveMetadata?: Uint8Array;
+    scoreReview?: { readonly delta: readonly number[]; readonly eligibility?: readonly number[] };
     state: DraftPreview["state"] = "open";
     request?: Uint8Array;
 
     constructor(readonly mode: DraftPreview["mode"], readonly term: string) {}
 
-    view(lookup: Lookup): DraftPreview {
+    view(lookup: Lookup, assignment: AssignmentLookup): DraftPreview {
         return {
-            mode: this.mode, state: this.state,
+            mode: this.mode, state: this.state, initializesPlacement: this.initializesPlacement,
+            placements: structuredClone([...this.placements.values()].map((entry) => {
+                const current = assignment(entry.section);
+                return { ...entry, current, stale: !sameAssignment(current, entry.before) };
+            })),
             entries: structuredClone([...this.entries.values()].map((entry) => {
                 const current = lookup(entry.ref);
                 const destinationOccupied = !!entry.destination && !!lookup(entry.destination);
@@ -45,7 +76,32 @@ export class Draft {
         };
     }
 
-    get empty(): boolean { return this.entries.size === 0; }
+    get hasPlacement(): boolean { return this.initializesPlacement || this.placements.size !== 0; }
+
+    get empty(): boolean { return this.entries.size === 0 && !this.hasPlacement; }
+
+    withPlacement(edits: readonly PlacementEdit[], lookup: AssignmentLookup, initialize: boolean): Draft {
+        this.requireOpen();
+        const candidate = new Draft(this.mode, this.term);
+        for (const [key, entry] of this.entries) candidate.entries.set(key, { ...entry });
+        for (const [key, entry] of this.placements) candidate.placements.set(key, entry);
+        candidate.initializesPlacement = this.initializesPlacement || initialize;
+        const seen = new Set<string>();
+        for (const edit of edits) {
+            if (!edit.section || seen.has(edit.section) || (edit.slot === null && edit.room != null)) {
+                throw new Error("Each placement edit needs a unique section and a time slot for any room.");
+            }
+            seen.add(edit.section);
+            const previous = candidate.placements.get(edit.section);
+            const before = previous ? previous.before : lookup(edit.section);
+            const after = edit.slot === null ? undefined : {
+                section: edit.section, slot: edit.slot, room: edit.room ?? null,
+            };
+            if (sameAssignment(before, after)) candidate.placements.delete(edit.section);
+            else candidate.placements.set(edit.section, { section: edit.section, before, after });
+        }
+        return candidate;
+    }
 
     has(ref: InputRef): boolean { return this.entries.has(identity(ref)); }
 
@@ -60,8 +116,7 @@ export class Draft {
         return entry ? entry.after : lookup(ref);
     }
 
-    stage(write: InputWrite, lookup: Lookup,
-        checkScope: (ref: InputRef, before?: InputValue, after?: InputValue) => void): void {
+    stage(write: InputWrite, lookup: Lookup): void {
         this.requireOpen();
         const id = identity(write.ref);
         const entry = this.entries.get(id);
@@ -79,7 +134,6 @@ export class Draft {
             const target = write.action === "rename" ? { ...write.ref, key: write.to } : entry?.destination;
             if (target && identity(target) !== id) destination = target;
         }
-        checkScope(write.ref, before ?? previous, after);
         const reserved = new Set([id, ...(destination ? [identity(destination)] : [])]);
         for (const [key, other] of this.entries) {
             if (key !== id && (reserved.has(key) || (other.destination && reserved.has(identity(other.destination))))) {
@@ -89,6 +143,8 @@ export class Draft {
         if (destination && identity(destination) !== (entry?.destination && identity(entry.destination)) && lookup(destination)) {
             throw new Error(`${inputLabel(destination)} already exists.`);
         }
+        this.scoreReview = undefined;
+        this.solveMetadata = undefined;
         // Renaming a pending create changes its destination create only. Keep
         // an expected absence at that key, and drop the old unsaved key.
         if (destination && !before) {
@@ -101,13 +157,12 @@ export class Draft {
         }
     }
 
-    refresh(lookup: Lookup, ref: InputRef | undefined, checkScope: (entry: DraftEntry) => void): readonly DraftEntry[] {
+    refresh(lookup: Lookup, assignment: AssignmentLookup, ref: InputRef | undefined): readonly DraftEntry[] {
         this.requireOpen();
-        const changes = this.view(lookup).entries.filter((entry) => !ref || identity(entry.ref) === identity(ref));
+        const changes = this.view(lookup, assignment).entries.filter((entry) => !ref || identity(entry.ref) === identity(ref));
         if (ref && !changes.length) throw new Error(`No edit for ${inputLabel(ref)}.`);
         const refreshed = changes.filter((entry) => entry.stale);
         for (const entry of refreshed) {
-            if (entry.current || entry.after) checkScope(entry);
             if (entry.destination && (entry.destinationOccupied || !entry.current)) {
                 throw new Error(`Cannot refresh rename of ${inputLabel(entry.ref)} while its source is missing or destination is occupied.`);
             }
@@ -117,19 +172,54 @@ export class Draft {
             if (sameInput(entry.current, entry.after)) this.entries.delete(id);
             else this.entries.get(id)!.before = entry.current;
         }
+        if (refreshed.length) {
+            this.scoreReview = undefined;
+            this.solveMetadata = undefined;
+        }
         return refreshed;
+    }
+
+    refreshPlacement(lookup: AssignmentLookup, placementExists: boolean): readonly PlacementDraftEntry[] {
+        this.requireOpen();
+        const refreshed: PlacementDraftEntry[] = [];
+        for (const entry of this.placements.values()) {
+            const current = lookup(entry.section);
+            if (sameAssignment(current, entry.before)) continue;
+            refreshed.push({ ...entry, current, stale: true });
+            if (sameAssignment(current, entry.after)) this.placements.delete(entry.section);
+            else this.placements.set(entry.section, { ...entry, before: current });
+        }
+        if (placementExists) this.initializesPlacement = false;
+        this.scoreReview = undefined;
+        this.solveMetadata = undefined;
+        return structuredClone(refreshed);
     }
 
     discard(ref?: InputRef): void {
         this.requireOpen();
-        if (!ref) this.entries.clear();
+        if (!ref) {
+            this.entries.clear();
+            this.placements.clear();
+            this.initializesPlacement = false;
+        }
         else if (!this.entries.delete(identity(ref))) throw new Error(`No edit for ${inputLabel(ref)}.`);
+        this.scoreReview = undefined;
+        this.solveMetadata = undefined;
     }
 
     changes(): string {
         const encode = (input?: InputValue) => input ? { value: { [input.kind]: input.value } } : null;
-        return JSON.stringify([...this.entries.values()].map(({ before, after, destination }) => ({
+        const changes: { before: object | null; after: object | null; rename: boolean }[] = [...this.entries.values()].map(({ before, after, destination }) => ({
             before: encode(before), after: encode(after), rename: !!destination,
-        })));
+        }));
+        if (this.initializesPlacement) changes.push({ before: null, after: { value: { placement: {} } }, rename: false });
+        for (const { before, after } of this.placements.values()) {
+            changes.push({
+                before: before ? { value: { assignment: before } } : null,
+                after: after ? { value: { assignment: after } } : null,
+                rename: false,
+            });
+        }
+        return JSON.stringify(changes);
     }
 }

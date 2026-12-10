@@ -14,14 +14,26 @@ from snapshot import DEFAULT_ENDPOINT, read_snapshot
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
-    parser.add_argument("--department", action="append", help="department to audit (default: Computing)")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--department", action="append", help="department to audit (default: Computing)")
+    scope.add_argument("--all-departments", action="store_true", help="audit the entire term")
+    parser.add_argument("--root", help="require this verified snapshot root")
+    parser.add_argument("--minimum-time-options", type=int, help="report sections below this number of eligible times")
+    parser.add_argument("--minimum-room-options", type=int, help="report room-required sections below this number of eligible rooms")
     parser.add_argument("--season", choices=("spring", "summer", "fall"), help="override the term's rotation season")
     args = parser.parse_args()
-    _, inputs, prepared = read_snapshot(args.endpoint)
+    for minimum in (args.minimum_time_options, args.minimum_room_options):
+        if minimum is not None and minimum < 1:
+            parser.error("option count thresholds must be positive")
+    root, inputs, prepared = read_snapshot(args.endpoint, args.root)
     if not inputs["term"]:
         raise ValueError("server has no term")
     season = args.season or inputs["term"][0].name.split()[0].lower()
-    departments = set(args.department or ["Computing"])
+    departments = (
+        {department.name for department in inputs["department"]}
+        if args.all_departments else set(args.department or ["Computing"])
+    )
+    print(f"Snapshot {root}")
     problems: dict[str, list[str]] = defaultdict(list)
 
     courses = {course.code: course for course in inputs["course"] if course.department in departments}
@@ -80,6 +92,12 @@ def main() -> None:
         if (domain := scheduled.get(section.code)) is not None:
             if not domain.slots:
                 problems["Sections with no eligible time slots"].append(label)
+            elif args.minimum_time_options is not None and len(domain.slots) < args.minimum_time_options:
+                problems["Sections below the time-option threshold"].append(f"{label}: {len(domain.slots)}")
+            if domain.requires_room and not domain.rooms:
+                problems["Sections with no eligible rooms"].append(label)
+            elif domain.requires_room and args.minimum_room_options is not None and len(domain.rooms) < args.minimum_room_options:
+                problems["Sections below the room-option threshold"].append(f"{label}: {len(domain.rooms)}")
             weekly = {slots[name].days.bit_count() * slots[name].duration for name in domain.slots if name in slots}
             if len(weekly) > 1:
                 minutes = ", ".join(map(str, sorted(weekly)))

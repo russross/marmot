@@ -30,9 +30,23 @@ fn main() {
         "PlacementScore",
         "SolveMetadata",
         "PreferenceReport",
+        "AuthorizationState",
+        "SchedulingGrant",
+        "SchedulingRestriction",
+        "PolicyScope",
+        "PolicyChange",
+        "DepartmentAccess",
+        "SchedulingClosure",
+        "CollegeRoleChange",
+        "ProposedPlacement",
+        "Empty",
     ] {
         config.type_attribute(name, "#[derive(serde::Serialize, serde::Deserialize)]");
     }
+    config.enum_attribute("PolicyScope.target", "#[derive(serde::Serialize, serde::Deserialize)]");
+    config.enum_attribute("PolicyScope.target", "#[serde(rename_all = \"snake_case\")]");
+    config.enum_attribute("PolicyChange.change", "#[derive(serde::Serialize, serde::Deserialize)]");
+    config.enum_attribute("PolicyChange.change", "#[serde(rename_all = \"snake_case\")]");
     config.type_attribute("Record", "#[derive(serde::Deserialize)]");
     config.type_attribute("Change", "#[derive(serde::Deserialize)]");
     config.enum_attribute("Record.value", "#[derive(serde::Serialize, serde::Deserialize)]");

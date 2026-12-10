@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ENDPOINT = "http://127.0.0.1:50051"
 
 
-def read_snapshot(endpoint: str):
+def read_snapshot(endpoint: str, expected_root: str | None = None):
     solver = environ.get("MARMOT_SOLVER", str(ROOT / "target/debug/marmot-solve"))
     # The protocol client verifies the Merkle root. The Python consumers
     # decode the same snapshot contract without reading any server storage.
@@ -34,6 +34,9 @@ def read_snapshot(endpoint: str):
         protocol = module_from_spec(spec)
         spec.loader.exec_module(protocol)
     snapshot = getattr(protocol, "Snapshot").FromString(result.stdout)
+    root = snapshot.root.hash.hex()
+    if expected_root is not None and root != expected_root.lower():
+        raise ValueError(f"expected snapshot {expected_root}, server published {root}")
     record_type = getattr(protocol, "Record")
     inputs = defaultdict(list)
     prepared = defaultdict(list)
@@ -44,17 +47,21 @@ def read_snapshot(endpoint: str):
             raise ValueError("snapshot contains an unknown record")
         group = prepared if leaf.path.keys[0] == b"prepared" else inputs
         group[kind].append(getattr(record, kind))
-    return snapshot.root.hash.hex(), inputs, prepared
+    return root, inputs, prepared
 
 
 def active_positions(inputs, prepared):
     if not inputs["placement"]:
         raise ValueError("no placement yet")
-    unplaced = {name for score in prepared["placement_score"] for name in score.unplaced}
+    scores = prepared["placement_score"]
+    if len(scores) != 1:
+        raise ValueError("active placement has no unique score")
+    activities = {section.code for section in prepared["section"]}
+    placed = activities.difference(scores[0].unplaced)
     return {
         assignment.section: (assignment.slot, assignment.room if assignment.HasField("room") else None)
         for assignment in inputs["assignment"]
-        if assignment.section not in unplaced
+        if assignment.section in placed
     }
 
 

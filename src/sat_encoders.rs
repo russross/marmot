@@ -5,13 +5,19 @@ use super::cnf::Encoding;
 use super::error::{Result, err};
 use super::input::*;
 use super::sat_criteria::*;
-use super::score::{DistributionInterval, IntervalKind};
+use super::score::{Criterion, DistributionInterval, IntervalKind};
+use crate::sat_solver::PlacementPins;
+use crate::solver::Schedule;
 use itertools::Itertools;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 // Encode a single criterion into the SAT instance
 pub fn encode_criterion(input: &Input, encoding: &mut Encoding, criterion: &SatCriterion) -> Result<()> {
     match criterion {
+        SatCriterion::BlockPreference { criterion, priority } => {
+            encode_block_preference(input, encoding, *criterion, *priority, &PlacementPins::new());
+            Ok(())
+        }
         SatCriterion::Conflict { sections, priority } => encode_conflict(input, encoding, *priority, *sections),
 
         SatCriterion::AntiConflict { single, group, priority } => {
@@ -103,6 +109,93 @@ pub fn encode_criterion(input: &Input, encoding: &mut Encoding, criterion: &SatC
     }
 }
 
+// Encode only the mixed-block slow path from the shared scorer. Enumerate
+// each half independently, so choices in one half never multiply those in
+// the other. A single hallpass covers both sets of violating assignments.
+pub(super) fn encode_block_preference(
+    input: &Input,
+    encoding: &mut Encoding,
+    criterion: usize,
+    priority: u8,
+    pins: &PlacementPins,
+) {
+    let rule = &input.criteria[criterion];
+    let hallpass = encoding.new_hallpass(priority, format!("{} in either half of the term", rule.debug(input)));
+    let mut enumerator = BlockPreferenceEncoder {
+        input,
+        encoding,
+        rule,
+        priority,
+        schedule: Schedule::new(input),
+        half: SectionBlock::A,
+        sections: Vec::new(),
+        clause: vec![hallpass],
+        uses_rooms: rule.preference_uses_rooms(),
+    };
+    let sections = rule.get_culpable_sections();
+    for half in SectionBlock::HALVES {
+        enumerator.half = half;
+        enumerator.sections = sections
+            .iter()
+            .copied()
+            .filter(|&section| half.overlaps(input.block(section)) && !input.sections[section].time_slots.is_empty())
+            .collect();
+        enumerator.enumerate(0, pins);
+    }
+}
+
+struct BlockPreferenceEncoder<'a> {
+    input: &'a Input,
+    encoding: &'a mut Encoding,
+    rule: &'a Criterion,
+    priority: u8,
+    schedule: Schedule,
+    half: SectionBlock,
+    sections: Vec<usize>,
+    clause: Vec<i32>,
+    uses_rooms: bool,
+}
+
+impl BlockPreferenceEncoder<'_> {
+    fn enumerate(&mut self, next: usize, pins: &PlacementPins) {
+        let Some(&section) = self.sections.get(next) else {
+            if self
+                .rule
+                .check_in_half(self.input, &self.schedule, Some(self.half))
+                .iter()
+                .any(|penalty| penalty.get_priority() == self.priority)
+            {
+                self.encoding.add_clause(self.clause.clone());
+            }
+            return;
+        };
+        if let Some(&(time_slot, room)) = pins.get(&section) {
+            self.schedule.placements[section].time_slot = time_slot;
+            self.schedule.placements[section].room = room;
+            self.enumerate(next + 1, pins);
+        } else {
+            let activity = &self.input.sections[section];
+            for option in &activity.time_slots {
+                self.schedule.placements[section].time_slot = Some(option.time_slot);
+                self.clause.push(-self.encoding.section_time_vars[&(section, option.time_slot)]);
+                if self.uses_rooms && !activity.rooms.is_empty() {
+                    for option in &activity.rooms {
+                        self.schedule.placements[section].room = Some(option.room);
+                        self.clause.push(-self.encoding.section_room_vars[&(section, option.room)]);
+                        self.enumerate(next + 1, pins);
+                        self.clause.pop();
+                    }
+                } else {
+                    self.enumerate(next + 1, pins);
+                }
+                self.clause.pop();
+            }
+        }
+        self.schedule.placements[section].time_slot = None;
+        self.schedule.placements[section].room = None;
+    }
+}
+
 // Encode a conflict constraint
 //
 // A conflict specifies that two sections cannot be scheduled at conflicting times.
@@ -131,7 +224,7 @@ fn encode_conflict(input: &Input, encoding: &mut Encoding, priority: u8, section
     for &TimeSlotWithOptionalPriority { time_slot: time_a, .. } in &input.sections[section_a].time_slots {
         for &TimeSlotWithOptionalPriority { time_slot: time_b, .. } in &input.sections[section_b].time_slots {
             // Skip if the time slots don't conflict
-            if !input.time_slot_conflicts[time_a][time_b] {
+            if !input.meetings_overlap(section_a, time_a, section_b, time_b) {
                 continue;
             }
 
@@ -163,6 +256,52 @@ fn encode_conflict(input: &Input, encoding: &mut Encoding, priority: u8, section
 // time when no group section is scheduled, the hallpass variable must be true
 // (indicating a violation that is allowed).
 fn encode_anti_conflict(
+    input: &Input,
+    encoding: &mut Encoding,
+    priority: u8,
+    single: usize,
+    group: &[usize],
+) -> Result<()> {
+    let Some(source) = input.sections.get(single) else {
+        return err(format!("Single section index {single} in anti-conflict not found"));
+    };
+    if let Some(section) = group.iter().find(|&&section| section >= input.sections.len()) {
+        return err(format!("Group section index {section} in anti-conflict not found"));
+    }
+
+    if group.iter().all(|&section| input.block(single).overlaps(input.block(section))) {
+        return encode_weekly_anti_conflict(input, encoding, priority, single, group);
+    }
+
+    let group_slots: Vec<_> = group
+        .iter()
+        .copied()
+        .filter(|&section| input.block(single).overlaps(input.block(section)))
+        .flat_map(|section| input.sections[section].time_slots.iter().map(move |slot| (section, slot.time_slot)))
+        .collect();
+    if source.time_slots.is_empty() || group_slots.is_empty() {
+        return Ok(());
+    }
+    let hallpass =
+        encoding.new_hallpass(priority, format!("{} should meet at the same time as a group member", source.name));
+    let group_placed = encoding.new_var();
+    for key in &group_slots {
+        let member = encoding.section_time_vars[key];
+        encoding.add_clause(vec![-member, group_placed]);
+    }
+    for slot in &source.time_slots {
+        let single_var = encoding.section_time_vars[&(single, slot.time_slot)];
+        let mut clause = vec![-single_var, -group_placed, hallpass];
+        clause.extend(
+            group_slots.iter().filter(|&&(_, time)| time == slot.time_slot).map(|key| encoding.section_time_vars[key]),
+        );
+        encoding.add_clause(clause);
+    }
+
+    Ok(())
+}
+
+fn encode_weekly_anti_conflict(
     input: &Input,
     encoding: &mut Encoding,
     priority: u8,
@@ -1218,10 +1357,10 @@ fn get_faculty_time_slot_combos(
         for i in 0..combo.len() {
             for j in (i + 1)..combo.len() {
                 // Extract the time slot indices from the pairs
-                let (_, time_slot_i) = combo[i];
-                let (_, time_slot_j) = combo[j];
+                let (section_i, time_slot_i) = combo[i];
+                let (section_j, time_slot_j) = combo[j];
 
-                if input.time_slot_conflicts[time_slot_i][time_slot_j] {
+                if input.meetings_overlap(section_i, time_slot_i, section_j, time_slot_j) {
                     has_conflict = true;
                     break;
                 }
@@ -2066,6 +2205,7 @@ mod tests {
             faculty: vec![Faculty { name: "Faculty".to_string(), sections: vec![0, 1, 2] }],
             sections: vec![section("A", 0, &[0, 1]), section("B", 1, &[]), section("C", 2, &[0, 1])],
             criteria: vec![],
+            section_blocks: Vec::new(),
             time_slot_conflicts: vec![vec![true, false, false], vec![false, true, false], vec![false, false, true]],
         };
         let mut encoding = Encoding::new();
@@ -2113,6 +2253,7 @@ mod tests {
             faculty: vec![Faculty { name: "Faculty".to_string(), sections: vec![0, 1, 2] }],
             sections: vec![section("A", 0, &[0, 1]), section("B", 1, &[0, 1]), section("C", 2, &[0, 1])],
             criteria: vec![],
+            section_blocks: Vec::new(),
             time_slot_conflicts: vec![vec![true, false, false], vec![false, true, false], vec![false, false, true]],
         };
         let mut encoding = Encoding::new();

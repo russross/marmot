@@ -1,64 +1,25 @@
 //! Translate natural-key snapshots and solver results at the client boundary.
-use crate::prepared_input::{Error, SolverSnapshot, index};
+use crate::authorization::{Action, GrantBook, GrantScope, scope_resource};
+use crate::prepared_input::{Error, SolverSnapshot};
+use crate::sat_solver::{PlacementPins, RestrictedRooms, generate_scoped_schedule};
 use crate::solver::Schedule;
-use crate::sync::wire::{Assignment, Record, record::Value};
-#[cfg(feature = "sat")]
+use crate::sync::wire::snapshot_sync_client::SnapshotSyncClient;
 use crate::sync::wire::{
-    Change, CommitRequest, Placement, Root, ScoreReview, SolveMetadata, scheduling_client::SchedulingClient,
-    snapshot_sync_client::SnapshotSyncClient,
+    Assignment, Empty, LoginRequest, ProposedPlacement, Root, SessionIdentity, SolveMetadata, SolvePreview,
+    SolvePreviewRequest, accounts_client::AccountsClient, scheduling_client::SchedulingClient,
 };
-use prost::Message;
-#[cfg(feature = "sat")]
-use sha2::Digest;
-use std::collections::BTreeMap;
-#[cfg(feature = "sat")]
-use std::{fs::OpenOptions, io::Write, path::PathBuf, time::Duration as Timeout};
+use crate::transactions::{decode, snapshot_records};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration as Timeout,
+};
+use tonic::{
+    Request,
+    metadata::MetadataValue,
+    transport::{Channel, Endpoint},
+};
 
 impl SolverSnapshot {
-    #[cfg(feature = "sat")]
-    fn improves_with(mut self, changes: &[Change]) -> Result<bool, Error> {
-        let baseline = self.schedule()?.score;
-        let slots = index(self.input.time_slots.iter().map(|slot| slot.name.as_str()));
-        let rooms = index(self.input.rooms.iter().map(|room| room.name.as_str()));
-        let sections = index(self.input.sections.iter().map(|section| section.name.as_str()));
-
-        // Score the pending delta on the refreshed placement while leaving
-        // its original optimistic before-values on the outgoing request.
-        for change in changes {
-            if let Some(Value::Assignment(assignment)) = change.after.as_ref().and_then(|record| record.value.as_ref())
-            {
-                let section = *sections.get(assignment.section.as_str()).ok_or("candidate section was removed")?;
-                let time = slots.get(assignment.slot.as_str()).copied();
-                let room = assignment.room.as_deref().and_then(|key| rooms.get(key).copied());
-                let domain = &self.input.sections[section];
-                if !domain.time_slots.iter().any(|option| Some(option.time_slot) == time)
-                    || room.map_or(assignment.room.is_some() || !domain.rooms.is_empty(), |room| {
-                        !domain.rooms.iter().any(|option| option.room == room)
-                    })
-                {
-                    return Err(format!("candidate assignment for {} is no longer eligible", assignment.section).into());
-                }
-                self.invalid_assignments.remove(&assignment.section);
-                self.assignments.insert(assignment.section.clone(), assignment.clone());
-            } else if let Some(Value::Assignment(before)) =
-                change.before.as_ref().and_then(|record| record.value.as_ref())
-            {
-                self.assignments.remove(&before.section);
-            }
-        }
-        let proposed = self.schedule()?;
-        for (section, placement) in self.input.sections.iter().zip(&proposed.placements) {
-            if self.assignments.contains_key(&section.name)
-                && !self.invalid_assignments.contains(&section.name)
-                && placement.time_slot.is_none()
-            {
-                return Err(format!("candidate conflicts with the refreshed placement at {}", section.name).into());
-            }
-        }
-        Ok(proposed.score < baseline)
-    }
-
-    #[cfg(feature = "sat")]
     fn candidate_assignments(&self, candidate: &Schedule) -> BTreeMap<String, Assignment> {
         self.input
             .sections
@@ -77,39 +38,11 @@ impl SolverSnapshot {
             })
             .collect()
     }
-
-    #[cfg(feature = "sat")]
-    fn changes(&self, candidate: &BTreeMap<String, Assignment>) -> Vec<Change> {
-        let mut changes = Vec::new();
-        if !self.placement_exists {
-            changes.push(Change { rename: false, before: None, after: Some(record(Value::Placement(Placement {}))) });
-        }
-        for item in &self.input.sections {
-            let after = candidate.get(&item.name);
-            let before = self.assignments.get(&item.name);
-            if before != after {
-                changes.push(Change {
-                    rename: false,
-                    before: before.cloned().map(|value| record(Value::Assignment(value))),
-                    after: after.cloned().map(|value| record(Value::Assignment(value))),
-                });
-            }
-        }
-        changes
-    }
 }
 
-#[cfg(feature = "sat")]
-fn record(value: Value) -> Record {
-    Record { value: Some(value) }
-}
-
-#[cfg(feature = "sat")]
 pub enum Algorithm {
     Sat(crate::options::SatOpts),
-    #[cfg(feature = "cli")]
     Search(crate::search_options::GenOpts),
-    #[cfg(feature = "cli")]
     DepthFirst(crate::cli::DfsOpts),
 }
 
@@ -123,52 +56,91 @@ pub(crate) async fn load_snapshot(
     Ok((reader, cache, source))
 }
 
-/// Solve from one snapshot and submit only changed assignments using the
-/// original before-values. Return None when the existing score is as good.
-#[cfg(feature = "sat")]
-pub async fn solve_sat(endpoint: String, operation_id: Vec<u8>) -> Result<Option<Root>, Error> {
-    solve_sat_interruptible(endpoint, operation_id, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
-        .await
-}
-
-#[cfg(feature = "sat")]
-pub async fn solve_sat_interruptible(
+/// Request a candidate under the caller's current Cedar scope, without saving it.
+pub async fn preview_scoped(
     endpoint: String,
-    operation_id: Vec<u8>,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> Result<Option<Root>, Error> {
-    solve_interruptible(endpoint, operation_id, stop, Algorithm::Sat(crate::options::SatOpts::default())).await
+    sections: Vec<String>,
+    restrict_to_placement: bool,
+) -> Result<SolvePreview, Error> {
+    let channel = Endpoint::from_shared(endpoint)?.connect_timeout(Timeout::from_secs(10)).connect().await?;
+    let mut reader = SnapshotSyncClient::new(channel.clone());
+    let cache = crate::sync_client::SnapshotCache::load(&mut reader).await?;
+    let base = cache.snapshot().root.ok_or("verified solve root is missing")?;
+    let login = SolverLogin::open(channel.clone()).await?;
+    let request = login.request(SolvePreviewRequest { base: Some(base.clone()), sections, restrict_to_placement });
+    let preview = SchedulingClient::new(channel).preview_solve(request).await?.into_inner();
+    if preview.base.as_ref() != Some(&base) {
+        return Err("solve preview returned a different root".into());
+    }
+    Ok(preview)
 }
 
-#[cfg(feature = "sat")]
+/// Run a native algorithm on a verified snapshot and return a draft candidate.
 pub async fn solve_interruptible(
     endpoint: String,
-    operation_id: Vec<u8>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     algorithm: Algorithm,
-) -> Result<Option<Root>, Error> {
-    let (mut reader, mut cache, source) = load_snapshot(&endpoint).await?;
+) -> Result<SolvePreview, Error> {
+    let channel = Endpoint::from_shared(endpoint)?.connect_timeout(Timeout::from_secs(10)).connect().await?;
+    let login = SolverLogin::open(channel.clone()).await?;
+    let mut reader = SnapshotSyncClient::new(channel.clone());
+    let snapshot = crate::sync_client::SnapshotCache::load(&mut reader).await?.snapshot();
+    let base = snapshot.root.clone().ok_or("verified solve root is missing")?;
+    let actor = login.identity(channel.clone(), &base).await?;
+    let source = SolverSnapshot::decode(snapshot.clone())?;
+    let (records, state) = snapshot_records(&snapshot).map_err(|error| format!("{error:?}"))?;
+    let book = GrantBook::from_wire(source.input.term_name.clone(), state.ok_or("missing authorization state")?)?;
+    let mut movable = BTreeSet::new();
+    let mut pinned = Vec::new();
+    for (index, section) in source.input.sections.iter().enumerate() {
+        let target = scope_resource(&GrantScope::Resource(format!("assignment/{}", section.name)), |key| {
+            records.get(key.as_bytes()).and_then(|bytes| decode(bytes).ok())
+        })?;
+        if book.allows(
+            &actor.account,
+            login.college_admin,
+            Action::PreviewSolve,
+            target.in_term(&source.input.term_name),
+        )? {
+            movable.insert(section.name.clone());
+        } else {
+            pinned.push(index);
+        }
+    }
+    if movable.is_empty() {
+        return Err("no activities are authorized for solver preview".into());
+    }
+    let scoped = !pinned.is_empty();
     let show_preferences = match &algorithm {
         Algorithm::Sat(config) => config.show_faculty_preference_priorities,
-        #[cfg(feature = "cli")]
         Algorithm::Search(config) => config.show_faculty_preference_priorities,
-        #[cfg(feature = "cli")]
         Algorithm::DepthFirst(config) => config.show_faculty_preference_priorities,
     };
     if show_preferences {
-        SolverSnapshot::print_preferences(&cache.snapshot())?;
+        SolverSnapshot::print_preferences(&snapshot)?;
     }
-    let objective = crate::solve_metadata::objective_hash(&cache.snapshot());
+    let objective = crate::solve_metadata::objective_hash(&snapshot);
     let (source, candidate, comment) = tokio::task::spawn_blocking(move || -> Result<_, Error> {
         use crate::print::{print_problems, print_schedule};
+        let baseline = source.schedule()?;
         let (candidate, comment) = match algorithm {
             Algorithm::Sat(config) => {
                 let mut latest = None;
                 let mut comment = String::new();
-                let result = crate::sat_solver::generate_schedule_interruptible(
+                let pins: PlacementPins = pinned
+                    .iter()
+                    .map(|&section| {
+                        let placement = &baseline.placements[section];
+                        (section, (placement.time_slot, placement.room))
+                    })
+                    .collect();
+                let result = generate_scoped_schedule(
                     &config,
                     &source.input,
+                    &pins,
+                    &RestrictedRooms::new(),
                     Some(&stop),
+                    None,
                     |candidate, message| {
                         comment = message.to_owned();
                         latest = Some(candidate.clone());
@@ -190,22 +162,28 @@ pub async fn solve_interruptible(
                 }
                 (candidate, comment)
             }
-            #[cfg(feature = "cli")]
             Algorithm::Search(config) => {
                 let mut start = if config.starting_id == 0 {
                     source.active_schedule()?
                 } else {
                     println!("running warmup for {}", crate::print::sec_to_string(config.warmup_seconds));
-                    crate::search::warmup_interruptible(&source.input, config.warmup_seconds, Some(&stop))
-                        .ok_or("failed to generate a schedule in the warmup stage")?
+                    crate::search::warmup_scoped(
+                        &source.input,
+                        config.warmup_seconds,
+                        Some(&stop),
+                        &pinned,
+                        Some(&baseline),
+                    )
+                    .ok_or("failed to generate a schedule in the warmup stage")?
                 };
                 let mut comment = "warmup schedule".to_owned();
-                let best = crate::search::solve_interruptible(
+                let best = crate::search::solve_scoped(
                     &config,
                     &source.input,
                     &mut start,
                     config.solve_seconds,
                     Some(stop),
+                    &pinned,
                     |_, message| {
                         comment = message.to_owned();
                         Ok(())
@@ -215,13 +193,12 @@ pub async fn solve_interruptible(
                 print_problems(&source.input, &best);
                 (best, comment)
             }
-            #[cfg(feature = "cli")]
             Algorithm::DepthFirst(config) => {
                 let mut candidate = source.active_schedule()?;
                 let before = candidate.score;
                 let mut iterations = 0;
                 let start = std::time::Instant::now();
-                let mut walk = crate::search::Walk::with_stop(before, Some(stop.clone()));
+                let mut walk = crate::search::Walk::with_pins(before, Some(stop.clone()), &pinned);
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     let previous = candidate.score;
                     print!("running dfs with max depth {}", config.dfs_depth);
@@ -243,32 +220,23 @@ pub async fn solve_interruptible(
                 (candidate, format!("dfs at depth {}, {} iterations", config.dfs_depth, iterations))
             }
         };
+        if pinned.iter().any(|&section| {
+            let before = &baseline.placements[section];
+            let after = &candidate.placements[section];
+            (before.time_slot, before.room) != (after.time_slot, after.room)
+        }) {
+            return Err("native solver changed a pinned placement".into());
+        }
         Ok((source, candidate, comment))
     })
     .await??;
-    let assignments = source.candidate_assignments(&candidate);
-    let changes = source.changes(&assignments);
-    let source_improves = !source.placement_exists || candidate.score < source.schedule()?.score;
-    let improves = match tokio::time::timeout(Timeout::from_secs(10), cache.reconcile(&mut reader)).await {
-        Ok(Ok(true)) => {
-            let latest = SolverSnapshot::decode(cache.snapshot())?;
-            if latest.input.term_name != source.input.term_name {
-                return Err("server term changed during solve".into());
-            }
-            !latest.placement_exists || latest.improves_with(&changes)?
-        }
-        Ok(Ok(false)) => source_improves,
-        // Attempt the write against the last verified snapshot. Commit
-        // still checks before-values, and a transport failure is recoverable.
-        Ok(Err(_)) | Err(_) => source_improves,
-    };
-    if !improves {
-        println!("placement score did not improve");
-        return Ok(None);
+    if login.identity(channel, &base).await?.account != actor.account {
+        return Err("solver session identity changed".into());
     }
+    let assignments = source.candidate_assignments(&candidate);
     let metadata = SolveMetadata {
         comment,
-        optimum_score_prefix: if objective.is_some() {
+        optimum_score_prefix: if objective.is_some() && !scoped {
             candidate
                 .optimum_score_prefix
                 .iter()
@@ -282,85 +250,76 @@ pub async fn solve_interruptible(
         objective_hash: objective.map_or_else(Vec::new, |root| root.hash),
         assignment_hash: crate::solve_metadata::assignment_hash(assignments.values()),
     };
-    save_candidate(endpoint, operation_id, &source, &candidate, metadata).await
+    let mut preview = candidate_preview(base, &source, &candidate, Some(metadata))?;
+    preview.edits.retain(|edit| movable.contains(&edit.section));
+    preview.movable = movable.into_iter().collect();
+    Ok(preview)
 }
 
-#[cfg(feature = "sat")]
-pub(crate) async fn save_candidate(
-    endpoint: String,
-    operation_id: Vec<u8>,
+pub(crate) fn candidate_preview(
+    base: Root,
     source: &SolverSnapshot,
     candidate: &Schedule,
-    metadata: SolveMetadata,
-) -> Result<Option<Root>, Error> {
+    metadata: Option<SolveMetadata>,
+) -> Result<SolvePreview, Error> {
     let assignments = source.candidate_assignments(candidate);
-    let changes = source.changes(&assignments);
-    if changes.is_empty() {
-        println!("placement unchanged");
-        return Ok(None);
-    }
     let baseline = source.schedule()?.score;
-    let expected_delta = candidate
+    let movable: Vec<_> = source.input.sections.iter().map(|section| section.name.clone()).collect();
+    let edits: Vec<_> = movable
+        .iter()
+        .filter_map(|section| {
+            let after = assignments.get(section);
+            (after != source.assignments.get(section)).then(|| ProposedPlacement {
+                section: section.clone(),
+                slot: after.map(|assignment| assignment.slot.clone()),
+                room: after.and_then(|assignment| assignment.room.clone()),
+            })
+        })
+        .collect();
+    let score_delta = candidate
         .score
         .levels
         .iter()
         .zip(baseline.levels)
         .map(|(&after, before)| i32::from(after) - i32::from(before))
         .collect();
-    let request = CommitRequest {
-        operation_id,
-        term: source.input.term_name.clone(),
-        changes,
-        solve_metadata: Some(metadata),
-        score_review: Some(ScoreReview { expected_delta }),
-    };
-
-    // A declined or uncertain final write must preserve the exact request
-    // and the whole candidate, including assignments unchanged by the run.
-    let mut rpc = tonic::Request::new(request.clone());
-    rpc.set_timeout(Timeout::from_secs(30));
-    let result = match tonic::transport::Endpoint::from_shared(endpoint)
-        .map(|endpoint| endpoint.connect_timeout(Timeout::from_secs(10)))
-    {
-        Ok(endpoint) => match endpoint.connect().await {
-            Ok(channel) => SchedulingClient::new(channel).commit(rpc).await.map_err(|status| {
-                let unknown = !matches!(status.code(), tonic::Code::Aborted | tonic::Code::InvalidArgument);
-                (status.to_string(), unknown)
-            }),
-            Err(error) => Err((error.to_string(), false)),
-        },
-        Err(error) => Err((error.to_string(), false)),
-    };
-    match result {
-        Ok(response) => {
-            let root = response.into_inner();
-            let hash: String = root.hash.iter().map(|byte| format!("{byte:02x}")).collect();
-            println!("saved placement at root {hash}");
-            Ok(Some(root))
-        }
-        Err((error, outcome_unknown)) => {
-            let artifact = crate::sync::wire::SolverRecovery {
-                request: Some(request),
-                candidate: assignments.into_values().collect(),
-                error: error.clone(),
-                outcome_unknown,
-            };
-            match save_recovery(&artifact) {
-                Ok(path) => Err(format!("{error}. Recovery candidate: {}", path.display()).into()),
-                Err(write_error) => Err(format!("{error}. Could not write recovery candidate: {write_error}").into()),
-            }
-        }
-    }
+    let solve_metadata = (!edits.is_empty() || !source.placement_exists).then_some(metadata).flatten();
+    Ok(SolvePreview { base: Some(base), movable, edits, score_delta, solve_metadata })
 }
 
-#[cfg(feature = "sat")]
-fn save_recovery(artifact: &crate::sync::wire::SolverRecovery) -> std::io::Result<PathBuf> {
-    let operation = artifact.request.as_ref().expect("recovery has a commit request");
-    let filename: String =
-        sha2::Sha256::digest(&operation.operation_id).iter().map(|byte| format!("{byte:02x}")).collect();
-    let path = PathBuf::from(format!("marmot-recovery-{filename}.pb"));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
-    file.write_all(&artifact.encode_to_vec())?;
-    file.sync_all()?;
-    Ok(path)
+struct SolverLogin {
+    token: Vec<u8>,
+    college_admin: bool,
+}
+
+impl SolverLogin {
+    async fn open(channel: Channel) -> Result<Self, Error> {
+        let account = std::env::var("MARMOT_ACCOUNT").map_err(|_| "set MARMOT_ACCOUNT to preview a solve")?;
+        let path = std::env::var_os("MARMOT_PASSWORD_FILE").ok_or("set MARMOT_PASSWORD_FILE to preview a solve")?;
+        let password = std::fs::read_to_string(path)?;
+        let mut login =
+            Request::new(LoginRequest { account, password: password.trim_end_matches(['\r', '\n']).into() });
+        login.set_timeout(Timeout::from_secs(15));
+        let token = AccountsClient::new(channel).login(login).await?.into_inner().token;
+        let college_admin = std::env::var("MARMOT_ACTING_ROLE").as_deref() == Ok("college-admin");
+        Ok(Self { token, college_admin })
+    }
+
+    fn request<T>(&self, message: T) -> Request<T> {
+        let mut request = Request::new(message);
+        request.set_timeout(Timeout::from_secs(15));
+        request.metadata_mut().insert_bin("marmot-session-bin", MetadataValue::from_bytes(&self.token));
+        if self.college_admin {
+            request.metadata_mut().insert("marmot-acting-role", MetadataValue::from_static("college-admin"));
+        }
+        request
+    }
+
+    async fn identity(&self, channel: Channel, base: &Root) -> Result<SessionIdentity, Error> {
+        let identity = AccountsClient::new(channel).who_am_i(self.request(Empty {})).await?.into_inner();
+        if identity.root.as_ref() != Some(base) {
+            return Err("solver snapshot is stale".into());
+        }
+        Ok(identity)
+    }
 }

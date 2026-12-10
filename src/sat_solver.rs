@@ -8,7 +8,7 @@ use super::solver::*;
 use crate::options::{SatOpts, Search};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 // Probe measurements cover only Kissat setup and solving, excluding CNF preparation.
@@ -23,29 +23,95 @@ struct ProbeTiming {
     result: &'static str,
 }
 
-struct SatRun<'a> {
+pub(crate) type PlacementPins = BTreeMap<usize, (Option<usize>, Option<usize>)>;
+/// A restricted room may be retained only at the incumbent slot.
+pub(crate) type RestrictedRooms = BTreeMap<(usize, usize), Option<usize>>;
+pub(crate) type CandidateFilter<'a> = dyn FnMut(&Schedule) -> Result<bool> + 'a;
+
+struct SatRun<'a, 'filter> {
     config: &'a SatOpts,
     criteria: &'a SatCriteria,
     prepared: PreparedCnf,
     timings: Vec<ProbeTiming>,
     stop: Option<&'a AtomicBool>,
+    filter: Option<&'filter mut CandidateFilter<'filter>>,
+    excluded: Vec<Vec<i32>>,
+    fixed_unplaced: ScoreLevel,
 }
 
-impl<'a> SatRun<'a> {
-    fn new(config: &'a SatOpts, input: &Input, criteria: &'a SatCriteria) -> Result<Self> {
+impl<'a> SatRun<'a, '_> {
+    fn new(
+        config: &'a SatOpts,
+        input: &Input,
+        criteria: &'a SatCriteria,
+        pins: &PlacementPins,
+        rooms: &RestrictedRooms,
+    ) -> Result<Self> {
+        let fixed_unplaced = input
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(index, section)| {
+                section.time_slots.is_empty() || pins.get(index).is_some_and(|(time, _)| time.is_none())
+            })
+            .count();
+        let fixed_unplaced =
+            ScoreLevel::try_from(fixed_unplaced).map_err(|_| "too many unplaced activities to score")?;
         Ok(Self {
             config,
             criteria,
-            prepared: PreparedCnf::new(input, criteria, config)?,
+            prepared: PreparedCnf::new(input, criteria, config, pins, rooms)?,
             timings: Vec::new(),
             stop: None,
+            filter: None,
+            excluded: Vec::new(),
+            fixed_unplaced,
         })
     }
 
+    fn absolute_score(&self, mut counts: Score) -> Score {
+        counts.levels[LEVEL_FOR_UNPLACED_SECTION as usize] += self.fixed_unplaced;
+        counts
+    }
+
     // Record successful, infeasible, and failed calls even when reporting is disabled.
-    fn solve(&mut self, encoding: &Encoding, priority: u8, limits: &Score) -> Result<Option<HashSet<i32>>> {
+    fn solve(
+        &mut self,
+        input: &Input,
+        encoding: &mut Encoding,
+        priority: u8,
+        limits: &Score,
+    ) -> Result<Option<HashSet<i32>>> {
         let start = Instant::now();
-        let result = encoding.solve_interruptible(self.config.kissat, self.stop);
+        for clause in &self.excluded {
+            encoding.add_clause(clause.clone());
+        }
+        let result = loop {
+            if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return err("SAT solve interrupted");
+            }
+            match encoding.solve_interruptible(self.config.kissat, self.stop) {
+                Ok(Some(model)) if self.filter.is_some() => {
+                    let schedule = decode_solution(input, encoding, &model)?;
+                    if self.filter.as_mut().expect("candidate filter")(&schedule)? {
+                        break Ok(Some(model));
+                    }
+
+                    // Auxiliary SAT variables can differ for the same timetable.
+                    // Exclude the room/time vector across this and later probes.
+                    let mut clause: Vec<_> = encoding
+                        .section_time_vars
+                        .values()
+                        .chain(encoding.section_room_vars.values())
+                        .map(|&var| if model.contains(&var) { -var } else { var })
+                        .collect();
+                    clause.sort_unstable();
+                    encoding.add_clause(clause.clone());
+                    self.excluded.push(clause);
+                }
+                result => break result,
+            }
+        };
         self.timings.push(ProbeTiming {
             priority,
             constraints: self.criteria.criteria_at_priority(priority).len(),
@@ -64,7 +130,7 @@ impl<'a> SatRun<'a> {
     }
 }
 
-impl Drop for SatRun<'_> {
+impl Drop for SatRun<'_, '_> {
     fn drop(&mut self) {
         if self.config.sat_timings {
             println!("\nKissat timings (constraints at probed priority; variables/clauses for complete probe):");
@@ -95,6 +161,18 @@ pub fn generate_schedule_interruptible(
     config: &SatOpts,
     input: &Input,
     stop: Option<&AtomicBool>,
+    save: impl FnMut(&Schedule, &str) -> Result<()>,
+) -> Result<Schedule> {
+    generate_scoped_schedule(config, input, &PlacementPins::new(), &RestrictedRooms::new(), stop, None, save)
+}
+
+pub(crate) fn generate_scoped_schedule<'filter>(
+    config: &SatOpts,
+    input: &Input,
+    pins: &PlacementPins,
+    rooms: &RestrictedRooms,
+    stop: Option<&AtomicBool>,
+    filter: Option<&'filter mut CandidateFilter<'filter>>,
     mut save: impl FnMut(&Schedule, &str) -> Result<()>,
 ) -> Result<Schedule> {
     let start_time = Instant::now();
@@ -102,8 +180,9 @@ pub fn generate_schedule_interruptible(
     // Convert the input to a SAT criteria structure
     let sat_criteria = SatCriteria::from_input(input)?;
     validate_minimum_hallpasses(config, &sat_criteria)?;
-    let mut run = SatRun::new(config, input, &sat_criteria)?;
+    let mut run = SatRun::new(config, input, &sat_criteria, pins, rooms)?;
     run.stop = stop;
+    run.filter = filter;
     println!(
         "Loaded {} constraints across {} priority levels",
         sat_criteria.total_criteria_count(),
@@ -158,20 +237,22 @@ pub fn generate_schedule_interruptible(
         let index = priority as usize;
         let starting_bound_proven = config.minimum_hallpasses.at_priority(priority) == 0
             || run.timings.get(first_probe).is_some_and(|probe| probe.result == "UNSAT");
-        certification_open &= starting_bound_proven && schedule.score.levels[index] == max_violations.levels[index];
+        certification_open &=
+            starting_bound_proven && schedule.score.levels[index] == run.absolute_score(max_violations).levels[index];
         if certification_open {
             certified = index + 1;
         }
         schedule.optimum_score_prefix = schedule.score.levels[..certified].to_vec();
         save(schedule, msg.as_str())?;
     }
-    println!("\r{}\x1b[K", max_violations);
+    let absolute_score = run.absolute_score(max_violations);
+    println!("\r{}\x1b[K", absolute_score);
 
     if let Some(schedule) = best {
         // Sanity check: compare max_violations with schedule score
-        if max_violations.levels[..=max_priority as usize] != schedule.score.levels[..=max_priority as usize] {
+        if absolute_score.levels[..=max_priority as usize] != schedule.score.levels[..=max_priority as usize] {
             println!("\nWARNING: Inconsistency detected in violation counts:");
-            println!("  Search algorithm found: {}", max_violations);
+            println!("  Search algorithm found: {}", absolute_score);
             println!("  Solution reports:       {}", schedule.score);
         }
 
@@ -221,7 +302,7 @@ fn print_progress(limits: &Score, priority: u8, range: Option<(ScoreLevel, Score
 // Solve for a specific priority level, finding minimum violations.
 fn solve_at_priority_level(
     input: &Input,
-    run: &mut SatRun<'_>,
+    run: &mut SatRun<'_, '_>,
     priority: u8,
     max_violations: &mut Score,
 ) -> Result<Option<Schedule>> {
@@ -231,7 +312,7 @@ fn solve_at_priority_level(
     // Try to solve with increasing number of violations until we find a solution
     loop {
         // Create the SAT instance using current violations from max_violations
-        let encoding = run.prepared.instance(max_violations, priority);
+        let mut encoding = run.prepared.instance(max_violations, priority);
         let hallpass_count = encoding.hallpasses.get(&priority).map_or(0, HashSet::len);
         let hallpass_count = ScoreLevel::try_from(hallpass_count)
             .map_err(|_| format!("Priority level {priority} has too many hallpasses to score"))?;
@@ -239,11 +320,17 @@ fn solve_at_priority_level(
         print_progress(max_violations, priority, None);
 
         // Solve the SAT instance
-        match run.solve(&encoding, priority, max_violations) {
+        match run.solve(input, &mut encoding, priority, max_violations) {
             Ok(Some(model)) => {
                 // Convert the SAT solution into a schedule
                 let schedule = decode_solution(input, &encoding, &model)?;
-                verify_solution_score(input, &schedule, model_problems(&encoding, &model), priority);
+                verify_solution_score(
+                    input,
+                    &schedule,
+                    model_problems(&encoding, &model),
+                    priority,
+                    run.fixed_unplaced,
+                );
                 return Ok(Some(schedule));
             }
             Ok(None) => {
@@ -270,7 +357,7 @@ fn solve_at_priority_level(
 // Binary probes retain feasible refinements while only certifying completed priorities.
 fn solve_binary(
     input: &Input,
-    run: &mut SatRun<'_>,
+    run: &mut SatRun<'_, '_>,
     priority: u8,
     limits: &mut Score,
     mut save: impl FnMut(&Schedule) -> Result<()>,
@@ -294,11 +381,11 @@ fn solve_binary(
     loop {
         limits.levels[index] = probe;
         print_progress(limits, priority, Some((lower, upper)));
-        let encoding = run.prepared.instance(limits, priority);
-        match run.solve(&encoding, priority, limits)? {
+        let mut encoding = run.prepared.instance(limits, priority);
+        match run.solve(input, &mut encoding, priority, limits)? {
             Some(model) => {
                 let mut schedule = decode_solution(input, &encoding, &model)?;
-                schedule.optimum_score_prefix = limits.levels[..index].to_vec();
+                schedule.optimum_score_prefix = run.absolute_score(*limits).levels[..index].to_vec();
                 save(&schedule)?;
                 upper = probe;
                 best = Some((schedule, model_problems(&encoding, &model)));
@@ -319,7 +406,7 @@ fn solve_binary(
             && let Some((schedule, problems)) = best
         {
             limits.levels[index] = upper;
-            verify_solution_score(input, &schedule, problems, priority);
+            verify_solution_score(input, &schedule, problems, priority, run.fixed_unplaced);
             return Ok(Some(schedule));
         }
         probe = lower + (upper - lower) / 2;
@@ -350,7 +437,7 @@ pub(super) fn create_basic_variables(input: &Input, encoding: &mut Encoding) -> 
 // Encode the basic constraints of the timetabling problem:
 // 1. Each section must be assigned exactly one time slot
 // 2. Each section must be assigned exactly one room (if it has available rooms)
-pub(super) fn encode_basic_constraints(input: &Input, encoding: &mut Encoding) -> Result<()> {
+pub(super) fn encode_basic_constraints(input: &Input, encoding: &mut Encoding, pins: &PlacementPins) -> Result<()> {
     // Group variables by section for easier processing
     let mut section_to_rooms: HashMap<usize, Vec<i32>> = HashMap::new();
     let mut section_to_times: HashMap<usize, Vec<i32>> = HashMap::new();
@@ -365,8 +452,38 @@ pub(super) fn encode_basic_constraints(input: &Input, encoding: &mut Encoding) -
     }
 
     // Constraint 1: Each section must be assigned exactly one room (if it has available rooms)
-    for (_section, room_vars) in section_to_rooms {
-        if room_vars.is_empty() {
+    // Scoped solves preserve both placed and unplaced activities. Keep the
+    // original variables and scoring domains available to all encoders.
+    for (&section, &(time, room)) in pins {
+        if section >= input.sections.len()
+            || time.is_some_and(|time| !encoding.section_time_vars.contains_key(&(section, time)))
+            || room.is_some_and(|room| !encoding.section_room_vars.contains_key(&(section, room)))
+            || (time.is_none() && room.is_some())
+        {
+            return err("invalid pinned placement");
+        }
+    }
+    let literals: Vec<_> = encoding
+        .section_time_vars
+        .iter()
+        .filter_map(|(&(section, option), &var)| {
+            pins.get(&section).map(|&(time, _)| if Some(option) == time { var } else { -var })
+        })
+        .chain(encoding.section_room_vars.iter().filter_map(|(&(section, option), &var)| {
+            pins.get(&section).map(|&(_, room)| if Some(option) == room { var } else { -var })
+        }))
+        .collect();
+    for literal in literals {
+        encoding.add_clause(vec![literal]);
+    }
+    for (section, room_vars) in section_to_rooms {
+        if pins.contains_key(&section) {
+            continue;
+        }
+        if input.sections[section].time_slots.is_empty() {
+            for var in room_vars {
+                encoding.add_clause(vec![-var]);
+            }
             continue;
         }
 
@@ -379,6 +496,9 @@ pub(super) fn encode_basic_constraints(input: &Input, encoding: &mut Encoding) -
 
     // Constraint 2: Each section must be assigned exactly one time slot
     for (section, time_vars) in section_to_times {
+        if pins.contains_key(&section) {
+            continue;
+        }
         if time_vars.is_empty() {
             return err(format!("Section {} has no available time slots", input.sections[section].name));
         }
@@ -453,7 +573,7 @@ fn encode_room_conflict(
     for &time_a in &section_a_time_slots {
         for &time_b in &section_b_time_slots {
             // Skip if the time slots don't conflict
-            if !input.time_slot_conflicts[time_a][time_b] {
+            if !input.meetings_overlap(section_a, time_a, section_b, time_b) {
                 continue;
             }
 
@@ -479,27 +599,27 @@ fn encode_room_conflict(
 
 // Link section placements to room occupancy and exclude overlapping occupancy.
 pub(super) fn encode_room_occupancy(input: &Input, encoding: &mut Encoding) {
-    let mut rooms = BTreeMap::<usize, BTreeMap<usize, Vec<usize>>>::new();
+    let mut rooms = BTreeMap::<usize, BTreeMap<(usize, SectionBlock), Vec<usize>>>::new();
     for &(section, room) in encoding.section_room_vars.keys() {
         for slot in &input.sections[section].time_slots {
-            rooms.entry(room).or_default().entry(slot.time_slot).or_default().push(section);
+            rooms.entry(room).or_default().entry((slot.time_slot, input.block(section))).or_default().push(section);
         }
     }
 
     for (room, slots) in rooms {
-        let mut occupancies: Vec<(usize, i32)> = Vec::new();
-        for (slot, mut sections) in slots {
+        let mut occupancies: Vec<(usize, SectionBlock, i32)> = Vec::new();
+        for ((slot, block), mut sections) in slots {
             sections.sort_unstable();
             sections.dedup();
             let occupancy = encoding.new_var();
 
             // Distinct overlapping slots cannot both be occupied in this room.
-            for &(other_slot, other_occupancy) in &occupancies {
-                if input.time_slot_conflicts[slot][other_slot] {
+            for &(other_slot, other_block, other_occupancy) in &occupancies {
+                if block.overlaps(other_block) && input.time_slot_conflicts[slot][other_slot] {
                     encoding.add_clause(vec![-occupancy, -other_occupancy]);
                 }
             }
-            occupancies.push((slot, occupancy));
+            occupancies.push((slot, block, occupancy));
 
             // Each section using this room and slot forces the shared occupancy.
             for (index, &section) in sections.iter().enumerate() {
@@ -566,9 +686,16 @@ fn model_problems(encoding: &Encoding, model: &HashSet<i32>) -> Vec<(u8, String)
 }
 
 // Compare scores only when the current priority's allowed count is established.
-fn verify_solution_score(input: &Input, schedule: &Schedule, mut problems: Vec<(u8, String)>, priority: u8) {
+fn verify_solution_score(
+    input: &Input,
+    schedule: &Schedule,
+    mut problems: Vec<(u8, String)>,
+    priority: u8,
+    fixed_unplaced: ScoreLevel,
+) {
     // Verify that the schedule score matches our expectation
     let mut expected_score = Score::new();
+    expected_score.levels[LEVEL_FOR_UNPLACED_SECTION as usize] = fixed_unplaced;
     for (priority, _) in &problems {
         expected_score += *priority;
     }
@@ -620,12 +747,20 @@ mod tests {
             faculty: vec![],
             sections: vec![],
             criteria: vec![],
+            section_blocks: Vec::new(),
             time_slot_conflicts: vec![],
         };
         let criteria = SatCriteria::new();
         let mut limits = crate::score::Score::new();
         let config = SatOpts::default();
-        let mut run = super::SatRun::new(&config, &input, &criteria).unwrap();
+        let mut run = super::SatRun::new(
+            &config,
+            &input,
+            &criteria,
+            &super::PlacementPins::new(),
+            &super::RestrictedRooms::new(),
+        )
+        .unwrap();
         let mut saves = 0;
         let result = super::solve_binary(&input, &mut run, 0, &mut limits, |schedule| {
             saves += 1;
@@ -640,7 +775,14 @@ mod tests {
         assert_eq!(run.timings[0].result, "SAT");
         assert!(!config.sat_timings);
         let config = SatOpts { minimum_hallpasses: MinimumHallpasses::parse("1:1").unwrap(), ..SatOpts::default() };
-        let mut run = super::SatRun::new(&config, &input, &criteria).unwrap();
+        let mut run = super::SatRun::new(
+            &config,
+            &input,
+            &criteria,
+            &super::PlacementPins::new(),
+            &super::RestrictedRooms::new(),
+        )
+        .unwrap();
         assert!(super::solve_binary(&input, &mut run, 1, &mut limits, |_| Ok(())).is_err());
     }
 
@@ -686,6 +828,59 @@ mod tests {
     }
 
     #[test]
+    fn scoped_solve_preserves_one_placed_and_one_unplaced_peer() {
+        let mut input = probe_input(1, 0);
+        input.criteria.clear();
+        input.sections[0].criteria.clear();
+        input.sections[0].hard_conflicts.clear();
+        let mut peer = input.sections[0].clone();
+        peer.name = "Pinned unplaced".into();
+        input.sections.push(peer);
+        let mut movable = input.sections[0].clone();
+        movable.name = "Movable".into();
+        input.sections.push(movable);
+        let pins = [(0, (Some(0), None)), (1, (None, None))].into();
+        let schedule = super::generate_scoped_schedule(
+            &SatOpts::default(),
+            &input,
+            &pins,
+            &super::RestrictedRooms::new(),
+            None,
+            None,
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(schedule.placements[0].time_slot, Some(0));
+        assert_eq!(schedule.placements[1].time_slot, None);
+        assert!(schedule.placements[2].time_slot.is_some());
+        assert_eq!(schedule.score.levels[0], 1);
+        assert_eq!(schedule.optimum_score_prefix, [1]);
+    }
+
+    #[test]
+    fn unplaceable_section_cannot_incur_a_room_penalty() {
+        use crate::input::{Room, RoomWithOptionalPriority, RoomWithPriority};
+        use crate::score::Criterion;
+
+        let mut input = probe_input(1, 0);
+        input.rooms = vec![Room { name: "Lab".into() }];
+        let section = &mut input.sections[0];
+        section.time_slots.clear();
+        section.rooms = vec![RoomWithOptionalPriority { room: 0, priority: None }];
+        section.criteria = vec![0];
+        input.criteria = vec![Criterion::RoomPreference {
+            section: 0,
+            rooms_with_priorities: vec![RoomWithPriority { room: 0, priority: 10 }],
+        }];
+        let schedule = super::generate_schedule(&SatOpts::default(), &input, |_, _| Ok(())).unwrap();
+        assert_eq!(schedule.placements[0].time_slot, None);
+        assert_eq!(schedule.placements[0].room, None);
+        assert_eq!(schedule.score.levels[0], 1);
+        assert_eq!(schedule.optimum_score_prefix.len(), 11);
+        assert_eq!(schedule.optimum_score_prefix[10], 0);
+    }
+
+    #[test]
     fn searches_find_every_boundary_and_respect_minimums() {
         use crate::Search;
         // Cover odd widths and minima above the true optimum without depending on chosen models.
@@ -700,7 +895,14 @@ mod tests {
                             minimum_hallpasses: MinimumHallpasses::parse(&format!("1:{minimum}")).unwrap(),
                             ..SatOpts::default()
                         };
-                        let mut run = super::SatRun::new(&config, &input, &criteria).unwrap();
+                        let mut run = super::SatRun::new(
+                            &config,
+                            &input,
+                            &criteria,
+                            &super::PlacementPins::new(),
+                            &super::RestrictedRooms::new(),
+                        )
+                        .unwrap();
                         let mut limits = crate::score::Score::new();
                         let result = if search == Search::Linear {
                             super::solve_at_priority_level(&input, &mut run, 1, &mut limits)
@@ -735,7 +937,14 @@ mod tests {
                     .unwrap_or_default(),
                 ..SatOpts::default()
             };
-            let mut run = super::SatRun::new(&config, &input, &criteria).unwrap();
+            let mut run = super::SatRun::new(
+                &config,
+                &input,
+                &criteria,
+                &super::PlacementPins::new(),
+                &super::RestrictedRooms::new(),
+            )
+            .unwrap();
             let mut limits = crate::score::Score::new();
             super::solve_binary(&input, &mut run, 1, &mut limits, |_| Ok(())).unwrap().unwrap();
             let probes: Vec<_> = run.timings.iter().map(|t| t.allowed).collect();
@@ -750,7 +959,14 @@ mod tests {
         let input = probe_input(32, 4);
         let criteria = SatCriteria::from_input(&input).unwrap();
         let config = SatOpts { search: crate::Search::Binary, ..SatOpts::default() };
-        let mut run = super::SatRun::new(&config, &input, &criteria).unwrap();
+        let mut run = super::SatRun::new(
+            &config,
+            &input,
+            &criteria,
+            &super::PlacementPins::new(),
+            &super::RestrictedRooms::new(),
+        )
+        .unwrap();
         let mut limits = crate::score::Score::new();
         let mut saved_scores = Vec::new();
         let schedule = super::solve_binary(&input, &mut run, 1, &mut limits, |schedule| {
@@ -774,7 +990,14 @@ mod tests {
         let config = SatOpts { search: Search::Binary, ..SatOpts::default() };
         let criteria = SatCriteria::from_input(&input).unwrap();
         let mut limits = crate::score::Score::new();
-        let mut run = super::SatRun::new(&config, &input, &criteria).unwrap();
+        let mut run = super::SatRun::new(
+            &config,
+            &input,
+            &criteria,
+            &super::PlacementPins::new(),
+            &super::RestrictedRooms::new(),
+        )
+        .unwrap();
         super::solve_binary(&input, &mut run, 0, &mut limits, |_| Ok(())).unwrap().unwrap();
         assert_eq!(run.timings.len(), 1);
         assert_eq!(run.timings[0].allowed, 0);
@@ -792,7 +1015,14 @@ mod tests {
         });
         input.sections[0].criteria.push(2);
         let criteria = SatCriteria::from_input(&input).unwrap();
-        let mut run = super::SatRun::new(&config, &input, &criteria).unwrap();
+        let mut run = super::SatRun::new(
+            &config,
+            &input,
+            &criteria,
+            &super::PlacementPins::new(),
+            &super::RestrictedRooms::new(),
+        )
+        .unwrap();
         assert!(super::solve_binary(&input, &mut run, 0, &mut limits, |_| Ok(())).is_err());
         assert!(super::solve_binary(&input, &mut run, 1, &mut limits, |_| Ok(())).unwrap().is_none());
         assert_eq!(run.timings.last().unwrap().allowed, 1);

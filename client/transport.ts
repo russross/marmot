@@ -16,11 +16,12 @@ function status(code: string | null, message: string | null): void {
     throw new RpcError(code === null ? 2 : Number(code), description);
 }
 
-type Unary = "BulkLoad" | "GetRoot" | "GetNodes" | "Commit";
+type Unary = "BulkLoad" | "GetRoot" | "GetNodes" | "ReportReconciliation" | "Commit" | "Login" | "WhoAmI" | "Apply" | "Preview" | "SetPassword" | "PreviewSolve";
 type Method = Unary | "WatchRoot";
 
 export class Transport {
     private readonly endpoint: string;
+    private session?: { token: string; actingRole?: "college-admin" };
 
     constructor(endpoint: string, private readonly signal: AbortSignal) {
         const url = new URL(endpoint, globalThis.location?.href);
@@ -28,6 +29,10 @@ export class Transport {
             throw new Error("Use an HTTP or HTTPS scheduling server URL.");
         }
         this.endpoint = url.href.replace(/\/$/, "");
+    }
+
+    authorize(token: Uint8Array, actingRole?: "college-admin"): void {
+        this.session = { token: btoa(String.fromCharCode(...token)), actingRole };
     }
 
     async call(method: Unary, bytes: Uint8Array = empty): Promise<Uint8Array> {
@@ -49,14 +54,20 @@ export class Transport {
         const request = new Uint8Array(5 + bytes.length);
         new DataView(request.buffer).setUint32(1, bytes.length);
         request.set(bytes, 5);
-        const service = method === "Commit" ? "Scheduling" : "SnapshotSync";
+        const service = (method === "Commit" || method === "PreviewSolve") ? "Scheduling" : (method === "Login" || method === "SetPassword" || method === "WhoAmI") ? "Accounts"
+            : (method === "Apply" || method === "Preview") ? "PolicyAdministration" : "SnapshotSync";
+        const headers = new Headers({
+            "content-type": "application/grpc-web+proto",
+            accept: "application/grpc-web+proto",
+            "x-grpc-web": "1",
+        });
+        if ((method === "Commit" || method === "Apply" || method === "Preview" || method === "PreviewSolve" || method === "WhoAmI") && this.session) {
+            headers.set("marmot-session-bin", this.session.token);
+            if (this.session.actingRole) headers.set("marmot-acting-role", this.session.actingRole);
+        }
         const response = await fetch(`${this.endpoint}/marmot.sync.v1.${service}/${method}`, {
             method: "POST",
-            headers: {
-                "content-type": "application/grpc-web+proto",
-                accept: "application/grpc-web+proto",
-                "x-grpc-web": "1",
-            },
+            headers,
             body: request,
             signal,
         });

@@ -27,6 +27,6 @@ Working layout
 
 *   `src/` contains the Rust scheduling library, preparation, score evaluator, search and SAT engines, server and remote solver. `kissat/` supplies the native SAT backend. Run Rust formatting, Clippy, then affected tests with the applicable features.
 *   `proto/sync.proto` declares the internal messages and field numbers. `client/wasm/` and `client/` expose verified state and editing to browser and terminal consumers. Use `make -C client check` for client changes.
-*   `data/` stages the college research term and provides the gRPC seeder and report tools. `archive/` contains separate historical fixtures. Preserve term-specific provenance and exceptions when changing imports.
-*   `app/` is the standalone faculty coaching application with its own installed semester snapshots. `ui/` and `sheet/` produce viewer and spreadsheet outputs.
+*   `data/` contains the Fall 2027 college seed sources, client importer, and audit tools. `archive/` contains separate historical fixtures. Preserve term-specific provenance and exceptions when changing imports.
+*   `archive/faculty-coaching/` contains the retired faculty coaching application source. `ui/` and `sheet/` produce viewer and spreadsheet outputs.
 *   Trace changes from authored input through preparation, scoring, publication and consumers as applicable. Keep natural keys at protocol boundaries and compact solver indices local to a prepared snapshot.

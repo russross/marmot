@@ -57,10 +57,12 @@ pub fn load_input(db_path: &str, departments: &[String], show_faculty_preference
     load_shared_day_off_preferences(&db, &faculty, &faculty_index, &mut criteria)?;
     println!(" took {}ms", start.elapsed().as_millis());
 
-    let mut input = Input { term_name, rooms, time_slots, faculty, sections, criteria, time_slot_conflicts };
+    let section_blocks = Input::derive_section_blocks(sections.iter().map(|section| section.name.as_str()));
+    let mut input =
+        Input { term_name, rooms, time_slots, faculty, sections, criteria, time_slot_conflicts, section_blocks };
     rebalance_faculty_preferences(&mut input, show_faculty_preference_priorities)?;
     merge_shared_day_off_preferences(&mut input.criteria)?;
-    crate::preparation::group_interval_preferences(&mut input.criteria);
+    crate::preparation::group_interval_preferences(&mut input);
     compute_neighbors(&mut input.sections, &input.criteria);
 
     Ok(input)
@@ -1175,7 +1177,7 @@ mod shared_day_off_tests {
 
     fn database() -> Connection {
         let db = Connection::open(":memory:").unwrap();
-        db.execute(include_str!("../data/schema.sql")).unwrap();
+        db.execute(include_str!("testdata/legacy-scheduling.sql")).unwrap();
         db.execute(
             "PRAGMA foreign_keys = ON;
             INSERT INTO departments VALUES ('Computing');

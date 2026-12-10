@@ -8,6 +8,7 @@ use super::solver::Schedule;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
 const EFFECTIVE_PRIORITY_BUCKETS: usize = (MAX_PRIORITY - START_LEVEL_FOR_PREFERENCES + 1) as usize;
@@ -99,7 +100,7 @@ pub fn rebalance_faculty_preferences(input: &mut Input, show_details: bool) -> R
     Ok(())
 }
 
-#[cfg(feature = "server")]
+#[cfg(feature = "authorization")]
 pub(crate) fn rebalance_prepared_preferences(input: &mut Input) -> Result<(BTreeSet<usize>, Option<String>)> {
     rebalance(input, true, true)
 }
@@ -109,6 +110,7 @@ fn rebalance(
     show_details: bool,
     tolerate_incomplete: bool,
 ) -> Result<(BTreeSet<usize>, Option<String>)> {
+    #[cfg(not(target_arch = "wasm32"))]
     let started = Instant::now();
     let mut grouped: BTreeMap<(usize, u8), Vec<usize>> = BTreeMap::new();
     for (criterion_index, criterion) in input.criteria.iter().enumerate() {
@@ -183,6 +185,7 @@ fn rebalance(
 
     let details = show_details.then(|| rebalancing_details(input, &buckets));
 
+    #[cfg(not(target_arch = "wasm32"))]
     println!(
         "balanced {} effective faculty preferences from {} stated preferences into {} effective priorities in {}ms",
         buckets.iter().flat_map(|bucket| &bucket.impacts).map(|impact| impact.effective_preferences).sum::<usize>(),
@@ -335,7 +338,9 @@ fn count_shared_pair_prefix(
     let faculty = [first.tiers[0].faculty, second.tiers[0].faculty];
     let overlapping =
         input.faculty[faculty[0]].sections.iter().any(|section| input.faculty[faculty[1]].sections.contains(section));
-    if overlapping {
+    let mixed_blocks =
+        input.spans_blocks(faculty.iter().flat_map(|&member| input.faculty[member].sections.iter().copied()));
+    if overlapping || mixed_blocks {
         let tiers: Vec<PreferenceTier> =
             first.tiers[..=first.prefix].iter().chain(&second.tiers[..=second.prefix]).cloned().collect();
         return count_joint_assignments(input, &tiers, &faculty);
@@ -516,7 +521,7 @@ impl JointCounter<'_> {
                     self.input.faculty[f].sections.contains(&section) && self.input.faculty[f].sections.contains(&other)
                 }) && self.schedule.placements[other]
                     .time_slot
-                    .is_some_and(|t| self.input.time_slot_conflicts[option.time_slot][t])
+                    .is_some_and(|t| self.input.meetings_overlap(section, option.time_slot, other, t))
             });
             if conflict {
                 continue;
@@ -562,7 +567,18 @@ fn count_preference_prefixes(
     let mut counts: Vec<DayHistogram> = (0..=tiers.len()).map(|_| DayHistogram::new()).collect();
     let mut room_cache: HashMap<(usize, Vec<usize>), u64> = HashMap::new();
 
-    enumerate_time_assignments(input, tiers, &ordered_sections, 0, &mut schedule, &mut counts, &mut room_cache, stats)?;
+    let mixed_blocks = input.spans_blocks(ordered_sections.iter().copied());
+    enumerate_time_assignments(
+        input,
+        tiers,
+        &ordered_sections,
+        0,
+        &mut schedule,
+        &mut counts,
+        &mut room_cache,
+        stats,
+        mixed_blocks,
+    )?;
     Ok(counts)
 }
 
@@ -576,6 +592,7 @@ fn enumerate_time_assignments(
     counts: &mut [DayHistogram],
     room_cache: &mut HashMap<(usize, Vec<usize>), u64>,
     stats: &mut CountingStats,
+    mixed_blocks: bool,
 ) -> Result<()> {
     if section_index < ordered_sections.len() {
         let section = ordered_sections[section_index];
@@ -584,7 +601,7 @@ fn enumerate_time_assignments(
             let overlaps = ordered_sections[..section_index].iter().any(|&other_section| {
                 schedule.placements[other_section]
                     .time_slot
-                    .is_some_and(|other_time| input.time_slot_conflicts[time_slot][other_time])
+                    .is_some_and(|other_time| input.meetings_overlap(section, time_slot, other_section, other_time))
             });
             if overlaps {
                 continue;
@@ -599,6 +616,7 @@ fn enumerate_time_assignments(
                 counts,
                 room_cache,
                 stats,
+                mixed_blocks,
             )?;
             schedule.placements[section].time_slot = None;
         }
@@ -610,13 +628,43 @@ fn enumerate_time_assignments(
         if prefix > 0 && !tier_time_preferences_satisfied(input, &tiers[prefix - 1], schedule) {
             break;
         }
-        let room_count = count_room_assignments(input, tiers, prefix, ordered_sections, schedule, room_cache, stats)?;
+        let room_count = if mixed_blocks {
+            count_mixed_block_rooms(input, &tiers[..prefix], ordered_sections, schedule, 0)?
+        } else {
+            count_room_assignments(input, tiers, prefix, ordered_sections, schedule, room_cache, stats)?
+        };
         if room_count == 0 {
             break;
         }
         counts[prefix].add(faculty_teaching_days(input, schedule, tiers[0].faculty, Days { days: 127 }), room_count)?;
     }
     Ok(())
+}
+
+fn count_mixed_block_rooms(
+    input: &Input,
+    tiers: &[PreferenceTier],
+    remaining: &[usize],
+    schedule: &mut Schedule,
+    index: usize,
+) -> Result<u64> {
+    let Some(&section) = remaining.get(index) else {
+        return Ok(u64::from(tiers.iter().all(|tier| {
+            tier.criteria.iter().all(|&criterion| input.criteria[criterion].check(input, schedule).is_empty())
+        })));
+    };
+    if input.sections[section].rooms.is_empty() {
+        return count_mixed_block_rooms(input, tiers, remaining, schedule, index + 1);
+    }
+    let mut total = 0_u64;
+    for option in &input.sections[section].rooms {
+        schedule.placements[section].room = Some(option.room);
+        total = total
+            .checked_add(count_mixed_block_rooms(input, tiers, remaining, schedule, index + 1)?)
+            .ok_or("faculty room-assignment count overflow")?;
+    }
+    schedule.placements[section].room = None;
+    Ok(total)
 }
 
 fn tier_time_preferences_satisfied(input: &Input, tier: &PreferenceTier, schedule: &Schedule) -> bool {
@@ -628,7 +676,8 @@ fn tier_time_preferences_satisfied(input: &Input, tier: &PreferenceTier, schedul
             FacultyPreferenceKind::AvoidRooms { .. }
             | FacultyPreferenceKind::SameDayOffAs { .. }
             | FacultyPreferenceKind::NoRoomSwitch { .. }
-            | FacultyPreferenceKind::TooManyRooms { .. } => true,
+            | FacultyPreferenceKind::TooManyRooms { .. }
+            | FacultyPreferenceKind::TooManyRoomsInBlocks { .. } => true,
             _ => preference.check(input, schedule).is_empty(),
         }
     })
@@ -816,6 +865,7 @@ fn effective_preference_count(criterion: &Criterion) -> usize {
         | FacultyPreferenceKind::EvenlySpread { .. }
         | FacultyPreferenceKind::NoRoomSwitch { .. }
         | FacultyPreferenceKind::TooManyRooms { .. }
+        | FacultyPreferenceKind::TooManyRoomsInBlocks { .. }
         | FacultyPreferenceKind::GapTooLong { .. }
         | FacultyPreferenceKind::GapTooShort { .. }
         | FacultyPreferenceKind::ClusterTooLong { .. }
@@ -1165,6 +1215,7 @@ mod tests {
                 preference(12, FacultyPreferenceKind::TooManyRooms { desired_max_rooms: 1 }),
                 preference(13, FacultyPreferenceKind::AvoidRooms { section: 0, rooms: vec![0] }),
             ],
+            section_blocks: Vec::new(),
             time_slot_conflicts: vec![vec![true, false, false], vec![false, true, false], vec![false, false, true]],
         };
         let tiers: Vec<PreferenceTier> = (0..4)

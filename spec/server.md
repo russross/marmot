@@ -1,17 +1,27 @@
 Term server
 ===========
 
-The scheduling server owns one live SQLite database for one term. Start a fresh database for another term. It persists canonical editable records, placement presence, assignments, solve metadata and operation receipts. Rebuild the prepared projection from durable facts at startup. Native clients, browser clients, reporting tools and the Python importer use the service. The importer's in-memory SQLite staging and historical comparison databases are independent of the live store.
+The scheduling server owns one live SQLite database for one term. Start a fresh database for another term. It persists canonical editable records, placement presence, assignments, solve metadata and operation receipts. Rebuild the prepared projection from durable facts at startup. Native clients, browser clients, reporting tools and the term importer use the service. The importer uses the same client session and edits as interactive clients.
+
+Relational storage
+------------------
+
+Store scheduling and authorization facts in typed SQLite tables with natural primary keys. Store relationships in foreign-key columns or association tables. Enable foreign-key enforcement on every connection. Use uniqueness and check constraints for invariants that the schema can express. Use `ON UPDATE CASCADE` for references that follow a renamed key. Rust checks authorization, optimistic preconditions, placement eligibility, and scoring within the same transaction.
+
+The calendar, holidays, time slots, buildings, rooms, room and time tag memberships, departments, programs, faculty profiles, faculty availability, faculty preference lists, course formats, courses, and section listings use typed SQLite tables. Foreign keys enforce a room’s optional building, tag membership, department affiliations, and the owners and blocked slots of faculty availability. The server reconstructs their protocol records when it loads the committed graph. Preference lists retain request order and keep empty lists distinct from absent lists. Their faculty, partner, slot and tag references use foreign keys. Foreign keys enforce course departments, formats and requisites, section ownership and listing links, instructor rosters, room and time selectors, and section references in preference requests. Placement presence, raw assignments, and solver metadata also use typed tables. A foreign key binds assignments and metadata to the placement. Raw assignment names can outlive their section, room, or time slot so invalid assignments remain available for optimistic repair. Curriculum rules use typed tables and foreign keys for their program or source section, selectors, and included groups. Authored records are reconstructed for the protocol from their relational representation.
 
 Build and lifecycle
 -------------------
 
     cargo build --features server --bins
+    target/debug/marmot-server bootstrap DATABASE TERM START END ACCOUNT [HOLIDAY...] < PASSWORD_FILE
     target/debug/marmot-server DATABASE LISTEN_ADDRESS
-    data/seed-server HOST:PORT
-    target/debug/marmot-solve http://HOST:PORT sat
+    make -C client wasm
+    data/seed-server --dry-run
+    data/seed-server --apply http://HOST:PORT
+    target/debug/marmot-solve http://HOST:PORT preview [--placement] [SECTION ...] > candidate.pb
 
-Seeding submits one atomic group with an expected-absent term. Keep the term identity stable. Publish initial inputs even when no placement exists. A solver can produce the first placement, including a partial one. Subsequent saves edit that same placement. The native solver CLI currently attempts a subsequent save only for a strict lexicographic improvement. In the interactive workflow, the solver proposes assignments for the invoking user’s draft, which the user submits with their own credentials. A failed final save writes a local SolverRecovery containing the original request, candidate, error and outcome-unknown indicator. It preserves original optimistic preconditions.
+Local bootstrap creates the term and first administrator atomically. Seeding submits the input graph as one authenticated client draft. The optional seed placement is reviewed and committed through the same client draft path as an interactive placement. See [the import notes](../data/README.md). Keep the term identity stable. Publish initial inputs even when no placement exists. A solver can produce the first placement, including a partial one. Subsequent saves edit that same placement. The native solver preview command uses the caller’s credentials and emits a read-only SolvePreview for the verified root. An omitted section list uses all activities permitted by PreviewSolve. Calling the native solver with only the endpoint runs the scoped preview. Native SAT, search and DFS commands authenticate and evaluate PreviewSolve against a verified snapshot. They pin every other activity, including unplaced activities, and check the session and root again before writing a candidate file. The tweak command prepares manual placement changes for draft review. A session imports the candidate, reviews it under the acting user’s Cedar authority, and submits the ordinary draft. Local optimization can include an objective certificate, which the server independently validates.
 
 Internal services
 -----------------
@@ -22,6 +32,12 @@ Internal services
 | SnapshotSync.GetRoot | Empty → Root(hash). |
 | SnapshotSync.GetNodes | NodeRequest(root, paths) → Nodes. Each node carries its path and either bytes or a branch of (key, hash) children. Stale root gives FAILED_PRECONDITION. |
 | SnapshotSync.WatchRoot | Empty → stream of Root hints. |
+| Accounts.Login | LoginRequest → 24-hour opaque LoginSession. |
+| Accounts.WhoAmI | Authenticated empty request → current account key and the corresponding published root. |
+| Accounts.SetPassword | SetPasswordRequest → Empty. A missing password clears the target verifier. |
+| PolicyAdministration.Preview | Authenticated PolicyChangeRequest → prospective AuthorizationState. Evaluates the same batch as Apply and rolls back all changes. |
+| PolicyAdministration.Apply | Authenticated PolicyChangeRequest → Root. Compares the expected SHA-256 of the canonical AuthorizationState protobuf. Duplicate policy names and unavailable foreign-key targets reject a policy batch with INVALID_ARGUMENT. An optional expected result digest binds the reviewed expansion. All changes are authorized against the original state and published atomically. |
+| Scheduling.PreviewSolve | Authenticated SolvePreviewRequest(root, sections) → a read-only SAT candidate. Activities outside Cedar-authorized scope are pinned. Placement mode uses placement and destination-room authority and reviews the resulting candidate under ordinary transaction rules. A stale root gives ABORTED. |
 | Scheduling.Commit | CommitRequest(operation_id, term, changes, solve_metadata?) → Root. Optimistic conflicts give ABORTED, invalid inputs INVALID_ARGUMENT, and unexpected storage failures INTERNAL. |
 
 Native gRPC and gRPC-Web reach the same service. The server serializes validation, SQLite commit, and publication. It periodically rebuilds an independent projection under the writer lock. On divergence, save a versioned SnapshotAudit of both complete snapshots and publish the database-derived copy. See [Transactions](transactions.md), [Entropy](entropy.md) and [protobuf layouts](../proto/sync.proto).
@@ -31,4 +47,12 @@ Shared library boundaries
 
 Core Rust owns scheduling types, criteria, domains, score evaluation, move/undo and preference balancing. Server preparation turns authoritative input into natural-key facts and diagnostics. Shared conversion translates a verified snapshot into compact solver input. SAT and search consume one immutable problem for a run. A solver converts results back to natural keys. Rust clients share Merkle verification. Browser WASM verifies the tree and encodes commits. The JS/TS session owns transport, subscriptions, input drafts and presentation projections. The UI renders session results and submits user intent.
 
-Under the authorization and placement-review targets, the Rust core also owns Cedar evaluation and the move preview used by client and server. The server binds identity and decides against current committed state. Changes needing preparation of new inputs require a prepared prospective problem. A client must identify whether it is showing committed, staged or server-prepared values.
+The Rust core also owns Cedar evaluation and the move preview used by client and server. The server binds identity and decides against current committed state. Changes needing preparation of new inputs require a prepared prospective problem. A client must identify whether it is showing committed, staged or server-prepared values.
+
+
+Server logging
+--------------
+
+The server writes logs to stderr. The service manager supplies timestamps and application identity. The default level emits dataset counts, snapshot roots, diagnostics and active score at startup, along with client attachment, bulk downloads, reconciliation rounds, audit repairs and one outcome line per scheduling or policy transaction. A transaction line identifies the operation, authenticated account, acting context, preconditions, authorization, write outcome and object kinds. The regular account context uses resource-specific grants. The college-admin context selects term-wide authority. Successful transactions report effective placement changes by owning department, count moved activities, identify displacements and record score changes by priority. An input-only edit can change the active score. The score and placement summary compare the actual published states on either side of the serialized transaction.
+
+Set `MARMOT_LOG=debug` to include changed objects and before/after values for changed fields, Cedar decisions and diagnostic policy IDs, delegation chain decisions and reconciled leaf paths. Assignment, placement and solve metadata changes use the placement summary at both levels. Logs omit credentials and tokens.

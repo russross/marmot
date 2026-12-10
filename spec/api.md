@@ -55,7 +55,7 @@ Inspection scopes
 *   **Faculty** includes that person, their assigned sections and the courses of those sections. Shared cross-listed and supplemental meetings follow their teaching relationships.
 *   All scopes include term metadata and the shared rooms, times, tags, buildings, and course formats directly used by visible records. Related summaries use the same scope as top-level rows. Prepared pair conflicts are visible within a scope when both sections are present.
 
-These are provisional inspection rules. All scope descriptors are selectable and the session holds the complete dataset. Authorization is a later server and client policy.
+All scope descriptors are selectable, and the session holds the complete dataset. The selected view does not authorize edits.
 
 
 Input editing API
@@ -67,8 +67,9 @@ Input editing API
 | `session.editInput(write)`     | Accepts a typed `add`, `edit`, `delete`, or `rename`. Automatically commits outside a batch. |
 | `session.begin()`              | Opens one batch in the selected scope. Close the draft before changing scope. |
 | `session.preview()`            | Returns the current draft state, captured before, proposed after, synchronized current value, and stale flags, or `null`. |
+| `session.reviewDraft()`        | Runs the server's pure transaction evaluator in WASM against the session's verified root. Reports accepted, denied, protected-score, personal-score, conflict, or invalid, with the placement score delta when applicable. A Cedar denial includes the denied action and natural resource key when a specific action failed. A protected-score rejection includes the first worsening priority and its before and after counts. |
 | `session.refresh(ref?)`        | Syncs, then acknowledges observed overlaps on one entry or all entries. Returns the stale entries as they appeared before refreshing. |
-| `session.commit()`             | Submits the captured group as one optimistic write. A rejection leaves it pending. |
+| `session.commit()`             | Submits the captured group as one optimistic write. A rejection leaves it pending and requires a fresh placement review before retrying. |
 | `session.rollback(ref?)`       | Withdraws one entry or discards the entire draft. |
 
 Pass an `InputRef` with `kind` and its exact natural `key`. A `conflict_group` reference also carries `department` and `program`. For an edit, supply named fields in the patch. For example, a section faculty assignment writes the section's entire instructor list. Availability windows and preference lists are complete logical values, so opening two editors for the same list still addresses one optimistic before-value. For repeated updates to an existing entry, the library builds on its staged after-value and retains the before-value captured on its first edit. A staged rename remains addressed by the original key up to commit.
@@ -77,9 +78,38 @@ Use `draft` session events to render the draft state and `stale` events to bring
 
 A rejected single edit remains available for refresh, retry, or rollback. An indeterminate transport failure freezes the draft; retrying `commit()` sends the same operation ID and request bytes. Processing and synchronization continue through the normal update path if the server had accepted the first attempt.
 
-Until authorization is implemented, college can edit all supported inputs. Departments edit their courses, sections, faculty, programs, affiliated preferences and availability, and conflict inputs they own. Programs edit their own conflict sets. Faculty edit their own profile, availability, and preferences. Shared resources stay under college editing. These editing rules are narrower than inspection, which includes related records for context. Term seeding remains the importer's responsibility. Placement edits are outside this API.
+Inspection scope selects what the UI displays. The client refreshes the session’s account name at the verified root, so faculty renames preserve local authorization decisions. Cedar determines edit authority from the authenticated account, acting role, and current policy. A draft may address any readable natural key, including a section outside the selected view that the actor has explicit permission to edit.
 
 Placement and policy operations
 -------------------------------
 
-**Target.** A typed move preview returns the candidate assignment, every displaced activity, resulting score delta, eligibility and authorization results. Grabbing or hovering is read-only. Applying a preview adds its exact writes to a reversible draft. Revalidate the whole draft at commit and retain rejected work for review. A role switch cannot silently rebind pending writes. Expose bounded policy administration macros as session operations. UI code displays reasons and requests actions through the session. It never assembles Cedar policies, Merkle requests or solver constraints.
+A typed move preview returns the candidate assignment, every displaced activity, resulting score delta, eligibility and authorization results. Grabbing or hovering is read-only. Applying a preview adds its exact writes to a reversible draft. Revalidate the whole draft at commit and retain rejected work for review. A role switch cannot silently rebind pending writes. Expose bounded policy administration macros as session operations. UI code displays reasons and requests actions through the session. It never assembles Cedar policies, Merkle requests or solver constraints.
+
+
+Placement drafts
+----------------
+
+`session.reviewMove(edit)` proposes a single change against the verified placement with any staged edits applied and includes explicit unplacements for every conflicting incumbent. The normal transaction review checks the entire proposal before it can be staged. Drafts containing identity renames use explicit batch review to address their exact write keys.
+
+`session.reviewPlacement(edits, initialize)` evaluates an explicit list of assignment changes against the current verified root and any existing input draft. Each change supplies an activity's section code and a destination slot with an optional room. A null slot explicitly unplaces it. Set `initialize` when creating the first placement. The session captures before-values. A review returns the root, proposed writes and the complete transaction decision, including the score delta. Personal-placement score failures identify a worsened curriculum priority or a change outside the actor’s preferences.
+
+`session.stagePlacement(review)` stages the exact accepted candidate while its root and source draft still match. Placement and input edits share one draft and one commit. The commit sends the reviewed score delta and eligibility digest, and subsequent input edits require another review. The server checks before-values and recomputes the decision after serializing concurrent writes.
+
+
+`session.refreshPlacement()` synchronizes and acknowledges changed assignment before-values while keeping the desired destinations. It drops changes already reflected in the synchronized schedule and clears the score and eligibility review. Review the resulting draft again before submitting it.
+
+
+Scoped solver previews
+----------------------
+
+`session.solvePreview(sections?, mode?)` requests a read-only SAT candidate against the verified committed root. The server checks PreviewSolve on each requested activity. Omitting the section list uses the caller's entire preview scope. Every other activity keeps its committed effective assignment or its unplaced status. Before returning a solver result, the server checks that the root and authenticated session are still current. The result identifies the root, movable set, proposed edits and score delta. `session.reviewSolverPreview(candidate)` evaluates the candidate under the current session's normal placement and combined-draft rules before it can be staged. Preview authority alone permits speculative runs during an input-only editing phase. With mode `placement`, the server pins activities outside the caller’s placement scope and restricts new room and time combinations to permitted rooms. It may retain an exact incumbent in a restricted room. The server checks the candidate with ordinary placement review, including protected and personal score rules, before returning it. The solver excludes placements that fail those checks and continues searching within the preview deadline. Review accepts either the decoded candidate or the native preview command’s protobuf bytes. It checks the root and recomputes authorization, eligibility and score effects from the current draft. A local optimization candidate can carry solver metadata for the server to validate at commit. In the terminal client, `import-solve FILE` stages an accepted candidate for inspection with `commit preview` and explicit submission with `commit`.
+
+Account authority
+-----------------
+
+Use `session.allowsAction("ChangeOwnPassword", "account/" + account)` to display self-service controls and `AdministerPassword` on the same resource for administrator controls. The evaluator reads the synchronized grant and selected role. `session.setPassword(account, password)` submits a fresh server decision. A null password requests an administrator clear.
+
+Policy administration
+---------------------
+
+`session.reviewPolicy(changes)` sends a typed batch bound to the policy digest at the verified root and returns the validated prospective policy state. The server evaluates the batch in a rolled-back transaction so callers can display the expanded actions, scopes, recipients and issuers. It accepts department access macros, closures, college roles, protected score prefixes, bounded grants and restrictions. A college role grant with `createAccount: true` creates a new account with no password as part of the same reviewed operation. `session.applyPolicy(review)` submits the reviewed batch with a digest of its prospective policy state. The server expands macros and authorizes every operation against the previous committed policy. If the outcome is unknown, retry with the same review to resolve its receipt. A concurrent change to policy requires a fresh review.

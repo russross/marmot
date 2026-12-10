@@ -5,6 +5,7 @@ service SnapshotSync {
   rpc BulkLoad(Empty) returns (Snapshot);
   rpc GetRoot(Empty) returns (Root);
   rpc GetNodes(NodeRequest) returns (Nodes);
+  rpc ReportReconciliation(ReconciliationReport) returns (Empty);
   rpc WatchRoot(Empty) returns (stream Root);
 }
 
@@ -18,6 +19,18 @@ message Leaf {
 message Snapshot {
   Root root = 1;
   repeated Leaf leaves = 2;
+}
+// Client telemetry after verifying the reconciled snapshot.
+message ReconciliationReport {
+  Root from = 1;
+  Root to = 2;
+  uint32 node_rounds = 3;
+  bool bulk_fallback = 4;
+  repeated ReconciledLeaf changes = 5;
+}
+message ReconciledLeaf {
+  Path path = 1;
+  bool removed = 2;
 }
 message NodeRequest {
   Root root = 1;
@@ -39,6 +52,129 @@ message Nodes { repeated Node nodes = 1; }
 
 service Scheduling {
   rpc Commit(CommitRequest) returns (Root);
+  rpc PreviewSolve(SolvePreviewRequest) returns (SolvePreview);
+}
+
+message SolvePreviewRequest {
+  Root base = 1;
+  repeated string sections = 2;
+  bool restrict_to_placement = 3;
+}
+message ProposedPlacement {
+  string section = 1;
+  optional string slot = 2;
+  optional string room = 3;
+}
+message SolvePreview {
+  Root base = 1;
+  repeated string movable = 2;
+  repeated ProposedPlacement edits = 3;
+  repeated sint32 score_delta = 4;
+  SolveMetadata solve_metadata = 5;
+}
+
+service Accounts {
+  rpc Login(LoginRequest) returns (LoginSession);
+  rpc WhoAmI(Empty) returns (SessionIdentity);
+  rpc SetPassword(SetPasswordRequest) returns (Empty);
+}
+
+message LoginRequest {
+  string account = 1;
+  string password = 2;
+}
+message LoginSession {
+  bytes token = 1;
+}
+message SessionIdentity {
+  string account = 1;
+  Root root = 2;
+}
+message SetPasswordRequest {
+  bytes token = 1;
+  bool acting_as_college_admin = 2;
+  string account = 3;
+  optional string password = 4;
+}
+
+service PolicyAdministration {
+  rpc Preview(PolicyChangeRequest) returns (AuthorizationState);
+  rpc Apply(PolicyChangeRequest) returns (Root);
+}
+
+message PolicyScope {
+  oneof target {
+    Empty term = 1;
+    string department = 2;
+    string record = 3;
+  }
+  optional string within_department = 4;
+}
+message SchedulingGrant {
+  string name = 1;
+  string grantee = 2;
+  string issuer = 3;
+  optional string parent = 4;
+  string action = 5;
+  PolicyScope scope = 6;
+  bool delegable = 7;
+}
+message SchedulingRestriction {
+  string name = 1;
+  string actor = 2;
+  string action = 3;
+  PolicyScope scope = 4;
+}
+message AuthorizationState {
+  uint32 schema_version = 1;
+  repeated string college_administrators = 2;
+  repeated SchedulingGrant grants = 3;
+  repeated SchedulingRestriction restrictions = 4;
+  repeated string closed_departments = 5;
+  bool term_closed = 6;
+  uint32 protected_score_prefix = 7;
+  repeated string password_self_service = 8;
+}
+message SchedulingClosure {
+  optional string department = 1;
+  bool closed = 2;
+}
+message CollegeRoleChange {
+  string account = 1;
+  bool granted = 2;
+  bool create_account = 3;
+}
+message DepartmentAccess {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    CHAIR = 1;
+    FACULTY_PEER_EDITS = 2;
+    FACULTY_OWN_PREFERENCES = 3;
+  }
+  string name = 1;
+  string department = 2;
+  string account = 3;
+  Kind kind = 4;
+  bool enabled = 5;
+}
+message PolicyChange {
+  oneof change {
+    SchedulingGrant issue_grant = 1;
+    string revoke_grant = 2;
+    SchedulingRestriction impose_restriction = 3;
+    string remove_restriction = 4;
+    SchedulingClosure set_closure = 5;
+    CollegeRoleChange set_college_role = 6;
+    uint32 set_protected_score_prefix = 7;
+    DepartmentAccess set_department_access = 8;
+  }
+}
+message PolicyChangeRequest {
+  bytes operation_id = 1;
+  string term = 2;
+  bytes expected_policy_hash = 3;
+  repeated PolicyChange changes = 4;
+  optional bytes expected_result_hash = 5;
 }
 
 message Term {
@@ -226,6 +362,7 @@ message Record {
     CourseFormat course_format = 21;
     SolveMetadata solve_metadata = 22;
     PreferenceReport preference_report = 23;
+    AuthorizationState authorization = 24;
   }
 }
 message Change {
@@ -235,6 +372,7 @@ message Change {
 }
 message ScoreReview {
   repeated sint32 expected_delta = 1;
+  optional bytes eligibility_digest = 2;
 }
 message CommitRequest {
   bytes operation_id = 1;
@@ -242,14 +380,6 @@ message CommitRequest {
   repeated Change changes = 3;
   SolveMetadata solve_metadata = 4;
   ScoreReview score_review = 5;
-}
-
-// Local artifact written when a solver's final commit fails.
-message SolverRecovery {
-  CommitRequest request = 1;
-  repeated Assignment candidate = 2;
-  string error = 3;
-  bool outcome_unknown = 4;
 }
 
 // Diagnostic artifact for a discrepancy between memory and durable state.

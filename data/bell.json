@@ -1,0 +1,209 @@
+{
+  "tags": {
+    "3 credit bell schedule": [
+      "MWF0900+50",
+      "MWF1000+50",
+      "MWF1100+50",
+      "MW1200+75",
+      "MW1330+75",
+      "MW1500+75",
+      "TR0900+75",
+      "TR1030+75",
+      "TR1200+75",
+      "TR1330+75",
+      "TR1500+75"
+    ],
+    "3 credit bell schedule late": [
+      "MW1630+75",
+      "TR1630+75"
+    ],
+    "3 credit bell schedule evening": [
+      "M1800+150",
+      "T1800+150",
+      "W1800+150",
+      "R1800+150"
+    ],
+    "1 credit bell schedule": [
+      "F0900+50",
+      "F1000+50",
+      "F1100+50",
+      "M1200+50",
+      "M1330+50",
+      "T0900+50",
+      "T1000+50",
+      "T1100+50",
+      "T1200+50",
+      "T1330+50",
+      "W0900+50",
+      "W1000+50",
+      "W1200+50",
+      "W1330+50",
+      "R1000+50",
+      "R1100+50",
+      "R1200+50",
+      "R1330+50"
+    ],
+    "4 credit bell schedule": [
+      "MTWR0900+50",
+      "MTWR1000+50",
+      "MTWR1100+50",
+      "MTWR1200+50"
+    ],
+    "110 minute lab core even-hour starts": [
+      "M1000+110",
+      "M1200+110",
+      "M1400+110",
+      "T1000+110",
+      "T1200+110",
+      "T1400+110",
+      "W1000+110",
+      "W1200+110",
+      "W1400+110",
+      "R1000+110",
+      "R1200+110",
+      "R1400+110",
+      "F1000+110"
+    ],
+    "110 minute lab core odd-hour starts": [
+      "M0900+110",
+      "M1100+110",
+      "M1300+110",
+      "T0900+110",
+      "T1100+110",
+      "T1300+110",
+      "W0900+110",
+      "W1100+110",
+      "W1300+110",
+      "R0900+110",
+      "R1100+110",
+      "R1300+110",
+      "F0900+110"
+    ],
+    "170 minute lab core 9 and noon starts": [
+      "M0900+170",
+      "M1200+170",
+      "T0900+170",
+      "T1200+170",
+      "W0900+170",
+      "W1200+170",
+      "R0900+170",
+      "R1200+170",
+      "F0900+170"
+    ],
+    "170 minute lab core 10 and 1 starts": [
+      "M1000+170",
+      "M1300+170",
+      "T1000+170",
+      "T1300+170",
+      "W1000+170",
+      "W1300+170",
+      "R1000+170",
+      "R1300+170"
+    ],
+    "220 minute lab core even-hour starts": [
+      "MW1000+110",
+      "MW1200+110",
+      "MW1400+110",
+      "TR1000+110",
+      "TR1200+110",
+      "TR1400+110"
+    ]
+  },
+  "exact": [
+    "MWF0800+50",
+    "TR0730+75"
+  ],
+  "rules": [
+    {
+      "type": "LEC",
+      "delivery": "P",
+      "minutes_per_credit": 50,
+      "credits": 1,
+      "tags": {
+        "core": "1 credit bell schedule"
+      }
+    },
+    {
+      "type": "LEC",
+      "delivery": "P",
+      "minutes_per_credit": 50,
+      "credits": 4,
+      "tags": {
+        "core": "4 credit bell schedule"
+      }
+    },
+    {
+      "type": "LEC",
+      "delivery": "P",
+      "minutes_per_credit": 50,
+      "credits": 3,
+      "tags": {
+        "core": "3 credit bell schedule",
+        "late": "3 credit bell schedule late",
+        "evening": "3 credit bell schedule evening"
+      }
+    },
+    {
+      "type": "SI",
+      "minutes_per_credit": 50,
+      "credits": 1,
+      "tags": {
+        "core": "1 credit bell schedule"
+      }
+    },
+    {
+      "type": "LBC",
+      "delivery": "P",
+      "credits": 1,
+      "minutes_per_credit": 110,
+      "tags": {
+        "core": "110 minute lab core even-hour starts"
+      }
+    },
+    {
+      "type": "LBC",
+      "delivery": "P",
+      "credits": 0.5,
+      "minutes_per_credit": 220,
+      "tags": {
+        "core": "110 minute lab core even-hour starts"
+      }
+    },
+    {
+      "type": "LBC",
+      "delivery": "P",
+      "credits": 1,
+      "minutes_per_credit": 110,
+      "tags": {
+        "core": "110 minute lab core odd-hour starts"
+      }
+    },
+    {
+      "type": "LBC",
+      "delivery": "P",
+      "credits": 1,
+      "minutes_per_credit": 170,
+      "tags": {
+        "core": "170 minute lab core 9 and noon starts"
+      }
+    },
+    {
+      "type": "LBC",
+      "delivery": "P",
+      "credits": 1,
+      "minutes_per_credit": 170,
+      "tags": {
+        "core": "170 minute lab core 10 and 1 starts"
+      }
+    },
+    {
+      "type": "LBC",
+      "delivery": "P",
+      "credits": 2,
+      "minutes_per_credit": 110,
+      "tags": {
+        "core": "220 minute lab core even-hour starts"
+      }
+    }
+  ]
+}

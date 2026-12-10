@@ -144,7 +144,7 @@ Implementation sequence
 =======================
 
 1. **Settle the semantic contract and inspect workload sizes.** Define enrollment choices, protected targets, partial-placement behavior, and threshold policy. Measure candidate products and domain-pruned products for representative curricula. Record the agreed behavior in the [scoring specification](../spec/scoring.md).
-2. **Add relational input and shared preparation.** Update `data/schema.sql`, `data/queries.py`, `src/sqlite.rs`, and `src/input.rs`; add a focused curriculum module for typed choices, validation, and prepared structures.
+2. **Add relational input and shared preparation.** Extend the server-owned input records and their client edits. Add typed choices, validation, and prepared structures to shared preparation.
 3. **Implement exact capped scoring.** Extend criteria, penalties, dependency registration, and reporting in `src/score.rs` and related preparation code. Report missing path thresholds and unsupported sections, with example feasible paths where useful.
 4. **Add SAT criteria and encoding.** Extend `src/sat_criteria.rs`, `src/sat_encoders.rs`, and counter support as necessary. Ensure shared witness/counter clauses appear in the earliest prepared priority prefix that needs them.
 5. **Compare both engines exhaustively on small fixtures.** Cover singleton cliques, pairwise-compatible-but-globally-impossible curricula, several paths sharing a bottleneck, unsupported sections, cross-list aliases, asynchronous choices, required supplemental meetings, impossible thresholds, and partial schedules.

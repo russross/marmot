@@ -236,8 +236,8 @@ def get_block_sessions(term: str) -> BlockSessions:
         return ('6', '7')
     raise ValueError(f'unsupported semester in database term {term!r}')
 
-def get_new(endpoint: str) -> tuple[list[RawSection], BlockSessions]:
-    _, inputs, prepared = read_snapshot(endpoint)
+def get_new(endpoint: str, expected_root: str | None) -> tuple[str, list[RawSection], BlockSessions]:
+    root, inputs, prepared = read_snapshot(endpoint, expected_root)
     positions = active_positions(inputs, prepared)
     slots = {slot.name: meeting_pattern(slot) for slot in inputs["slot"]}
     if not inputs["term"]:
@@ -332,7 +332,7 @@ def get_new(endpoint: str) -> tuple[list[RawSection], BlockSessions]:
             lst.append((primary, secondary, room, time_slot, '; '.join(annotations),
                         listings[secondary], faculty_id))
     print(f'read active placement with {len(lst)} placements')
-    return (lst, block_sessions)
+    return root, lst, block_sessions
 
 def split_fields(row: RawSection, block_sessions: BlockSessions) -> list[str] | None:
     (raw_instructor, raw_course, raw_room, raw_time, xlist_annotation, listing,
@@ -602,8 +602,9 @@ def write_cell(
     else:
         sheet.write(row, column, value, output_format)
 
-def write_xlsx(filename: str, rows: list[OutputRow]) -> None:
+def write_xlsx(filename: str, rows: list[OutputRow], root: str) -> None:
     with Workbook(filename) as workbook:
+        workbook.set_custom_property("Marmot snapshot root", root)
         sheet = workbook.add_worksheet('Schedule')
         formats = {
             'changed': workbook.add_format({'bg_color': YELLOW}),
@@ -623,11 +624,12 @@ def write_xlsx(filename: str, rows: list[OutputRow]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Compare the active schedule with a prior CSV.")
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
+    parser.add_argument("--root", help="require this verified snapshot root")
     parser.add_argument("--previous", default=PREVIOUS_FILE)
     parser.add_argument("--output", default=NEW_XLSX)
     args = parser.parse_args()
     old = get_old(args.previous)
-    raw_sections, block_sessions = get_new(args.endpoint)
+    root, raw_sections, block_sessions = get_new(args.endpoint, args.root)
     new = [split_fields(row, block_sessions) for row in raw_sections]
     new = [row for row in new if row is not None]
     end_marker = split_fields(
@@ -638,7 +640,7 @@ def main() -> None:
     new.append(end_marker)
     new.sort(key=lambda row: (row[SUBJECT], row[COURSE], row[SECTION], row[DAYS] if len(row[DAYS]) > 1 else '~'+row[DAYS], row[BEGTIME]))
     out = merge(old, new)
-    write_xlsx(args.output, out)
+    write_xlsx(args.output, out, root)
 
 if __name__ == '__main__':
     try:

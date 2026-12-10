@@ -1,49 +1,21 @@
 //! gRPC access to the current published snapshot.
-use crate::merkle::{NodeView, Tree};
+use crate::merkle::NodeView;
+#[cfg(feature = "server")]
+use crate::server::logging::{DEBUG, hex};
+#[cfg(feature = "server")]
+use prost::Message;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::watch;
 use tokio_stream::{Stream, StreamExt, wrappers::WatchStream};
 use tonic::{Request, Response, Status};
 
-pub mod wire {
-    tonic::include_proto!("marmot.sync.v1");
-}
+pub use crate::wire;
 
 use wire::snapshot_sync_server::SnapshotSync;
-use wire::{Branch, Child, Empty, Leaf, Node, NodeRequest, Nodes, Root, Snapshot, node};
+use wire::{Branch, Child, Empty, Node, NodeRequest, Nodes, ReconciliationReport, Root, Snapshot, node};
 
-pub struct Published {
-    tree: Tree,
-    snapshot: Snapshot,
-}
-
-impl Published {
-    pub fn new(mut leaves: Vec<Leaf>) -> Result<Self, &'static str> {
-        // The snapshot and tree are built together, so even a concurrent
-        // publication cannot mix values from different revisions in one RPC.
-        leaves.sort_by(|first, second| {
-            first.path.as_ref().map(|path| &path.keys).cmp(&second.path.as_ref().map(|path| &path.keys))
-        });
-        let entries = leaves.iter().map(|leaf| {
-            leaf.path
-                .as_ref()
-                .map(|path| (path.keys.clone(), leaf.value.clone()))
-                .ok_or("snapshot leaf is missing a path")
-        });
-        let tree = Tree::build(entries.collect::<Result<Vec<_>, _>>()?)?;
-        let root = Some(Root { hash: tree.root().to_vec() });
-        Ok(Self { tree, snapshot: Snapshot { root, leaves } })
-    }
-
-    pub(crate) fn snapshot(&self) -> &Snapshot {
-        &self.snapshot
-    }
-
-    pub(crate) fn root(&self) -> Root {
-        Root { hash: self.tree.root().to_vec() }
-    }
-}
+pub use crate::published::Published;
 
 pub struct SyncService {
     current: watch::Receiver<Arc<Published>>,
@@ -58,8 +30,18 @@ impl SyncService {
 
 #[tonic::async_trait]
 impl SnapshotSync for SyncService {
-    async fn bulk_load(&self, _: Request<Empty>) -> Result<Response<Snapshot>, Status> {
-        Ok(Response::new(self.current.borrow().snapshot().clone()))
+    async fn bulk_load(&self, _request: Request<Empty>) -> Result<Response<Snapshot>, Status> {
+        let current = Arc::clone(&self.current.borrow());
+        let snapshot = current.snapshot();
+        #[cfg(feature = "server")]
+        eprintln!(
+            "snapshot bulk download peer={:?} root={} leaves={} bytes={}",
+            _request.remote_addr(),
+            hex(current.tree.root().as_ref()),
+            snapshot.leaves.len(),
+            snapshot.encoded_len()
+        );
+        Ok(Response::new(snapshot.clone()))
     }
 
     async fn get_root(&self, _: Request<Empty>) -> Result<Response<Root>, Status> {
@@ -67,10 +49,14 @@ impl SnapshotSync for SyncService {
     }
 
     async fn get_nodes(&self, request: Request<NodeRequest>) -> Result<Response<Nodes>, Status> {
+        #[cfg(feature = "server")]
+        let peer = request.remote_addr();
         let request = request.into_inner();
         let root = request.root.ok_or_else(|| Status::invalid_argument("missing snapshot root"))?;
         let published = Arc::clone(&self.current.borrow());
         if root.hash != published.tree.root() {
+            #[cfg(feature = "server")]
+            eprintln!("snapshot node round peer={peer:?} root={} outcome=stale", hex(&root.hash));
             return Err(Status::failed_precondition("snapshot changed; fetch the current root"));
         }
 
@@ -90,12 +76,57 @@ impl SnapshotSync for SyncService {
             };
             nodes.push(Node { path: Some(path), content: Some(content) });
         }
+        #[cfg(feature = "server")]
+        eprintln!("snapshot node round peer={peer:?} root={} nodes={} outcome=served", hex(&root.hash), nodes.len());
         Ok(Response::new(Nodes { nodes }))
+    }
+
+    async fn report_reconciliation(&self, _request: Request<ReconciliationReport>) -> Result<Response<Empty>, Status> {
+        #[cfg(feature = "server")]
+        {
+            let peer = _request.remote_addr();
+            let report = _request.into_inner();
+            let from = report
+                .from
+                .filter(|root| root.hash.len() == 32)
+                .ok_or_else(|| Status::invalid_argument("invalid previous root"))?;
+            let to = report
+                .to
+                .filter(|root| root.hash.len() == 32)
+                .ok_or_else(|| Status::invalid_argument("invalid reconciled root"))?;
+            let from = hex(&from.hash);
+            let to = hex(&to.hash);
+            let rounds = u64::from(report.node_rounds) + 1 + u64::from(report.bulk_fallback);
+            eprintln!(
+                "snapshot reconciliation reported peer={peer:?} from={from} to={to} rounds={rounds} node_rounds={} bulk_fallback={} leaves_updated={}",
+                report.node_rounds,
+                report.bulk_fallback,
+                report.changes.len(),
+            );
+            if *DEBUG {
+                for change in report.changes {
+                    if let Some(path) = change.path {
+                        let keys: Vec<_> = path.keys.iter().map(|key| String::from_utf8_lossy(key)).collect();
+                        eprintln!(
+                            "snapshot reconciliation peer={peer:?} to={to} removed={} path={keys:?}",
+                            change.removed
+                        );
+                    }
+                }
+            }
+        }
+        Ok(Response::new(Empty {}))
     }
 
     type WatchRootStream = Pin<Box<dyn Stream<Item = Result<Root, Status>> + Send>>;
 
-    async fn watch_root(&self, _: Request<Empty>) -> Result<Response<Self::WatchRootStream>, Status> {
+    async fn watch_root(&self, _request: Request<Empty>) -> Result<Response<Self::WatchRootStream>, Status> {
+        #[cfg(feature = "server")]
+        eprintln!(
+            "snapshot client attached peer={:?} root={}",
+            _request.remote_addr(),
+            hex(&self.current.borrow().root().hash)
+        );
         // A watch is a hint stream. It begins at the current root and can
         // coalesce intermediate changes when the receiver is behind.
         let roots = WatchStream::new(self.current.clone()).map(|published| Ok(published.root()));
@@ -106,6 +137,7 @@ impl SnapshotSync for SyncService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::Leaf;
     use tonic::Code;
     use wire::Path;
 

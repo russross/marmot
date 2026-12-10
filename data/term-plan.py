@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+
+import csv
+import json
+import re
+import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from itertools import combinations
+from pathlib import Path
+from typing import Any, TypedDict
+
+DATA = Path(__file__).resolve().parent
+DAYS = "MTWRFSU"
+EXCLUDED_SUFFIX_LETTERS = frozenset("DFIJKQSVXZ")
+
+
+class Meeting(TypedDict):
+    section: str
+    slot: str
+    room: str | None
+
+
+@dataclass(frozen=True)
+class Slot:
+    days: str
+    start: int
+    duration: int
+
+    @property
+    def name(self) -> str:
+        return f"{self.days}{self.start // 60:02}{self.start % 60:02}+{self.duration}"
+
+    @property
+    def weekly_minutes(self) -> int:
+        return len(self.days) * self.duration
+
+    @property
+    def band(self) -> str:
+        if self.start < 540:
+            return "early"
+        if self.start >= 1080:
+            return "evening"
+        if "F" in self.days and self.start + self.duration > 720:
+            return "outside"
+        if any(day in self.days for day in "SU"):
+            return "outside"
+        if self.start + self.duration > 990:
+            return "late"
+        return "core"
+
+    def overlaps(self, other: "Slot") -> bool:
+        return (bool(set(self.days) & set(other.days))
+                and self.start < other.start + other.duration
+                and other.start < self.start + self.duration)
+
+    def record(self) -> dict[str, str | int]:
+        return dict(name=self.name, days=sum(1 << DAYS.index(day) for day in self.days),
+                    start=self.start, duration=self.duration)
+
+
+def clock(value: str) -> int:
+    if not re.fullmatch(r"[0-9]{4}", value) or int(value[2:]) >= 60:
+        raise ValueError(f"invalid time {value!r}")
+    return int(value[:2]) * 60 + int(value[2:])
+
+
+def slot_named(name: str) -> Slot:
+    match = re.fullmatch(r"([MTWRFSU]+)([0-9]{4})\+([0-9]+)", name)
+    if not match:
+        raise ValueError(f"invalid slot {name}")
+    days, start, duration = match.groups()
+    slot = Slot(days, clock(start), int(duration))
+    if days != "".join(day for day in DAYS if day in days) or slot.duration <= 0 or slot.start + slot.duration > 1440:
+        raise ValueError(f"invalid slot {name}")
+    return slot
+
+
+def meeting(row: dict[str, str]) -> tuple[str, str, str, str, str]:
+    return row["Days"], row["Beg Time"], row["End Time"], row["Bldg"], row["Rm"]
+
+
+def meeting_slot(value: tuple[str, str, str, str, str]) -> Slot | None:
+    days, start, end, _, _ = value
+    if not any((days, start, end)):
+        return None
+    return slot_named(f"{days}{start}+{clock(end) - clock(start)}")
+
+
+def person_name(row: dict[str, str]) -> str:
+    return f"{row['Fname']} {row['Lname']}".strip()
+
+
+def section_code(row: dict[str, str]) -> str:
+    return f"{row['Subject']} {row['Course']}-{row['Section']}"
+
+
+def section_block(code: str) -> str:
+    match = re.fullmatch(r"[0-9]+([AB])", code.rsplit("-", 1)[-1])
+    return match[1] if match else ""
+
+
+def read_json(name: str) -> Any:
+    return json.loads((DATA / name).read_text())
+
+
+def plan() -> dict[str, Any]:
+    records = read_json("curated.json")
+    prefixes = records.pop("prefixes")
+    catalog = {row["code"]: row for row in read_json("catalog.json")}
+    overrides = read_json("overrides.json")
+    bell = read_json("bell.json")
+    issues: dict[str, list[str]] = defaultdict(list)
+    sections: dict[str, list[dict[str, str]]] = defaultdict(list)
+    people: dict[str, list[dict[str, str]]] = defaultdict(list)
+    with (DATA / "fall2027-seed.csv").open(encoding="utf-8-sig", newline="") as source:
+        for raw in csv.DictReader(source):
+            row = {key: value.strip() for key, value in raw.items()}
+            if row["Subject"] not in prefixes or row["Active or Cncld"] != "A":
+                continue
+            suffix = re.search(r"[A-Z]+$", row["Section"])
+            if suffix and EXCLUDED_SUFFIX_LETTERS.intersection(suffix.group()):
+                continue
+            code = section_code(row)
+            expected_block = {"6": "A", "7": "B"}.get(row["Session"], "")
+            if expected_block != section_block(code):
+                issues["section block disagrees with Argos session"].append(f"{code}: session={row['Session']}")
+            sections[code].append(row)
+            if row["Fac ID"]:
+                people[row["Fac ID"]].append(row)
+
+    faculty = {row["name"]: row for row in records["faculty"]}
+    curated_names = {name.casefold(): name for name in faculty}
+    names: dict[str, str] = {}
+    claimed: dict[str, str] = {}
+    for employee, rows in sorted(people.items()):
+        observed = Counter(person_name(row) for row in rows if person_name(row))
+        raw_name = overrides["faculty_names"].get(employee) or (observed.most_common(1)[0][0] if observed else "")
+        name = curated_names.get(raw_name.casefold(), raw_name)
+        if not name or name in claimed:
+            issues["faculty identity"].append(f"{name or '(missing name)'} on {section_code(rows[0])}")
+            continue
+        counts = Counter(prefixes[code.split()[0]] for code in {section_code(row) for row in rows})
+        top = counts.most_common()
+        department = overrides["faculty_departments"].get(employee) or faculty.get(name, {}).get("department")
+        if not department and (len(top) == 1 or top[0][1] > top[1][1]):
+            department = top[0][0]
+        if department not in prefixes.values():
+            issues["faculty department"].append(f"{name}: {dict(counts)}")
+            continue
+        names[employee] = name
+        claimed[name] = employee
+        faculty[name] = dict(faculty.get(name, {}), name=name, department=department, employee_number=employee)
+
+    def instructor_ids(rows: list[dict[str, str]]) -> set[str]:
+        return {row["Fac ID"] for row in rows if row["Fac ID"]}
+
+    rooms = {row["name"].upper(): row["name"] for row in records["room"]}
+    slots = {row["name"]: row for row in records["slot"]}
+    tags = {row["name"]: row for row in records["slot_tag"]}
+    for name, members in bell["tags"].items():
+        if not members or len({slot_named(member).weekly_minutes for member in members}) != 1:
+            raise ValueError(f"inconsistent weekly minutes in {name}")
+        tags[name] = dict(name=name, slots=members)
+    for name in (*bell["exact"], *(member for members in bell["tags"].values() for member in members)):
+        slots[name] = slot_named(name).record()
+
+    for rule in bell["rules"]:
+        for band, tag in rule["tags"].items():
+            for name in bell["tags"][tag]:
+                member = slot_named(name)
+                if member.band != band or member.weekly_minutes != rule["credits"] * rule["minutes_per_credit"]:
+                    raise ValueError(f"{tag}: {name} does not match the {band} rule")
+
+    def matching_rules(kind: str, delivery: str, credits: float, course: str) -> list[dict[str, Any]]:
+        return [rule for rule in bell["rules"] if rule["type"] == kind
+                and rule.get("delivery", delivery) == delivery
+                and rule.get("credits", credits) == credits
+                and course in rule.get("courses", [course])]
+
+    def expected_minutes(kind: str, delivery: str, credits: float, course: str) -> set[float]:
+        rules = matching_rules(kind, delivery, credits, course)
+        results = {credits * rule["minutes_per_credit"] for rule in rules}
+        if kind in ("LEC", "SI"):
+            results.add(credits * 50)
+        return results
+
+    def eligibility(code: str, course: str, slot: Slot, kind: str, delivery: str, credits: float,
+                    context: str) -> tuple[list[str], list[str]]:
+        override = overrides["section_tags"].get(code)
+        rules = matching_rules(kind, delivery, credits, course)
+        pattern = f"{kind}/{delivery}/{credits:g} credits/{slot.band}/{slot.weekly_minutes} min: {code} {slot.name} {context}"
+        if override:
+            if (override not in tags or slot.name not in tags[override]["slots"]
+                    or any(slot_named(member).weekly_minutes != slot.weekly_minutes for member in tags[override]["slots"])):
+                raise ValueError(f"{code}: override tag {override} does not consistently cover {slot.name}")
+            return [], [override]
+        if slot.band == "early":
+            return [slot.name], []
+        for rule in rules:
+            tag = rule["tags"].get(slot.band)
+            if tag and slot.name in tags[tag]["slots"] and slot.weekly_minutes == credits * rule["minutes_per_credit"]:
+                return [], [tag]
+        expected = expected_minutes(kind, delivery, credits, course)
+        reason = ("weekly minute mismatch" if expected and slot.weekly_minutes not in expected
+                  else "no covering tag" if rules else "no bell rule")
+        issues[reason].append(pattern)
+        return [slot.name], []
+
+    inputs: dict[str, dict[str, Any]] = {}
+    assignments: dict[str, Meeting] = {}
+    cross_candidates: dict[tuple[str, str, str], list[str]] = defaultdict(list)
+    for code, rows in sorted(sections.items()):
+        first = rows[0]
+        number = re.fullmatch(r"([0-9]{2})[A-Z]*", first["Section"])
+        if number:
+            numeric = int(number[1])
+            starts = sorted({row["Beg Time"] for row in rows if row["Beg Time"]})
+            if 40 <= numeric <= 49 and (starts or any(
+                (row["Campus"], row["Crse Del Type"]) != ("O01", "I") for row in rows
+            )):
+                issues["online numbering exceptions"].append(
+                    f"{code}: campus={first['Campus']} delivery={first['Crse Del Type']} starts={', '.join(starts) or 'none'}"
+                )
+            if 50 <= numeric <= 59 and (not starts or starts[0] < "1800"):
+                label = "evening numbering, 17:00–17:59" if starts and starts[0] >= "1700" else "evening numbering exceptions"
+                issues[label].append(f"{code}: {', '.join(starts) or 'no meeting time'}")
+        hurricane = bool(re.fullmatch(r"[0-9]+H", first["Section"]))
+        course = code.rsplit("-", 1)[0]
+        department = prefixes[first["Subject"]]
+        credits = float(first["Credits"])
+        kind, delivery = first["LEC or Oth"], first["Crse Del Type"]
+        if course not in catalog:
+            issues["catalog fallback"].append(course)
+            catalog[course] = dict(code=course, title=first["Title"], department=department)
+        grouped: dict[tuple[str, str, str, str, str], list[dict[str, str]]] = defaultdict(list)
+        for row in rows:
+            grouped[meeting(row)].append(row)
+        rosters = {frozenset(instructor_ids(group)) for group in grouped.values()}
+        if len({row["CRN"] for row in rows}) != 1:
+            issues["duplicate listing code"].append(code)
+            continue
+        try:
+            patterns = {key: meeting_slot(key) for key in grouped}
+        except ValueError as error:
+            issues["invalid meeting"].append(f"{code}: {error}")
+            patterns = {}
+        primary = None
+        if len(patterns) == 1:
+            primary = next(iter(patterns))
+        elif patterns:
+            expected = expected_minutes(kind, delivery, credits, course)
+            candidates = [key for key, slot in patterns.items() if slot and slot.weekly_minutes in expected]
+            selection = overrides["meeting_primaries"].get(code)
+            if selection:
+                candidates = [key for key, slot in patterns.items() if slot and slot.name == selection]
+            if len(candidates) == 1 and len(rosters) == 1 and all(patterns.values()):
+                primary = candidates[0]
+            else:
+                issues["multiple meetings need review"].append(f"{code}: {list(patterns)}")
+
+        extras = sorted(key for key in patterns if primary is not None and key != primary)
+        for index, key in enumerate([primary, *extras]):
+            current = code if index == 0 else f"{code}si{index if index > 1 else ''}"
+            if index and current in sections:
+                raise ValueError(f"SI suffix duplicates listing {current}")
+            slot = patterns[key] if key is not None else None
+            room = None
+            requires_room = False
+            if key and key[3] not in ("", "ONLINE", "VIRT"):
+                unit = f"{key[3]} {key[4]}".strip()
+                room = overrides["rooms"].get(unit, rooms.get(unit.upper()))
+                requires_room = True
+                if room not in rooms.values():
+                    issues["missing curated room"].append(f"{unit}: {current}")
+                    room = None
+            elif key and key[4] and not key[3]:
+                issues["missing building"].append(f"{key[4]}: {current}")
+                requires_room = True
+            eligible_slots: list[str] = []
+            eligible_tags: list[str] = []
+            if slot:
+                slots[slot.name] = slot.record()
+                if hurricane:
+                    eligible_slots = [slot.name]
+                else:
+                    eligible_slots, eligible_tags = eligibility(
+                        current, course, slot, "SI" if index else kind, delivery, 1 if index else credits,
+                        f"room={key[3]} {key[4]} session={first['Session']}" if key else "",
+                    )
+                if not requires_room or room:
+                    assignments[current] = dict(section=current, slot=slot.name, room=room)
+            inputs[current] = dict(code=current, course=course, department=department,
+                faculty=[] if index else sorted(names[emp] for emp in instructor_ids(rows) if emp in names),
+                rooms=[room] if room else [], slots=eligible_slots, slot_tags=eligible_tags,
+                credit_hours=0 if index else credits, workload_factor=0 if index else float(first["WLF"] or 0),
+                seats_capacity=int(first["Seats CAP"]), waitlist_capacity=int(first["Waitlist Capacity"] or 0),
+                campus=first["Campus"] or None, requires_room=requires_room,
+                unscheduled=slot is None, supplemental_for=code if index else None)
+            if index == 0 and slot and key and key[3] not in ("", "ONLINE", "VIRT") and key[4]:
+                cross_candidates[slot.name, room or f"{key[3]} {key[4]}", section_block(code)].append(code)
+
+    aliases: dict[str, str] = {}
+    remaining_primaries = dict(overrides["cross_list_primaries"])
+    for _, codes in sorted(cross_candidates.items()):
+        if len(codes) < 2:
+            continue
+        # A reviewed group can use geometry alone. Shared Argos identifiers
+        # distinguish automatic candidates from unrelated room overlaps.
+        groups: list[tuple[list[str], str | None]] = []
+        for key, primary in list(remaining_primaries.items()):
+            members = key.split(",")
+            if len(members) >= 2 and set(members) <= set(codes):
+                groups.append((members, primary))
+                del remaining_primaries[key]
+                codes = [code for code in codes if code not in members]
+        by_label: dict[str, list[str]] = defaultdict(list)
+        for code in codes:
+            label = sections[code][0]["Xlist"]
+            if label:
+                by_label[label].append(code)
+        groups.extend((members, None) for members in by_label.values() if len(members) >= 2)
+        for members, selected in groups:
+            roster = {name for code in members for name in inputs[code]["faculty"]}
+            primary = selected
+            if not primary and len(roster) == 1:
+                department = faculty[next(iter(roster))]["department"]
+                options = [code for code in members if inputs[code]["department"] == department]
+                if len(options) == 1:
+                    primary = options[0]
+            if primary not in members:
+                if selected:
+                    raise ValueError(f"cross-list primary {selected} is outside {members}")
+                issues["cross-list primary needed"].append(", ".join(members))
+                for code in members:
+                    inputs[code]["unscheduled"] = True
+                    assignments.pop(code, None)
+                continue
+            for code in members:
+                if code == primary:
+                    continue
+                aliases[code] = primary
+                inputs[code].update(primary_section=primary, rooms=[], slots=[], slot_tags=[],
+                                    faculty=[], requires_room=False, unscheduled=True)
+                assignments.pop(code, None)
+    if remaining_primaries:
+        raise ValueError(f"cross-list overrides do not share a room, time, and term block: {', '.join(remaining_primaries)}")
+
+    for record in inputs.values():
+        parent = record["supplemental_for"]
+        if parent in aliases:
+            # A duplicated SI row for a secondary listing belongs to the
+            # physical primary meeting. Suppress duplicates below.
+            record["supplemental_for"] = aliases[parent]
+    seen_si: set[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = set()
+    for code, record in list(inputs.items()):
+        if record["supplemental_for"] is None:
+            continue
+        assignment = assignments.get(code)
+        key = (record["supplemental_for"], tuple(record["rooms"]), tuple(record["slots"]),
+               (assignment["slot"],) if assignment else tuple(record["slot_tags"]))
+        if key in seen_si:
+            del inputs[code]
+            assignments.pop(code, None)
+        seen_si.add(key)
+
+    # Keep the original curated definitions on disk, and defer only their
+    # unavailable section selectors in this term's edit plan.
+    for group in records["conflict_group"]:
+        missing = set(group["sections"]) - inputs.keys()
+        if missing:
+            issues["curriculum sections absent"].append(f"{group['name']}: {', '.join(sorted(missing))}")
+            group["sections"] = [code for code in group["sections"] if code in inputs]
+    anti_conflicts = []
+    for rule in records["anti_conflict"]:
+        if rule["section"] not in inputs:
+            issues["anti-conflict sections absent"].append(rule["section"])
+            continue
+        missing = set(rule["sections"]) - inputs.keys()
+        if missing:
+            issues["anti-conflict sections absent"].append(f"{rule['section']}: {', '.join(sorted(missing))}")
+        rule["sections"] = [code for code in rule["sections"] if code in inputs]
+        if rule["sections"] or rule["courses"]:
+            anti_conflicts.append(rule)
+    records["anti_conflict"] = anti_conflicts
+    for preferences in records["preferences"]:
+        available = []
+        for request in preferences["requests"]:
+            if request["section"] and request["section"] not in inputs:
+                issues["preference sections absent"].append(f"{preferences['faculty']}: {request['section']}")
+            else:
+                available.append(request)
+        preferences["requests"] = available
+
+    for code in overrides["omit_placements"]:
+        if code not in inputs:
+            raise ValueError(f"placement omission names unknown section {code}")
+        assignments.pop(code, None)
+
+    disputed: set[str] = set()
+    for first, second in combinations(assignments.values(), 2):
+        a, b = inputs[first["section"]], inputs[second["section"]]
+        a_block = section_block(a["supplemental_for"] or a["code"])
+        b_block = section_block(b["supplemental_for"] or b["code"])
+        if (a_block and b_block and a_block != b_block
+                or not slot_named(first["slot"]).overlaps(slot_named(second["slot"]))):
+            continue
+        if (first["room"] and first["room"] == second["room"]
+                or set(a["faculty"]) & set(b["faculty"])
+                or a["supplemental_for"] == b["code"] or b["supplemental_for"] == a["code"]):
+            issues["overlapping assignments"].append(f"{a['code']} / {b['code']}")
+            disputed.update((a["code"], b["code"]))
+
+    # Tag-expanded times are filtered by the server's faculty windows.
+    # Assume core availability for active instructors and extend outside core
+    # only to tagged patterns evidenced by one of their seed assignments.
+    windows_by_faculty: dict[str, set[tuple[int, int, int]]] = {}
+    for record in inputs.values():
+        if record["unscheduled"]:
+            continue
+        for name in record["faculty"]:
+            windows = windows_by_faculty.setdefault(name, {(15, 540, 990), (16, 540, 720)})
+            for tag in record["slot_tags"]:
+                for member in tags[tag]["slots"]:
+                    slot = slot_named(member)
+                    if slot.band != "core":
+                        days = sum(1 << DAYS.index(day) for day in slot.days)
+                        windows.add((days, slot.start, slot.start + slot.duration))
+    records["availability"] = [
+        dict(faculty=name, windows=[dict(days=days, start=start, end=end) for days, start, end in sorted(windows)],
+             blocked_slots=[])
+        for name, windows in sorted(windows_by_faculty.items())
+    ]
+
+    for code, patch in overrides["courses"].items():
+        catalog[code] = dict(catalog.get(code, {}), **patch, code=code)
+    records.update(course=list(catalog.values()), faculty=list(faculty.values()), slot=list(slots.values()),
+                   slot_tag=list(tags.values()), section=list(inputs.values()))
+    return dict(records=records, assignments=[value for code, value in assignments.items() if code not in disputed],
+                issues={kind: sorted(set(details)) for kind, details in sorted(issues.items())})
+
+
+if __name__ == "__main__":
+    json.dump(plan(), sys.stdout, ensure_ascii=False, indent=2)
+    print()

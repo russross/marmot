@@ -1,4 +1,6 @@
 //! Timetabling data, preparation, placement editing, and optional native services.
+#[cfg(feature = "authorization")]
+pub mod authorization;
 #[cfg(feature = "cli")]
 pub mod cli;
 #[cfg(feature = "sat")]
@@ -10,12 +12,12 @@ pub mod merkle;
 #[cfg(feature = "sat")]
 pub mod options;
 pub mod preparation;
-#[cfg(any(feature = "server", all(feature = "grpc", feature = "sat")))]
+#[cfg(any(feature = "authorization", all(feature = "grpc", feature = "sat")))]
 mod prepared_input;
 pub mod print;
-#[cfg(any(feature = "server", all(feature = "grpc", feature = "sat")))]
+#[cfg(any(feature = "authorization", all(feature = "grpc", feature = "sat")))]
 mod remote_preferences;
-#[cfg(all(feature = "grpc", feature = "sat"))]
+#[cfg(feature = "cli")]
 pub mod remote_solver;
 #[cfg(feature = "sat")]
 pub mod sat_criteria;
@@ -32,7 +34,7 @@ pub mod search;
 pub mod server;
 #[cfg(test)]
 mod shared_day_off_tests;
-#[cfg(any(feature = "server", all(feature = "grpc", feature = "sat")))]
+#[cfg(any(feature = "authorization", all(feature = "grpc", feature = "sat")))]
 mod solve_metadata;
 pub mod solver;
 #[cfg(feature = "legacy-fixtures")]
@@ -47,3 +49,13 @@ pub mod sync_client;
 pub use options::{MinimumHallpasses, Search};
 #[cfg(feature = "search")]
 pub mod search_options;
+
+#[cfg(feature = "protocol")]
+pub mod wire {
+    include!(concat!(env!("OUT_DIR"), "/marmot.sync.v1.rs"));
+}
+
+#[cfg(any(feature = "authorization", feature = "grpc"))]
+mod published;
+#[cfg(feature = "authorization")]
+pub mod transactions;

@@ -1,6 +1,6 @@
 // Command grammar is local to the terminal. Parsed actions call the same
 // typed methods a browser form uses, including grouped-record edits.
-import { inputKinds, inputLabel, type DraftEntry, type InputKind, type InputRef, type InputWrite, type Session } from "./index";
+import { inputKinds, inputLabel, type CommitPreview, type DraftEntry, type InputKind, type InputRef, type InputWrite, type Session } from "./index";
 import type { Records } from "./records";
 
 type Parse = (values: string[]) => unknown;
@@ -163,6 +163,7 @@ export const editHelp = {
     delete: "delete TYPE KEY · Remove an input.",
     rename: "rename TYPE KEY NEW_KEY · Rename an input using server cascades.",
     begin: "begin · Open an input batch. Edits outside a batch autocommit.",
+    "import-solve": "import-solve FILE · Review and stage a solver preview in the local draft.",
     commit: "commit [preview | refresh [TYPE KEY]] · Save, preview, or replace captured before-values.",
     rollback: "rollback [TYPE KEY] · Discard the batch or one captured edit.",
 };
@@ -195,6 +196,20 @@ function printFields(before?: object, after?: object): void {
     }
 }
 
+function decisionMessage(decision: CommitPreview): string | undefined {
+    switch (decision.status) {
+        case "accepted": return undefined;
+        case "protected-score":
+            return `Protected priority ${decision.priority} would worsen from ${decision.before} to ${decision.after}.`;
+        case "denied": return decision.action && decision.resource
+            ? `The current policy denies ${decision.action} on ${decision.resource}.`
+            : "The current policy rejects these edits.";
+        case "conflict": return "The draft has stale before-values.";
+        case "personal-score":
+        case "invalid": return decision.message;
+    }
+}
+
 export async function runEdit(session: Session, command: string, args: string[]): Promise<boolean> {
     if (!Object.hasOwn(editHelp, command)) return false;
     switch (command as EditCommand) {
@@ -203,15 +218,42 @@ export async function runEdit(session: Session, command: string, args: string[])
             session.begin();
             console.log("Batch opened.");
             break;
+        case "import-solve": {
+            const [path, ...rest] = args;
+            if (!path) throw new Error("Supply a solver preview file.");
+            requireEnd(rest);
+            const review = session.reviewSolverPreview(new Uint8Array(await Bun.file(path).arrayBuffer()));
+            const reason = decisionMessage(review.decision);
+            if (reason !== undefined) throw new Error(reason);
+            session.stagePlacement(review);
+            console.log("Solver preview staged.");
+            break;
+        }
         case "commit": {
             const [mode, ...rest] = args;
             if (mode === "preview") {
                 requireEnd(rest);
                 const preview = session.preview();
-                if (!preview?.entries.length) console.log("No pending edits.");
-                else {
-                    console.log(`${preview.entries.length} pending edits · ${preview.state}`);
+                if (!preview || (!preview.entries.length && !preview.placements.length && !preview.initializesPlacement)) {
+                    console.log("No pending edits.");
+                } else {
+                    console.log(`${preview.entries.length + preview.placements.length} pending edits · ${preview.state}`);
                     for (const entry of preview.entries) describe(entry);
+                    if (preview.initializesPlacement) console.log("  Create first placement");
+                    for (const entry of preview.placements) {
+                        const destination = entry.after ? [entry.after.slot, entry.after.room].filter(Boolean).join(" / ") : "unplaced";
+                        console.log(`  ${entry.section} → ${destination}${entry.stale ? " [stale before]" : ""}`);
+                    }
+                    const decision = session.reviewDraft();
+                    if (decision) {
+                        const reason = decisionMessage(decision);
+                        if (reason !== undefined) console.log(reason);
+                        if (decision.status === "accepted" && decision.score_delta) {
+                            const changes = decision.score_delta.flatMap((delta, priority) => delta
+                                ? [`${priority} ${delta > 0 ? "+" : ""}${delta}`] : []);
+                            console.log(changes.length ? `  Score changes by priority · ${changes.join(", ")}` : "  Score unchanged");
+                        }
+                    }
                 }
             } else if (mode === "refresh") {
                 const [ref, tail] = rest.length ? takeRef(rest) : [undefined, []] as const;

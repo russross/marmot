@@ -1,7 +1,7 @@
 //! Verify bulk snapshots and reconcile divergent Merkle branches over gRPC.
 use crate::merkle::{Hash, NodeView, Tree};
 use crate::sync::wire::snapshot_sync_client::SnapshotSyncClient;
-use crate::sync::wire::{Empty, Leaf, NodeRequest, Path, Root, Snapshot, node};
+use crate::sync::wire::{Empty, Leaf, NodeRequest, Path, ReconciledLeaf, ReconciliationReport, Root, Snapshot, node};
 use std::collections::BTreeMap;
 use tonic::transport::Channel;
 use tonic::{Code, Status};
@@ -51,17 +51,45 @@ impl SnapshotCache {
 
         // Keep the old cache until every changed branch has been verified.
         // If the server advances mid-read, bulk load a consistent snapshot.
-        let next = match self.fetch_changed(client, latest).await {
-            Ok(next) => next,
-            Err(error) if error.code() == Code::FailedPrecondition => Self::load(client).await?,
+        let mut node_rounds = 0;
+        let (next, bulk_fallback) = match self.fetch_changed(client, latest, &mut node_rounds).await {
+            Ok(next) => (next, false),
+            Err(error) if error.code() == Code::FailedPrecondition => (Self::load(client).await?, true),
             Err(error) => return Err(error),
         };
         let changed = self.tree.root() != next.tree.root();
+        let changes = self
+            .leaves
+            .keys()
+            .filter(|key| !next.leaves.contains_key(*key))
+            .map(|keys| ReconciledLeaf { path: Some(Path { keys: keys.clone() }), removed: true })
+            .chain(
+                next.leaves
+                    .iter()
+                    .filter(|(key, value)| self.leaves.get(*key) != Some(*value))
+                    .map(|(keys, _)| ReconciledLeaf { path: Some(Path { keys: keys.clone() }), removed: false }),
+            )
+            .collect();
+        let report = ReconciliationReport {
+            from: Some(Root { hash: self.tree.root().to_vec() }),
+            to: Some(Root { hash: next.tree.root().to_vec() }),
+            node_rounds,
+            bulk_fallback,
+            changes,
+        };
         *self = next;
+        let mut request = tonic::Request::new(report);
+        request.set_timeout(std::time::Duration::from_secs(2));
+        let _ = client.report_reconciliation(request).await;
         Ok(changed)
     }
 
-    async fn fetch_changed(&self, client: &mut SnapshotSyncClient<Channel>, root: Root) -> Result<Self, Status> {
+    async fn fetch_changed(
+        &self,
+        client: &mut SnapshotSyncClient<Channel>,
+        root: Root,
+        node_rounds: &mut u32,
+    ) -> Result<Self, Status> {
         let mut leaves = BTreeMap::new();
         let mut pending = vec![(KeyPath::new(), hash_bytes(&root.hash)?)];
         while !pending.is_empty() {
@@ -82,6 +110,7 @@ impl SnapshotCache {
             if requested.is_empty() {
                 continue;
             }
+            *node_rounds += 1;
             let reply = client
                 .get_nodes(NodeRequest {
                     root: Some(root.clone()),

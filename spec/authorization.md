@@ -1,19 +1,21 @@
 Authorization
 =============
 
-**Target.** All scheduling data is readable by every scheduling user. Cedar governs mutations to scheduling facts and mutations to authorization controls. The current server accepts unrestricted commits. Client inspection scopes are provisional editing aids.
+All scheduling data is readable by every scheduling user. Cedar governs mutations to scheduling facts and mutations to authorization controls. The server authenticates scheduling commits and checks committed Cedar grants for each changed facet and effective placement change. Client inspection scopes filter views. Draft review and commit consult the same Cedar evaluator.
 
 Requests and resources
 ----------------------
 
-Use the authenticated user as principal. Bind the selected acting role to a role grant verified for that user. A request identifies one typed action, resource and typed context. Derive these from the logical edit, committed identities and server-known term. A resource addresses an editable facet in [the input graph](input.md), one activity placement, or a named administrative control. Renaming a record must preserve or explicitly migrate its grants. Removing and recreating an identity must not inherit obsolete grants.
+Use the authenticated user as principal. Bind the selected acting role to a role grant verified for that user. A request identifies one typed action, resource and typed context. Derive these from the logical edit, committed identities and server-known term. A resource addresses an editable facet in [the input graph](input.md), one activity placement, or a named administrative control. Use readable natural primary keys for Cedar entity IDs. For a composite identity, encode its natural key components unambiguously. A rename moves every reference, including policy bindings and grants, to the new key in the same transaction. Deleting an entity must remove its grants or reject the deletion while they exist, so a new entity using the name starts without the former grants. Placement bindings belong to live activities. A raw assignment retained for repair does not keep those bindings after its activity disappears.
 
-For a faculty list, represent the owner and department as typed relationships. For a placement, identify the shared primary activity, its managing department, any explicit additional managers, and its assigned instructors. Group policies by entity membership or action groups in the schema. Curriculum interest and visibility alone convey no management authority. Program delegation and faculty affiliation are independent.
+Faculty records and lists expose Cedar’s optional `facultyOwner` relationship to a User. Sections and placements expose an optional `instructors` set of Users. Departments remain typed parent entities. For a placement, identify the shared primary activity, its managing department, any explicit additional managers, and its assigned instructors. A grant or restriction can target an exact resource within a specified department. Cedar checks both the natural resource key and the resource’s current department. Group policies by entity membership or action groups in the schema. Curriculum interest and visibility alone convey no management authority. Program delegation and faculty affiliation are independent.
 
 Policy representation and administration
 ---------------------------------------
 
-Persist schema version, static policies, templates, links and their bindings, policy IDs and provenance, role assignments and delegation facts in the term database. Replicate the effective policy inputs at the same verified root as scheduling data. Derive entity facts such as instructor assignments from the canonical scheduling graph. Credential verifiers and session secrets stay server-private. Native and WASM evaluators use the same pinned Cedar version, schema, entity projection and request construction.
+Persist the authorization schema version, policy identifiers and bindings, provenance, role assignments, and delegation facts in the term database. The version identifies the built-in Cedar policies and templates compiled into the shared evaluator. Opening a term database requires a matching version. Replicate the effective policy inputs at the same verified root as scheduling data. Derive entity facts such as instructor assignments from the canonical scheduling graph. Credential verifiers and session secrets stay server-private. Native and WASM evaluators use the same pinned Cedar version, schema, entity projection and request construction.
+
+Store concrete policy targets, role grants, and template bindings in typed relational tables with foreign keys to their natural-key targets. Use `ON UPDATE CASCADE` to carry bindings through renames. Hydrate Cedar entities and policy bindings when loading the committed state. A virtual column may format a readable Cedar ID from its natural key components. Prepare and validate the resulting policy set before publishing the new root.
 
 Authorize each administration macro on its bounded resource under committed policy. For example, a college administrator grants a chair authority to open or close self-service preference editing in Computing. Opening it installs a validated permit scoped to the acting faculty member's own list in Computing. Withdrawing the opening removes that macro's policy by ID. Freezing edits installs a forbid on the specified scope. Keep control over existing settings and authority to change settings independently expressible. Apply each macro's resulting policy changes atomically. A chair can invoke only macros and scopes granted to that chair.
 
@@ -31,9 +33,59 @@ Use the semantic difference between the committed and proposed records to constr
 |-------------------|---------------------|
 | Faculty edit | Profile/contact, administrative identity, affiliation, or workload range for that faculty member, as changed. |
 | Availability or preference-list replacement | The faculty member's availability or complete preference list. Distinguish ordinary windows and approved hard exclusions when policy delegates them separately. |
-| Section edit | Registration, delivery/workload, teaching roster, room options, time options, or listing relationships for the affected section. Cross-list edits identify the affected primary activity. |
+| Section edit | Registration, delivery/workload, teaching roster, room options, time options, or listing relationships for the affected section. Adding, removing, or retargeting a listing link checks authority over the affected primary activities as well as the edited listing. Department closures apply at each endpoint. |
 | Assignment change | Placement of each affected activity, including an explicitly displaced activity. |
 | Course or program edit | Catalog, ownership or offering-plan facet, program profile, or named curriculum rule. |
 | Shared or administrative edit | The specific calendar, building, room, slot, group, format, department, role grant, delegation or control being changed. |
 
-Creation checks the containing scope and initial facets. Deletion checks removal of the object. A transfer requires authority in both the source and destination scope. A rename authorizes changing the identity and any independently requested facet edits. Server-maintained reference rewrites preserve their other contents. Administrative macro parameters bind the department, actors, allowed operations and resource types. Validate each generated policy against the supported schema before inserting it. The concrete Cedar namespace, policy template catalog and persistence encoding remain sprint design work.
+Creation checks the containing scope and initial facets. Deletion checks removal of the object. A transfer requires authority in both the source and destination scope. A rename authorizes changing the identity and any independently requested facet edits. Server-maintained reference rewrites preserve their other contents. Resolve dependent references in the final graph and use their pre-rename identities to evaluate committed policy. Administrative macro parameters bind the department, actors, allowed operations and resource types. Validate each generated policy against the supported schema before inserting it. The shared policy schema defines one Cedar action per mutation facet and uses typed natural-key entities. Named macros expand to relational bindings for validated permit and forbid templates.
+
+
+Term bootstrap and accounts
+---------------------------
+
+A one-time local bootstrap creates the new term and first college administrator together. Authenticate subsequent imports and administrative actions. The Fall 2027 import takes Fall 2026 listings, instructors, catalog relationships and scheduled meetings as starting facts. For each imported meeting use its previous room and time as singleton options and as the initial assignment. Preserve roomless and unscheduled offerings. Validate imported assignments as one placement. Report incompatible source facts for correction. The resulting placement provides the baseline for calibrating constraints.
+
+Provision every account with an explicit grant to change its own password once authenticated. The grant is stored under the account’s natural key and synchronized as a policy fact. Password verifiers and session credentials remain private. Creating faculty, singly or through import, creates the account and its grant in the same transaction. If the faculty member already has the bootstrap account, retain its credentials and grants. An unset password disables password login. A college administrator can create a collaborator account and grant it the college role in one policy change. The new account starts with its own password grant and an unset password. Setting the initial password is a separate authenticated credential operation.
+
+Only a user acting as a college administrator may set, reset, or clear another account’s password. This authority is reserved to the college administrator role and cannot be delegated. Administrative reset or clear invalidates the target’s existing sessions. Scheduling locks do not affect authenticated self-service password changes.
+
+For Fall 2027, college administrators will generate and distribute initial passwords to account holders. Keep credential material outside the synchronized term dataset. Revisit initial password provisioning for a later cycle.
+
+
+Department controls and delegation
+----------------------------------
+
+Define Cedar actions for editing each input facet, previewing a solve within a movable activity set, committing placements, administering bounded grants, submitting a department, and reopening it. Give the administrator macros for common changes, such as opening peer editing or restricting faculty to their own preferences. Each macro changes named grants or forbids in one transaction. Display the affected actors, actions, resources and issuing authority before applying the change.
+
+For delegated authority, record the grantee, issuing role, parent grant, allowable actions, resource scope, and whether further delegation is allowed. A chair can grant a colleague in another department a named activity or facet inside the chair’s delegable scope. A grant to teach or edit an activity carries only its specified actions. Editing another department’s activity requires a grant from an authority over that activity.
+
+The faculty peer-editing and self-preference macros grant access while the named faculty member belongs to the named department. A transfer revokes those grants in the same transaction. A later return requires a new grant. Explicit delegations, including those issued to colleagues in another department, follow their own scope and provenance.
+
+Cedar does not recursively validate a grant’s provenance. Marmot resolves a finite parent chain against the committed state and issues Cedar decisions at each link. Require the issuer’s continuing delegable authority for the concrete action and target at that link. A child can narrow an exact-resource grant by adding a department condition. Scope containment uses the same rules for explicit grants and macro expansion. Check current restrictions on the issuer as well as those on the actor. Reject cycles. Accept an independently valid chain if its request also passes all applicable forbids. Use this evaluation for preview and save. A temporary closure suspends dependent grants while preserving chair settings. Permanent revocation removes dependent grants in the same transaction. Every root grant references its issuer’s college administrator role. Removing that role deletes grants rooted there and their descendants. A policy batch cannot leave a grant rooted in an absent administrator role. Reopening restores only grants whose authority still exists.
+
+Department submission installs a college-enforced closure on the department’s scheduling edits and delegated administration. Authorize submission separately from reopening. Bind the closure to departmental authority and managed resources so an outside delegate cannot continue exercising the closed authority. A term-wide closure applies to every departmental editing context. An explicit college-admin acting role can perform college edits during either closure. Encode the scope on each forbid so it matches the intended acting contexts. A matching forbid always wins.
+
+
+Fall 2027 operating cycle
+-------------------------
+
+| Stage | Permitted work and controls |
+|-------|-----------------------------|
+| Calibrate | College imports the reference placement, maintains shared rooms, tags and programs, and evaluates curriculum constraints against the reference timetable. |
+| Department draft | Chairs add and remove faculty and sections, adjust workloads, and broaden eligibility within the department’s current room allocation. A chair can enable departmental peer editing temporarily, then withdraw it and allow only self-service preferences. Solvers can preview with other activities pinned while departmental placement commits are closed. |
+| Submit and audit | Each chair submits independently. College can reopen one department for corrections. College closes all departmental edits to audit flexibility, revise constraints, run a solve, review the resulting draft, and commit it. |
+| Refine | Reopen departmental input edits against the visible placement so faculty can translate observed problems into constraints. Repeat submission, freeze and college solving as needed. |
+| Limited placement editing | Open placement writes on managed activities and specifically delegated exceptions. Apply the protected-score and displacement rules in [Transactions](transactions.md). Manual moves and solver-generated drafts use the same commit. |
+| Release rooms | Widen the allowed room set while retaining activity ownership and score restrictions. Room access permits choosing a room for an eligible activity. Occupancy is decided when the server serializes the commit. A newly conflicting claim is rejected for review. |
+| Finalize | Freeze departmental changes. College makes final edits, verifies the accepted placement, and exports the report from that committed state for central scheduling. |
+
+Check room permissions on concrete rooms introduced by a section edit, including rooms selected through tags. Changing shared room-tag membership requires authority over the room options of every activity whose prepared room set changes, including removals. Only newly introduced rooms require permission to specify that room. Changing a time-slot tag’s membership also requires time-option authority over the sections that select that tag. Keep permission to specify a room, permission to place an activity there, and permission to edit another activity occupying it independent. An activity may have a permitted room outside the original allocation after release. A speculative solve can show a candidate while its save controls are closed. Native and server-side solver runs use the authenticated caller’s preview scope and pin activities outside that scope. A placement-mode solve pins activities outside the caller’s placement authority, limits new placements to authorized rooms, and applies ordinary transaction review to the candidate.
+
+
+Personal placement delegation
+-----------------------------
+
+A PersonalPlacement grant authorizes a placement-only transaction on activities taught by the acting faculty member, within the grant's named scope. Check ordinary eligibility, occupancy, room authority, explicit displacement, closures and any protected score prefix as well. If any change relies on this grant, apply its limits to the entire transaction. No input edits can change the scoring objective in the same transaction.
+
+Compare curriculum conflict and anti-conflict counts lexicographically in solver priority order, including unplaced activities at priority zero. Curriculum improvement is allowed. Only the acting faculty member's personal penalties may change. Any changed penalty attributed to another faculty member fails the check, including joint requests and changes that leave aggregate counts unchanged. Unattributed penalties outside the curriculum score must also stay equal. Evaluate the before and after placements against the same prepared criteria.

@@ -5,6 +5,9 @@ version = "0.3.0"
 edition = "2024"
 
 [dependencies]
+argon2 = { version = "0.5.3", optional = true }
+getrandom = { version = "0.4", optional = true }
+cedar-policy = { version = "=4.14.0", default-features = false, optional = true }
 fastrand = { version = "2.4.1", optional = true }
 itertools = { version = "0.15.0", optional = true }
 kissat = { path = "kissat", optional = true }
@@ -12,6 +15,7 @@ sha2 = "0.11.1"
 serde_json = { version = "1", optional = true }
 sqlite = { version = "0.37.0", optional = true }
 
+prost-reflect = { version = "0.16.5", optional = true }
 prost = { version = "0.14", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"], optional = true }
 tokio-stream = { version = "0.1", features = ["net", "sync"], optional = true }
@@ -20,17 +24,20 @@ tonic-prost = { version = "0.14", optional = true }
 tonic-web = { version = "0.14", optional = true }
 
 [build-dependencies]
+prost-build = { version = "0.14", optional = true }
 tonic-prost-build = { version = "0.14", optional = true }
 
 [features]
-grpc = ["dep:prost", "dep:tokio", "dep:tokio-stream", "dep:tonic", "dep:tonic-prost", "dep:tonic-prost-build"]
-server = ["grpc", "sqlite", "dep:tonic-web"]
+authorization = ["dep:cedar-policy", "protocol"]
+protocol = ["dep:prost", "dep:prost-build"]
+grpc = ["protocol", "dep:tokio", "dep:tokio-stream", "dep:tonic", "dep:tonic-prost", "dep:tonic-prost-build"]
+server = ["dep:prost-reflect", "sat", "dep:argon2", "dep:getrandom", "authorization", "grpc", "sqlite", "dep:tonic-web"]
 default = ["cli"]
 sqlite = ["dep:sqlite"]
 legacy-fixtures = ["sqlite"]
 search = ["dep:fastrand"]
 sat = ["dep:kissat", "dep:itertools", "dep:fastrand"]
-cli = ["grpc", "search", "sat", "dep:serde_json"]
+cli = ["authorization", "grpc", "search", "sat", "dep:serde_json"]
 
 [[bin]]
 name = "marmot-server"

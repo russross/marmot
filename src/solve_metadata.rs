@@ -2,7 +2,7 @@
 use prost::Message;
 
 use crate::merkle::Tree;
-use crate::sync::wire::{Assignment, Root, Snapshot, record::Value};
+use crate::wire::{Assignment, Root, Snapshot, record::Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn objective_hash(snapshot: &Snapshot) -> Option<Root> {
@@ -16,7 +16,7 @@ pub(crate) fn objective_hash(snapshot: &Snapshot) -> Option<Root> {
                 entries.push((keys.clone(), leaf.value.clone()));
             }
             [b"diagnostics", ..] => {
-                let value = crate::sync::wire::Record::decode(leaf.value.as_slice()).ok()?.value;
+                let value = crate::wire::Record::decode(leaf.value.as_slice()).ok()?.value;
                 if let Some(Value::Diagnostic(issue)) = value
                     && matches!(
                         issue.code.as_str(),
