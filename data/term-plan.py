@@ -3,6 +3,8 @@
 import csv
 import json
 import re
+import runpy
+import subprocess
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -13,6 +15,7 @@ from typing import Any, TypedDict
 DATA = Path(__file__).resolve().parent
 DAYS = "MTWRFSU"
 EXCLUDED_SUFFIX_LETTERS = frozenset("DFIJKQSVXZ")
+
 
 
 class Meeting(TypedDict):
@@ -105,11 +108,97 @@ def read_json(name: str) -> Any:
 
 
 def plan() -> dict[str, Any]:
-    records = read_json("curated.json")
+    extractor = runpy.run_path(str(DATA / "courseleaf" / "extract"))
+    captured = [extractor["read_course"](path) for path in sorted((DATA / "courseleaf").glob("*/*.xml"))]
+    if not captured:
+        raise ValueError("CourseLeaf capture is empty")
+    renumberings = extractor["renumberings"](captured)
+    excluded = {row["code"] for row in captured if not extractor["include_course"](row)}
+
+    def update_codes(value: Any) -> Any:
+        if isinstance(value, str):
+            if "," in value:
+                return ",".join(update_codes(part) for part in value.split(","))
+            for previous, current in renumberings.items():
+                if value == previous or value.startswith(previous + "-"):
+                    return current + value[len(previous):]
+            return value
+        if isinstance(value, list):
+            return [update_codes(item) for item in value]
+        if isinstance(value, dict):
+            return {update_codes(key): update_codes(item) for key, item in value.items()}
+        return value
+
+    records = update_codes(read_json("curated.json"))
     prefixes = records.pop("prefixes")
-    catalog = {row["code"]: row for row in read_json("catalog.json")}
-    overrides = read_json("overrides.json")
-    bell = read_json("bell.json")
+    projection_process = subprocess.run(
+        [sys.executable, str(DATA / "courseleaf" / "project-requisites")],
+        input=json.dumps(captured), text=True, capture_output=True, check=False,
+    )
+    if projection_process.returncode:
+        raise ValueError(f"CourseLeaf requisite projection requires review: {projection_process.stdout} {projection_process.stderr}")
+    projection = json.loads(projection_process.stdout)
+    catalog: dict[str, dict[str, Any]] = {}
+    for item in captured:
+        if not extractor["include_course"](item):
+            continue
+        item = extractor["planning_course"](item)
+        code = item["code"]
+        fields = item["fields"]
+        credits = re.fullmatch(r"(\d*\.?\d+)(?:-(\d*\.?\d+))?", fields.get("credits", ""))
+        if not credits:
+            raise ValueError(f"{code}: unrecognized credit hours {fields.get('credits')!r}")
+        edges = projection.get(code, {})
+        catalog_course: dict[str, Any] = dict(
+            code=code, department=prefixes[fields["subject"]],
+            prerequisites=sorted(set(edges.get("prerequisites", []) + edges.get("scheduling_amendments", []))),
+            corequisites=edges.get("corequisites", []),
+            minimum_credits=float(credits[1]), maximum_credits=float(credits[2] or credits[1]),
+        )
+        catalog[code] = catalog_course
+        contact = fields.get("contact_hours", "")
+        match = re.fullmatch(r"(\d*\.?\d+)(?:-(\d*\.?\d+))?", contact)
+        if contact and not match:
+            raise ValueError(f"{code}: unrecognized contact hours {contact!r}")
+        workload = fields.get("workload", "")
+        if workload and not re.fullmatch(r"\d*\.?\d+", workload):
+            raise ValueError(f"{code}: unrecognized workload {workload!r}")
+        classification = fields.get("Course Enrollment Classification:", "")
+        classification_match = re.match(r"(C-\d+|S-\d+|SV)\b", classification)
+        if classification and not classification_match:
+            raise ValueError(f"{code}: unrecognized enrollment classification {classification!r}")
+        delivery = fields.get("Course Delivery Method:", "")
+        deliveries = {"": None, "N/A": "not_applicable", "In-person Only": "in_person", "Online Only": "online", "In-person and Online": "in_person_and_online"}
+        if delivery not in deliveries:
+            raise ValueError(f"{code}: unrecognized delivery method {delivery!r}")
+        required = fields.get("req_course", "")
+        if required not in ("", "Yes", "No"):
+            raise ValueError(f"{code}: unrecognized required-course value {required!r}")
+        rotation = fields.get("rotation", "")
+        parts = re.findall(r"(Fall|Spring|Summer) \((every|even|odd)\)", rotation)
+        if rotation and rotation != "Hiatus" and " ".join(f"{term} ({frequency})" for term, frequency in parts) != rotation:
+            raise ValueError(f"{code}: unrecognized rotation {rotation!r}")
+        schedule = fields.get("Schedule Type:", "")
+        catalog_course.update(
+            title=fields["long_title"], short_title=fields.get("short_title") or None, description=fields.get("description") or None,
+            workload_credits=float(workload) if workload else None,
+            minimum_contact_hours=float(match[1]) if match else None,
+            maximum_contact_hours=float(match[2] or match[1]) if match else None,
+            schedule_type=re.sub(r"[^a-z0-9]+", "_", schedule.lower()).strip("_") or None,
+            enrollment_classification=classification_match[1] if classification_match else None,
+            delivery_method=deliveries[delivery], required_course=(required == "Yes") if required else None,
+            rotations=[term.lower() for term, _ in parts],
+            rotation_details=[f"{term.lower()}_{frequency}" for term, frequency in parts],
+            rotation_hiatus=(rotation == "Hiatus") if rotation else None,
+        )
+    external_department = "Non-CSET Departments"
+    if not any(row["name"] == external_department for row in records["department"]):
+        records["department"].append(dict(name=external_department))
+    for course in read_json("external-courses.json"):
+        if course["code"] not in catalog:
+            catalog[course["code"]] = dict(**course, department=external_department, prerequisites=[], corequisites=[])
+    overrides = update_codes(read_json("overrides.json"))
+    bell = update_codes(read_json("bell.json"))
     issues: dict[str, list[str]] = defaultdict(list)
     sections: dict[str, list[dict[str, str]]] = defaultdict(list)
     people: dict[str, list[dict[str, str]]] = defaultdict(list)
@@ -117,6 +206,15 @@ def plan() -> dict[str, Any]:
         for raw in csv.DictReader(source):
             row = {key: value.strip() for key, value in raw.items()}
             if row["Subject"] not in prefixes or row["Active or Cncld"] != "A":
+                continue
+            # Spreadsheet exports can strip the leading zero from Math course numbers.
+            if row["Subject"] == "MATH" and row["Course"] in {"900", "980"}:
+                row["Course"] = row["Course"].zfill(4)
+            historical_course = f"{row['Subject']} {row['Course']}"
+            if historical_course in renumberings:
+                row["Course"] = renumberings[historical_course].split()[1]
+            elif historical_course in excluded:
+                issues["excluded course sections"].append(section_code(row))
                 continue
             suffix = re.search(r"[A-Z]+$", row["Section"])
             if suffix and EXCLUDED_SUFFIX_LETTERS.intersection(suffix.group()):
@@ -293,7 +391,7 @@ def plan() -> dict[str, Any]:
             inputs[current] = dict(code=current, course=course, department=department,
                 faculty=[] if index else sorted(names[emp] for emp in instructor_ids(rows) if emp in names),
                 rooms=[room] if room else [], slots=eligible_slots, slot_tags=eligible_tags,
-                credit_hours=0 if index else credits, workload_factor=0 if index else float(first["WLF"] or 0),
+                credit_hours=0 if index else credits, workload_credits=0 if index else (float(first["WLF"]) if first["WLF"] else None),
                 seats_capacity=int(first["Seats CAP"]), waitlist_capacity=int(first["Waitlist Capacity"] or 0),
                 campus=first["Campus"] or None, requires_room=requires_room,
                 unscheduled=slot is None, supplemental_for=code if index else None)
@@ -346,6 +444,18 @@ def plan() -> dict[str, Any]:
     if remaining_primaries:
         raise ValueError(f"cross-list overrides do not share a room, time, and term block: {', '.join(remaining_primaries)}")
 
+    co_instructors: dict[str, list[str]] = read_json("co-instructors.json")
+    for code, rows in sections.items():
+        if code not in inputs:
+            continue
+        additional = co_instructors.get(rows[0]["CRN"], [])
+        if not additional:
+            continue
+        primary = inputs[aliases.get(code, code)]
+        for name in additional:
+            faculty.setdefault(name, dict(name=name, department=inputs[code]["department"]))
+        primary["faculty"] = sorted(set(primary["faculty"]).union(additional))
+
     for record in inputs.values():
         parent = record["supplemental_for"]
         if parent in aliases:
@@ -367,12 +477,14 @@ def plan() -> dict[str, Any]:
     # Keep the original curated definitions on disk, and defer only their
     # unavailable section selectors in this term's edit plan.
     for group in records["conflict_group"]:
+        group["courses"] = [code for code in group["courses"] if code not in excluded or code in renumberings]
         missing = set(group["sections"]) - inputs.keys()
         if missing:
             issues["curriculum sections absent"].append(f"{group['name']}: {', '.join(sorted(missing))}")
             group["sections"] = [code for code in group["sections"] if code in inputs]
     anti_conflicts = []
     for rule in records["anti_conflict"]:
+        rule["courses"] = [code for code in rule["courses"] if code not in excluded or code in renumberings]
         if rule["section"] not in inputs:
             issues["anti-conflict sections absent"].append(rule["section"])
             continue
@@ -432,6 +544,26 @@ def plan() -> dict[str, Any]:
         for name, windows in sorted(windows_by_faculty.items())
     ]
 
+    formats = [
+        dict(name="Lecture", workload_multiplier=1, meeting_time_multiplier=1),
+        dict(name="Case-by-case lecture"),
+        dict(name="Organic chemistry lecture", workload_multiplier=1.25, meeting_time_multiplier=1.25),
+    ]
+    for code, rows in sections.items():
+        if code in inputs and rows[0]["LEC or Oth"] == "LEC":
+            catalog[inputs[code]["course"]]["format"] = "Lecture"
+    for course_code in ("CHEM 2310", "CHEM 2320"):
+        if course_code in catalog:
+            catalog[course_code]["format"] = "Organic chemistry lecture"
+    if "SE 4990-01" in inputs:
+        inputs["SE 4990-01"]["format"] = "Case-by-case lecture"
+    for lab in update_codes(read_json("lab-formats.json")):
+        for previous_code in lab.pop("courses"):
+            course_code = renumberings.get(previous_code, previous_code)
+            if course_code in catalog:
+                catalog[course_code]["format"] = lab["name"]
+        formats.append(lab)
+    records["course_format"] = formats
     for code, patch in overrides["courses"].items():
         catalog[code] = dict(catalog.get(code, {}), **patch, code=code)
     records.update(course=list(catalog.values()), faculty=list(faculty.values()), slot=list(slots.values()),

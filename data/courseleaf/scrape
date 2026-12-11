@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from tempfile import NamedTemporaryFile
+import time
+from urllib.parse import quote, urlencode
+import xml.etree.ElementTree as ET
+
+DIRECTORY = Path(__file__).resolve().parent
+HOST = "newcatalog.utahtech.edu"
+
+
+class CourseLeaf:
+    def __init__(self, cookie: str) -> None:
+        self.cookie = cookie
+        self.last_request = 0.0
+
+    def request(self, **params: str) -> tuple[bytes, ET.Element]:
+        delay = self.last_request + 1 - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        conn = http.client.HTTPSConnection(HOST, timeout=60)
+        try:
+            query = urlencode({**params, "output": "xml", "_": str(time.time_ns() // 1_000_000)},
+                              safe="/*", quote_via=quote)
+            conn.request("GET", "/courseleaf/courseleaf.cgi?" + query,
+                         headers={"Cookie": self.cookie, "X-Requested-With": "XMLHttpRequest",
+                                  "Referer": f"https://{HOST}/courseadmin/", "Accept": "*/*",
+                                  "User-Agent": "Mozilla/5.0 (Marmot CourseLeaf scraper)"})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError(f"CourseLeaf returned HTTP {response.status}")
+            raw = response.read()
+        finally:
+            conn.close()
+            self.last_request = time.monotonic()
+        root = ET.fromstring(raw)
+        if root.tag != "courseleaf":
+            raise ValueError("expected CourseLeaf XML; check COURSELEAF_COOKIE")
+        return raw, root
+
+    def courses(self, prefix: str) -> dict[str, str]:
+        courses: dict[str, str] = {}
+        seen: set[str] = set()
+        offset = 0
+        while True:
+            _, root = self.request(page="/courseadmin/index.html", step="query",
+                                   search=f"{prefix} *", order="1", offset=str(offset))
+            sql = root.find("sql")
+            limit = re.search(r"\blimit (\d+) offset (\d+)\s*$", sql.text or "", re.I) if sql is not None else None
+            if not limit or int(limit[2]) != offset or int(limit[1]) == 0:
+                raise ValueError("unexpected search pagination")
+            rows = root.findall("course")
+            for row in rows:
+                code = (row.findtext("code") or "").split()
+                course_id = row.get("id", "")
+                if not course_id.isascii() or not course_id.isdecimal() or not code or course_id in seen:
+                    raise ValueError(f"invalid or repeated search result at offset {offset}")
+                seen.add(course_id)
+                if code[0] == prefix:
+                    if len(code) != 2 or not re.fullmatch(r"[A-Za-z0-9-]+", code[1]):
+                        raise ValueError(f"unexpected course code {code!r}")
+                    filename = f"{prefix}-{code[1]}.xml"
+                    if filename in courses:
+                        raise ValueError(f"multiple records for {filename}")
+                    courses[filename] = course_id
+            if len(rows) < int(limit[1]):
+                return courses
+            offset += len(rows)
+
+    def save(self, path: Path, course_id: str) -> None:
+        page = f"/courseadmin/{course_id}/index.html"
+        raw, root = self.request(page=page, step="showtcf")
+        detail = root.find("showdata")
+        if detail is None or detail.get("path") != page or not detail.text:
+            raise ValueError(f"missing course details for {path.name}")
+        with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            temp_path = Path(tmp.name)
+            try:
+                tmp.write(raw)
+                tmp.close()
+                temp_path.replace(path)
+            finally:
+                temp_path.unlink(missing_ok=True)
+
+
+def scrape(client: CourseLeaf, prefix: str, force: bool) -> None:
+    print(f"Searching {prefix}", flush=True)
+    courses = client.courses(prefix)
+    directory = DIRECTORY / prefix
+    stale = sorted(p for p in directory.glob("*.xml") if p.name not in courses)
+    for path in stale:
+        print(f"warning: search did not return {path.relative_to(DIRECTORY)}", file=sys.stderr)
+    if not courses:
+        raise ValueError(f"no courses found for {prefix}")
+    directory.mkdir(exist_ok=True)
+    fetched = 0
+    try:
+        for filename, course_id in courses.items():
+            path = directory / filename
+            if force or not path.is_file():
+                client.save(path, course_id)
+                fetched += 1
+            print(".", end="", flush=True)
+    finally:
+        print(flush=True)
+    print(f"{prefix}: {len(courses)} courses, {fetched} fetched, {len(courses) - fetched} skipped, {len(stale)} local only")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Save raw CourseLeaf course records by prefix.")
+    parser.add_argument("--force", action="store_true", help="replace existing course files")
+    parser.add_argument("prefixes", nargs="*", help="default: college prefixes from curated.json")
+    args = parser.parse_args()
+    cookie = os.environ.get("COURSELEAF_COOKIE")
+    if not cookie:
+        parser.error("COURSELEAF_COOKIE is required")
+    prefixes: list[str] = args.prefixes or list(json.loads((DIRECTORY.parent / "curated.json").read_bytes())["prefixes"])
+    client = CourseLeaf(cookie)
+    for index, prefix in enumerate(dict.fromkeys(p.upper() for p in prefixes)):
+        if not re.fullmatch(r"[A-Z][A-Z0-9]*", prefix):
+            parser.error(f"invalid prefix {prefix!r}")
+        if index:
+            print()
+        scrape(client, prefix, args.force)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, ET.ParseError, OSError, http.client.HTTPException) as error:
+        sys.exit(f"error: {error}")

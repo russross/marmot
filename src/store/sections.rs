@@ -15,10 +15,11 @@ CREATE TABLE IF NOT EXISTS section (
     supplemental_for TEXT REFERENCES section(code) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
     unscheduled INTEGER NOT NULL CHECK(unscheduled IN (0, 1)),
     credit_hours REAL CHECK(credit_hours >= 0),
-    workload_factor REAL CHECK(workload_factor >= 0),
+    workload_credits REAL CHECK(workload_credits >= 0),
     seats_capacity INTEGER CHECK(seats_capacity BETWEEN 0 AND 4294967295),
     waitlist_capacity INTEGER CHECK(waitlist_capacity BETWEEN 0 AND 4294967295),
     campus TEXT,
+    format TEXT REFERENCES course_format(name) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
     CHECK(primary_section <> code),
     CHECK(supplemental_for <> code),
     CHECK(primary_section IS NULL OR supplemental_for IS NULL)
@@ -64,7 +65,7 @@ pub(super) fn handles(key: &[u8]) -> bool {
 pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitError> {
     let mut listings = db.prepare(
         "SELECT code, department, course, requires_room, primary_section, supplemental_for, unscheduled,
-         credit_hours, workload_factor, seats_capacity, waitlist_capacity, campus FROM section",
+         credit_hours, workload_credits, seats_capacity, waitlist_capacity, campus, format FROM section",
     )?;
     let mut memberships = MEMBERSHIP_TABLES
         .map(|table| db.prepare(format!("SELECT target FROM {table} WHERE section = ?1 ORDER BY target")))
@@ -80,10 +81,11 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
             supplemental_for: listings.read(5)?,
             unscheduled: listings.read::<i64, _>(6)? != 0,
             credit_hours: listings.read(7)?,
-            workload_factor: listings.read(8)?,
+            workload_credits: listings.read(8)?,
             seats_capacity: listings.read::<Option<i64>, _>(9)?.map(|count| count as u32),
             waitlist_capacity: listings.read::<Option<i64>, _>(10)?.map(|count| count as u32),
             campus: listings.read(11)?,
+            format: listings.read(12)?,
             ..Default::default()
         };
         let code = section.code.clone();
@@ -115,13 +117,13 @@ pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
         return Err(invalid("invalid section record"));
     };
     let mut statement = db.prepare(
-        "INSERT INTO section VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "INSERT INTO section VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(code) DO UPDATE SET department = excluded.department, course = excluded.course,
          requires_room = excluded.requires_room, primary_section = excluded.primary_section,
          supplemental_for = excluded.supplemental_for, unscheduled = excluded.unscheduled,
-         credit_hours = excluded.credit_hours, workload_factor = excluded.workload_factor,
+         credit_hours = excluded.credit_hours, workload_credits = excluded.workload_credits,
          seats_capacity = excluded.seats_capacity, waitlist_capacity = excluded.waitlist_capacity,
-         campus = excluded.campus",
+         campus = excluded.campus, format = excluded.format",
     )?;
     let code = section.code.clone();
     statement.bind((1, code.as_str()))?;
@@ -132,10 +134,11 @@ pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
     statement.bind((6, section.supplemental_for.as_deref()))?;
     statement.bind((7, i64::from(section.unscheduled)))?;
     statement.bind((8, section.credit_hours))?;
-    statement.bind((9, section.workload_factor))?;
+    statement.bind((9, section.workload_credits))?;
     statement.bind((10, section.seats_capacity.map(i64::from)))?;
     statement.bind((11, section.waitlist_capacity.map(i64::from)))?;
     statement.bind((12, section.campus.as_deref()))?;
+    statement.bind((13, section.format.as_deref()))?;
     statement.next()?;
     for (table, names) in MEMBERSHIP_TABLES.into_iter().zip(members(&mut section)) {
         let mut delete = db.prepare(format!("DELETE FROM {table} WHERE section = ?1"))?;

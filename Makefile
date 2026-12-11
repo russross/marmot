@@ -1,4 +1,4 @@
-.PHONY: server-alpine deploy
+.PHONY: server-alpine deploy deploy-docs
 
 MUSL_TARGET := x86_64-unknown-linux-musl
 SERVER := target/$(MUSL_TARGET)/release/marmot-server
@@ -15,7 +15,10 @@ deploy: server-alpine
 	mv -f mnt/bin/.marmot-server.new mnt/bin/marmot-server
 	install -m 644 $(BROWSER)/*.d.ts $(BROWSER)/marmot_browser_bg.wasm mnt/static/
 	install -m 644 $(BROWSER)/marmot.js mnt/static/
+	$(MAKE) deploy-docs
+
+deploy-docs:
+	stat mnt/. >/dev/null
+	findmnt --mountpoint mnt --types fuse.sshfs --noheadings >/dev/null
 	install -m 644 deploy/README.md mnt/llm/index.md
 	sed 's|\[index.ts\](../client/index.ts)|[marmot.d.ts](../static/marmot.d.ts)|' spec/api.md > mnt/llm/api.md
-	install -m 644 spec/solver.md mnt/llm/solver.md
-	install -m 644 spec/transactions.md spec/authorization.md spec/scoring.md mnt/llm/

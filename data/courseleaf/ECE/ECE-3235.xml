@@ -1,0 +1,685 @@
+<?xml version="1.0" encoding="utf-8"?>
+<courseleaf>
+<screens>
+	<on>courseadmin_edit</on>
+	<on>ugrad</on>
+	<on>prereq</on>
+	<on>fee</on>
+	<on>gradeS</on>
+	<off>courseadmin_new</off>
+	<off>courseadmin_delete</off>
+	<off>admin</off>
+	<off>repeatable</off>
+	<off>lib_res</off>
+	<off>tech_res</off>
+	<off>gened</off>
+	<off>coreq</off>
+	<off>gradeP</off>
+</screens>
+	<title>ECE 3235: Circuits III Lab</title>
+	<showdata path="/courseadmin/2943/index.html" revisionid="2">
+<![CDATA[
+<input type="hidden" id="revisionid" value="2"/>
+<script>
+var balloontips = {}
+balloontips["courseadmin_edit"] = {};
+balloontips["courseadmin_edit"]["course_number"] = "The course Number must be four digits XXXX. Developmental course numbers are &lt; 1000 (i.e., 0900) and undergraduate between 1000 - 4999. If the course is similar to a course in the USHE system (sister institutions), make sure the course number is the same to promote transferring.    If the course is repeatable, be sure to add the R suffix. EXCEPTION: If the course is repeatable as the topic varies it is considered a different course each time even though the number is the same. In this case the course title will change each semester on the schedule to include the topic. These courses are not subject to graduation restrictions (see catalog description help).";
+balloontips["courseadmin_edit"]["grade_mode"] = "Most grade types are &quot;Standard Letter&quot;. Choose from drop-down menu.";
+balloontips["courseadmin_edit"]["credits"] = "Most course credits are a single fixed number (i.e. 3, 2, 1). Do not add decimals unless there is a fraction of a credit.  If a course has variable credits, enter the range lowest to highest separated by a hyphen, i.e. 1-3.";
+balloontips["courseadmin_edit"]["short_title"] = "If the course title is more than 30 characters, enter a shortened version of the title that is 30 characters or less.  If less than 30 characters, enter complete title of course.";
+balloontips["courseadmin_edit"]["eff_term"] = "When do you want the proposal to become effective? Make sure this field is filled in properly. In the past it has defaulted to an incorrect semester, so be sure to check it. IF THE EFFECTIVE SEMESTER FOR A NEW COURSE IS TWO OR MORE YEARS OUT there are two options:\x3cbr/\x3e1)    To have the course included in the next catalog even though it will not be taught during that catalog year, select the effective semester as the next available semester and put a note in the Catalog Description of which semester the course will first be taught.\x3cbr/\x3e2)    Select as the effective semester the semester the course will first be taught. The course will not appear in the catalog until it becomes effective.";
+balloontips["courseadmin_edit"]["workload"] = "What is the number of workload credits a faculty member will receive to teach this course? Do not add decimals unless there is a fraction of a credit. If you have questions about how to calculate workload, see the Schedule Type help.";
+balloontips["courseadmin_edit"]["permission"] = "Will a student need to have permission from the instructor to add this course? If Yes is checked, it must be included in Catalog Prerequisites, i.e., Prerequisite: Instructor permission.";
+balloontips["courseadmin_edit"]["repeatable"] = "If Yes is checked: 1) make sure R suffix is added to Course Number (see Course Number help for exception)\x3cbr/\x3e2) indicate maximum repeat credits\x3cbr/\x3e3) add note to catalog description about repeatability   For more information about restrictions on repeatability see “Limits on Specific Types of Courses” in the Catalog under Registration at the bottom of the page (\x3ca href=\x22http://catalog.dixie.edu/campusresources/registration\x22 target=\x22_blank\x22\x3ehttp://catalog.dixie.edu/campusresources/registration\x3c/a\x3e/).";
+balloontips["courseadmin_edit"]["fee"] = "Enter the fee amount without decimals or \x27$\x27 sign (i.e. 50)   The amount is filled in with NO dollar sign and NO decimals; i.e., 20. Enter the fee deposit index code where the course or lab fee(s) should be deposited (usually a 300-level number) and the fee justification. If there is more than one fee for a course, after entering the first fee click on the green circle with a white plus sign in the upper right corner of the box to bring up another entry field. Be sure to fill in all fields. Included in SCADETL.";
+balloontips["courseadmin_edit"]["instruction_index"] = "Enter the index code where labor distribution will be charged for teaching this course (i.e., English course = CMP101 or CMP201 for upper-division numbers). MUST be filled in. Usually a 100-level index code for lower-division courses and a 200-level index code for upper-division courses. Included in labor distribution screens (SCACLBD/SSACLBD).";
+balloontips["courseadmin_edit"]["lib_res_adequate"] = "Does our library have the adequate resources to support this course? Choose yes or no. If you choose no, another field will appear asking you to explain why.";
+balloontips["courseadmin_edit"]["tech_res_adequate"] = "Do your classrooms have the available technical resources in them to aid with instruction for this course? Choose yes or no. If you choose no, another field will appear asking you to explain why.";
+balloontips["courseadmin_edit"]["subject"] = "The Course Prefix will pre-fill the department and school. If the course prefix you are proposing does not exist or the pre-filled department &amp; school fields are not correct, contact Chair of the University Curriculum Committee.";
+balloontips["courseadmin_edit"]["long_title"] = "Input the complete title of the course here.";
+balloontips["courseadmin_edit"]["grade_mode_scdy"] = "Only included on existing courses. Not a required field. Leave blank unless pertinent to your course.";
+balloontips["courseadmin_edit"]["justification"] = "Required field.  Must explain why the course is being added or changed.  In addition, if the course carries an LEL schedule type, include the split between lecture and lab hours so contact hours can be appropriately assigned in Banner.";
+balloontips["courseadmin_edit"]["rotation"] = "What semester(s) will this course be offered? What you select here is a &quot;contract&quot; with the students and advertised in the catalog. If it is questionable that a course will be offered during a particular semester (i.e. depending on student demand) do not select that semester.";
+balloontips["courseadmin_edit"]["instruction_type"] = "Most schedule types are Lecture. Choose from the drop-down menu. Below are the schedule types and their definitions.   LEC (Lecture) Planned instruction offered to students as a group, not specifically focused on activities although they may be included. Lecture classes are usually 1 hr/week/semester = 1 credit. (i.e. 3 hrs/week/semester = 3 credits).\x3cbr/\x3e\x3cbr/\x3eLEL (Combined Lecture/Lab) Courses with lecture and lab components taught concurrently. Courses with only one lecture and one lab section are able to use this schedule type. Lecture courses with MULTIPLE lab sections may not be considered an LEL. Requires a split of hours for lecture and for lab and must be accounted for within the schedule.   LBC (Lab w/Credit) Focuses on planned, instructor-led activities. Labs are calculated at .75 x contact hrs/week = WLF (workload factor). Nursing, Physical/Life Science Labs are considered as 1-1 WLF for LBC’s.\x3cbr/\x3e\x3cbr/\x3eLAB (no credit)    Planned instructor-led activities that usually substitute for some in-class or out-of-class work. See Lab w/Credit for hourly standards.\x3cbr/\x3e\x3cbr/\x3eCLN (Clinical) Planned instruction and experience in a specific activity, field, or profession, most often health-related. Typically, a minimum ratio of 3 hrs/week/semester = 1 credit is required, although that is a minimum and sometimes greater hours are required. Full-time faculty usually have workload by credit’s; adjuncts are usually paid hourly for clinicals.\x3cbr/\x3e\x3cbr/\x3ePRA (Practicum)    Learning experience designed to give students supervised practical application of previously studies theory in a specialized field. Students may not receive compensation other than college credit. Ratios similar to those required for labs and clinicals are employed.\x3cbr/\x3eENS (Ensemble)    Classes in which a faculty member instructs a group of students in preparation for artistic performance. Minimum standards are the same as labs, but can be as high as 6 hrs per week/semester = 1 credit. (ENS courses are calculated 1.3 per contact hr per week = WLF.)\x3cbr/\x3e\x3cbr/\x3eINV (Individualized) Individualized instruction one-on-one instructor contact with student. NOT INV delivery method. Completed without class attendance and with minimal formal instruction, although there may be extensive interaction with faculty. Minimum 45 hours of work = 1 credit.\x3cbr/\x3e\x3cbr/\x3eINT (Independent Study/Internship) Supervised practical training that relates to previously learned skills and coursework takes place outside formal educational settings. Students may or may not receive compensation other than college credit. Hourly standards much higher than other types of coursework, ranging from 45-200 hours/semester = 1 credit.\x3cbr/\x3e\x3cbr/\x3eMUM (Music Majors Private Lessons) 3 hrs of instruction per week = 2 credits. Paid by the head to adjuncts. Paid to full-time as calculated workload (# students X .667 = WLF.)   MUN (Music Non-Majors Private Lessons)    6 hrs of instruction per week = 2 credits. Paid by the head to adjuncts. Paid to full-time as calculated workload (# students x .337 = WLF.)\x3cbr/\x3e\x3cbr/\x3eACT (Acting) Private Acting Lessons (per head rate. #students x rate= Payment). Not counted in overload calculations.\x3cbr/\x3e\x3cbr/\x3eOTH (Other)Right now this is used only for Art Field Trips.\x3cbr/\x3e\x3cbr/\x3eSTU (Studio) Studio. Only ART, VT currently use this. .75 x contact hrs per week = WLF.\x3cbr/\x3e\x3cbr/\x3eSUP (Supervised at remote site)    Currently, only COOP 1800R is allowed to use this code. $100 per head.";
+balloontips["courseadmin_edit"]["fee_flag"] = "Is there a course or lab fee required to be paid to take the course? Before submitting a course or lab fee, be sure to review proposal with your School or Department Student Senator so they are aware and so they can give their insights.   If yes is checked, three new fields will appear.  Existence of a course fee will be automatically included in the catalog description; however, a lab fee will not.";
+balloontips["courseadmin_edit"]["equivalent"] = "What courses outside of DSU have you found that are similar to your proposal? Post courses from other institutions in the Utah System of Higher Education (USHE) first. Required for new courses only. Must fill in all four fields: Institution, Prefix/Number, Credit(s), and Course Title. Must provide at least three comparable courses from other institutions. To add more lines click on the green circle with a white plus in the upper right corner of the box. List comparable courses from Utah schools first.";
+balloontips["courseadmin_edit"]["description"] = "This field requires specific formatting and order of information. Use only one (1) space after periods. Information should be listed in the following order with a period at the end of each entry: 1) GE requirement. List which requirement is fulfilled. If it fills both GE and GLOCUP, list GE first.\x3cbr/\x3e2) Designated audience. For instance, “Introductory course required of all Biology majors, including pre-health science, pre-nursing, pre-veterinary, pre-medical, pre-dental, and other pre-professional students.”\x3cbr/\x3e3) Summary of course.\x3cbr/\x3e4) Course activities. Do not include typical college course activities such as textbook reading and exams.\x3cbr/\x3e5) If the course is a specific prerequisite to another course, mention that; i.e., “Prerequisite to BIOL 1620.”\x3cbr/\x3e6) Special requirements. Such as field trip, student-supplied equipment, etc.\x3cbr/\x3e7) If a lab fee is required include “Lab fee required.” Please note the system will automatically include if a course fee is required. Never put the amount of the fee.\x3cbr/\x3e8) Dual listings. For instance, “Dual listed with CS 2600. Students may only take one course for credit.”\x3cbr/\x3e9) Repeatable credits. If a course is repeatable for credit, indicate how many credits. For instance, “Repeatable up to 6 credits subject to graduation requirements.” If the course is repeatable only when the topic varies or if it is one of the exceptions listed in the catalog (see note under Repeatable for Credit above), do not include “subject to graduation requirements.”\x3cbr/\x3e**Please note that the following items are automatically included in the description by the system (but they will not be included in the description when viewed in the CIM form): Course fees, prerequisites, corequisites, and course rotation. DO NOT include these items in the catalog description.**";
+balloontips["courseadmin_edit"]["coreq_flag"] = "Are there courses required to be taken at the same time as this course? If yes is checked, a field will appear to list the corequisite(s). Courses are entered with the prefix in CAPS, then a space, then the number, then a period.  Corequisites will be automatically included in the catalog description.";
+balloontips["courseadmin_edit"]["prereq_flag"] = "Are there courses required to be taken before enrolling in this course? If Yes is checked, a field will appear to list the prerequisites.  Courses are entered with the prefix in CAPS and if there is a grade requirement it is listed in parentheses after the course(s). MUST be in this format: (Grade C or higher). If instructor permission is required, list it in this field.  Catalog prerequisites will be automatically included in catalog description when published in catalog. If more than one sentence is used in this field, please use a semicolon to separate them.  CourseLeaf will only include to the first period.";
+balloontips["courseadmin_edit"]["department"] = "Will auto-populate based on the prefix. If the course prefix you are proposing does not exist or the pre-filled department &amp; school fields are not correct, contact the Chair of the University Curriculum Committee.";
+balloontips["courseadmin_edit"]["college"] = "Will auto-populate based on the prefix. If the course prefix you are proposing does not exist or the pre-filled department &amp; school fields are not correct, contact the Chair of the University Curriculum Committee.";
+balloontips["courseadmin_edit"]["course_los"] = "Use the following format to enter CLOs:  At the successful conclusion of this course, students will be able to: 1. (Use Blooms Taxonomy verb...). 2. (Use Blooms Taxonomy verb.....). 3. (Use Blooms Taxonomy Verb....).";
+balloontips["courseadmin_delete"] = {};
+balloontips["courseadmin_delete"]["eff_term"] = "In what semester do you want this course deactivation to be in effect?   Make sure this field is filled in properly. In the past it has defaulted to an incorrect semester, so be sure to check it.   IF THE EFFECTIVE SEMESTER FOR A NEW COURSE IS TWO OR MORE YEARS OUT there are two options:\x3cbr/\x3e1)    To have the course included in the next catalog even though it will not be taught during that catalog year, select the effective semester as the next available semester and put a note in the Catalog Description of which semester the course will first be taught.\x3cbr/\x3e2)    Select as the effective semester the semester the course will first be taught. The course will not appear in the catalog until it becomes effective.";
+balloontips["programadmin_edit"] = {};
+balloontips["programadmin_edit"]["plo_change"] = "If Program Learning Outcomes change: Select &gt; 30% Change—NWCCU notification required or &lt; 30%";
+balloontips["programadmin_edit"]["mission_vision"] = "Link to: \x3ca target=\x22_blank\x22 href=\x22https://about.dixie.edu/mission-statement/\x22\x3eMission, Core-Themes, and Values\x3c/a\x3e";
+balloontips["programadmin_edit"]["code"] = "Contact Registrar for Banner Program Code.";
+balloontips["programadmin_edit"]["plos"] = "\x3cb\x3eStandardized PLO Language:\x3c/b\x3e\x3cbr/\x3eAt the successful conclusion of this program, students will be able to:    (For each PLO or CLO, state an observable/measurable verb from Bloom’s Taxonomy followed by description-See following examples)\x3cbr/\x3e1. Analyze a business situation by identifying relevant ethical issues, analyzing and synthesizing information, and suggesting an ethical course of action. (Business PLO)\x3cbr/\x3e2. Explain and implement strategies used to build family and community relationships. (Education PLO)\x3cbr/\x3e3. Collaborate effectively in teams. (Science, Engineering, &amp; Technology PLO)";
+balloontips["programadmin_edit"]["emphasis"] = "If you are adding a new emphasis please add an entirely new program.  Do not edit an existing program.  Only edit this field if you are changing a name of an existing emphasis.";
+balloontips["programadmin_edit"]["program_fees_yes_no"] = "Fees must also be submitted to the \x3ca target=\x22_blank\x22 href=\x22https://academics.dixie.edu/program-fee-application/\x22\x3eProgram Fee Committee\x3c/a\x3e for approval.";
+balloontips["programadmin_edit"]["mou_upload"] = "Please provide signatures on the \x3ca target=\x22_blank\x22 href=\x22http://academics.dixie.edu/wp-content/uploads/sites/18/2018/08/Memorandum-of-Understanding-for-courses.docx\x22\x3eMOU Signature form\x3c/a\x3e and upload signed copy.";
+</script>
+<script>
+$(function() {
+		cim.screens.on("courseadmin_edit", {suppresscalc: true});
+		cim.screens.on("ugrad", {suppresscalc: true});
+		cim.screens.on("prereq", {suppresscalc: true});
+		cim.screens.on("fee", {suppresscalc: true});
+		cim.screens.on("gradeS", {suppresscalc: true});
+		cim.screens.off("courseadmin_new", {suppresscalc: true});
+		cim.screens.off("courseadmin_delete", {suppresscalc: true});
+		cim.screens.off("admin", {suppresscalc: true});
+		cim.screens.off("repeatable", {suppresscalc: true});
+		cim.screens.off("lib_res", {suppresscalc: true});
+		cim.screens.off("tech_res", {suppresscalc: true});
+		cim.screens.off("gened", {suppresscalc: true});
+		cim.screens.off("coreq", {suppresscalc: true});
+		cim.screens.off("gradeP", {suppresscalc: true});
+		cim.screens.calc();
+});
+</script>
+<script>
+cim.revisionId = "";
+cim.historyview = false;
+cim.revisionId = "2";
+</script>
+<form class="horizontal tiered">
+
+	<input type="button" id="cancel_changes_btn" class="btn b_medium btn-red deletebutton" value="Discontinue" />
+	<input type="button" id="submit_course_btn" class="btn btn-green b_medium editbutton" value="Edit Course" />
+
+
+<div class="previewworkflow" style="float:right"><a href="#" onclick="cim.previewWorkflow(); return false;">Preview Workflow</a></div>
+
+<div id="sidebar">
+<div id="history">
+<h2>History</h2>
+<ol><li><a  href="#"
+				onClick="return cim.showHistory(2);">
+				Feb 9, 2026
+				by David Christensen (david.christensen)</a></li>
+</ol>
+</div>
+</div>
+
+
+<div style="clear: left;"></div>
+
+	<h3>Viewing: <span class="course_number">ECE 3235: Circuits III Lab</span></h3>
+<h3>Last approved: <span class="timestamp">2026-02-09T18:37:22Z</span></h3>
+<h3>Last edit: <span class="timestamp">2026-02-06T21:33:11Z</span></h3>
+<div class="row odd" id="courseref">
+		<div class="row"><div class="grid2 first coursereflabel"><span class="faux-label">Catalog Pages referencing this course</span></div><div class="grid8">
+			<a href="/programs/engineering/computer-engineering-bs/index.html" target="_blank">Computer Engineering, BS</a><br />
+			<a href="/courses/ece/index.html" target="_blank">Electrical &amp; Computer Engineering (ECE)</a><br />
+			<a href="/programs/engineering/electrical-engineering-bs/index.html" target="_blank">Electrical Engineering, BS</a><br />
+			<a href="/programs/engineering/pre-engineering-ape/index.html" target="_blank">Pre-Engineering, APE</a><br />
+		</div></div>
+
+    <div class="row"><div class="grid2 first coursereflabel"><span class="faux-label">Programs referencing this course</span></div><div class="grid6">
+      <a href="/programadmin/?key=196" target="_blank">BS-CENG: Computer Engineering, B.S.</a><br />
+      <a href="/programadmin/?key=217" target="_blank">BS-EENG: Electrical Engineering, B.S.</a><br />
+      <a href="/programadmin/?key=92" target="_blank">APE-PREENG: Pre-Engineering, A.P.E.</a><br />
+    </div></div>
+
+		<div class="row"><div class="grid2 first coursereflabel"><span class="faux-label">Other Courses referencing this course</span></div><div class="grid8">
+			<h4 class="coursereftype">In The Catalog Description:</h4><a href="/courseadmin/?code=ECE%203230" target="_blank">ECE 3230 : Circuits III</a><br />
+			<h4 class="coursereftype">As A Banner Prerequisite:</h4><a href="/courseadmin/?code=ECE%203230" target="_blank">ECE 3230 : Circuits III</a><br />
+		</div></div>
+</div>
+
+		<div class="row odd">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="subject">Course Prefix:</label>
+				</div>
+				<div class="grid2">
+					ECE
+				</div>
+				<div class="grid2">
+					<label for="course_number">Course Number:</label>
+				</div>
+				<div class="grid2">
+					3235
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="eff_term">Effective Semester:</label>
+				</div>
+				<div class="grid3">
+					<span class="diffdeleted" title="Deleted content">Fall 2026</span>
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="department">Department:</label>
+				</div>
+				<div class="grid5">
+					Engineering Department (ENGR)
+
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="college">College:</label>
+				</div>
+				<div class="grid5">
+					College of Science, Engineering &amp; Technology
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="long_title">Course Title:</label>
+				</div>
+				<div class="grid8">
+					Circuits III Lab
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="short_title">Short Course Title:</label>
+				</div>
+				<div class="grid4">
+					Circuits III Lab
+				</div>
+			</div>
+		</div>
+
+
+
+		<div class="row even">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="credits">Credits:</label>
+				</div>
+				<div class="grid1">
+					1
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="workload">Workload Factors:</label>
+				</div>
+				<div class="grid1">
+					2
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="grade_mode">Primary Grade Type:</label>
+				</div>
+				<div class="grid2">
+					Standard Letter
+				</div>
+			</div>
+			<div class="row gradeSscreenany gradePscreenany">
+				<div class="grid2 first">
+					<label for="grade_mode_scdy">Secondary Grade Type:</label>
+				</div>
+				<div class="grid8">
+					
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="permission">Instructor Permission Required:</label>
+				</div>
+				<div class="grid4">
+					No
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="repeatable">Repeatable for Credit:</label>
+				</div>
+				<div class="grid2.5">
+					No
+				</div>
+				<div class="grid3.5 odd pop repeatablescreenonly">
+					<div class="grid2.5">
+						<label for="repeat_limit">Maximum Repeat Credits:</label>
+					</div>
+					<div class="grid1">
+						
+					</div>
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<span class="faux-label">Schedule Type:</span>
+				</div>
+				<div class="grid2">
+					Lab with Credit
+				</div>
+				<div class="grid1">
+					<label for="contact_hours">Hrs/Wk:</label>
+				</div>
+				<div class="grid1">
+					2
+				</div>
+			</div>
+
+			<div class="row">
+				<div class="grid2 first">
+					<span class="faux-label">Course Enrollment Classification:</span>
+				</div>
+				<div class="grid2">
+					C-11 (Science/Health Science Lab w/ credit 2hrs)
+				</div>
+			</div>
+
+			<div class="row">
+				<div class="grid2 first">
+					<span class="faux-label">Course Delivery Method:</span>
+				</div>
+				<div class="grid2">
+					
+				</div>
+			</div>
+
+			<div class="row">
+				<div class="grid2 first">
+					<label for="prereq_flag">Catalog Prerequisites?</label>
+				</div>
+				<div class="grid2.5">
+					Yes
+				</div>
+			</div>
+			<div class="row odd pop nowrap prereqscreenonly">
+			<div class="row">
+					<div class="grid2 first">
+						<label for="prereqs">Catalog Prerequisites:</label>
+					</div>
+					<div class="grid7">
+						ECE 3230 (Grade C- or higher, can be taken concurrently).<br />
+					</div>
+				</div>
+				<div class="row">
+					<div class="grid2 first">
+						<label for="prereq_grade">Grade Required on Prerequisite(s):</label>
+					</div>
+					<div class="grid1.5">
+						C-
+					</div>
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="coreq_flag">Corequisites?</label>
+				</div>
+				<div class="grid2.5">
+					No
+				</div>
+			</div>
+			<div class="row odd pop nowrap coreqscreenonly">
+				<div class="grid2 first">
+					<label for="coreqs">Corequisite(s):</label>
+				</div>
+				<div class="grid7">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="fee_flag">Course/Lab Fee?</label>
+				</div>
+				<div class="grid2.5">
+					Yes
+				</div>
+			</div>
+			<div class="row odd pop nowrap feescreenonly">
+				<div class="row">
+					<div class="grid.5 first">
+						<span class="faux-label">&nbsp;</span>
+					</div>
+					<div class="grid9">
+	<table class="datatable"><tr><th style="width:100px;">Fee Amount</th><th style="width:100px;">Fee Deposit Index Code</th><th style="width:400px;">Fee Justification</th></tr>
+	<tr><td>30</td><td>ENG302</td><td>Consumables</td><tr>
+	</table>
+					</div>
+				</div>
+<!-- removed for valuelist
+				<div class="row">
+					<div class="grid2 first">
+						<label for="fee">Course/Lab Fee Amount:</label>
+					</div>
+					<div class="grid1">
+						1-1|30|ENG302|Consumables
+					</div>
+					<div class="grid1.5">
+						<label for="fee_index">Fee Deposit Index Code:</label>
+					</div>
+					<div class="grid2">
+						%fee_index.eschtml%
+					</div>
+				</div>
+				<div class="row">
+					<div class="grid2 first">
+						<label for="fee_justify">Fee Justification:</label>
+					</div>
+					<div class="grid7">
+						%fee_justify.eschtml%<br />
+					</div>
+				</div>
+-->			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="instruction_index">Instruction Index Code:</label>
+				</div>
+				<div class="grid2">
+					ENG103
+				</div>
+			</div>
+
+			<div class="row ugradscreenonly">
+				<div class="grid2 first">
+					<label for="gened_course">GE Course:</label>
+				</div>
+				<div class="grid4">
+					
+				</div>
+			</div>
+
+			<div class="row ugradscreenonly">
+				<div class="grid2 first">
+					<label for="gened">GE Status Requested:</label>
+				</div>
+				<div class="grid4">
+					No
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="description">Catalog Description</label>
+				</div>
+				<div class="grid8">
+					Lab portion of ECE 3230. **COURSE LEARNING OUTCOMES (CLOs) At the successful conclusion of this course, students will be able to: 1. Diagram and manipulate analog circuits in circuit modeling software. 2. Outline experimental results from laboratory work concisely and accurately. 3. Employ proper technique in using laboratory equipment and circuit components. 4. Assess analog circuit functionality based on experimental results.<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="req_course">Is this a required course?</label>
+				</div>
+				<div class="grid4">
+					
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="rotation">Course Rotation:</label>
+				</div>
+				<div class="grid8">
+					Fall (every)<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+				</div>
+				<div class="grid8">
+				</div>
+			</div>
+		</div>
+
+
+
+		<div class="row odd">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="lib_res_adequate">Library Resources Adequate:</label>
+				</div>
+				<div class="grid4">
+					Yes
+				</div>
+			</div>
+			<div class="row even pop nowrap lib_resscreenonly">
+				<div class="grid2 first">
+					<label for="lib_res_adequate_detail">Please Explain:</label>
+				</div>
+				<div class="grid6">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					<label for="tech_res_adequate">Tech Resources Adequate:</label>
+				</div>
+				<div class="grid4">
+					Yes
+				</div>
+			</div>
+			<div class="row even pop nowrap tech_resscreenonly">
+				<div class="grid2 first">
+					<label for="tech_res_adequate_detail">Please Explain:</label>
+				</div>
+				<div class="grid6">
+					<br />
+				</div>
+			</div>
+			<div class="row courseadmin_newscreenonly">
+				<div class="grid2 first">
+					<span class="faux-label">Comparable Courses:<span class="notation"><br />(use USHE course first)</span></span>
+				</div>
+				<div class="grid8">
+	<table class="datatable"><tr><th>Institution</th><th>Prefix/Number</th><th>Credit(s)</th><th>Course Title</th></tr>
+	<tr><td>Utah Tech University</td><td>ECE 2285</td><td>1</td><td>Microelectronics Lab</td><tr>
+	</table>
+				</div>
+			</div>
+
+		</div>
+		<div class="row even">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="course_los">Course Learning Outcomes:</label>
+				</div>
+				<div class="grid8">
+					1. Diagram and manipulate analog circuits in circuit modeling software. 2. Outline experimental results from laboratory work concisely and accurately. 3. Employ proper technique in using laboratory equipment and circuit components. 4. Assess analog circuit functionality based on experimental results.<br />
+				</div>
+			<!-- removed per april via hs 23567 by erivas 10/31/18 -->
+			<!-- </div>
+			<div class="row">
+				<div class="grid2 first">
+					&nbsp;
+				</div>
+				<div class="grid8">
+					<br/>
+				</div>
+			</div>
+		</div>
+		<div class="row odd">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="course_los2">Course Learning Outcomes #2:</label>
+				</div>
+				<div class="grid8">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					&nbsp;
+				</div>
+				<div class="grid8">
+					<br/>
+				</div>
+			</div>
+		</div>
+		<div class="row even">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="course_los3">Course Learning Outcomes #3:</label>
+				</div>
+				<div class="grid8">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					&nbsp;
+				</div>
+				<div class="grid8">
+					<br/>
+				</div>
+			</div>
+		</div>
+		<div class="row odd">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="course_los4">Course Learning Outcomes #4:</label>
+				</div>
+				<div class="grid8">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					&nbsp;
+				</div>
+				<div class="grid8">
+					<br/>
+				</div>
+			</div>
+		</div>
+		<div class="row even">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="course_los5">Course Learning Outcomes #5:</label>
+				</div>
+				<div class="grid8">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					&nbsp;
+				</div>
+				<div class="grid8">
+					<br/>
+				</div>
+			</div>
+		</div>
+		<div class="row odd">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="course_los6">Course Learning Outcomes #6:</label>
+				</div>
+				<div class="grid8">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					&nbsp;
+				</div>
+				<div class="grid8">
+					<br/>
+				</div>
+			</div>
+		</div>
+		<div class="row even">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="course_los7">Course Learning Outcomes #7:</label>
+				</div>
+				<div class="grid8">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					&nbsp;
+				</div>
+				<div class="grid8">
+					<br/>
+				</div>
+			</div>
+		</div>
+		<div class="row odd">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="course_los8">Course Learning Outcomes #8:</label>
+				</div>
+				<div class="grid8">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					&nbsp;
+				</div>
+				<div class="grid8">
+					<br/>
+				</div>
+			</div>
+		</div>
+		<div class="row even">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="course_los9">Course Learning Outcomes #9:</label>
+				</div>
+				<div class="grid8">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					&nbsp;
+				</div>
+				<div class="grid8">
+					<br/>
+				</div>
+			</div>
+		</div>
+		<div class="row odd">
+			<div class="row">
+				<div class="grid2 first">
+					<label for="course_los10">Course Learning Outcomes #10:</label>
+				</div>
+				<div class="grid8">
+					<br />
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid2 first">
+					&nbsp;
+				</div>
+				<div class="grid8">
+					<br/>
+				</div> -->
+			</div>
+		</div>
+		<div class="row even genedscreenonly">
+			<h6>General Education Addendum</h6>
+			<div class="row">
+				<div class="grid5 first">
+					<label for="gened_continue">Do you wish to continue with this course proposal if General Education approval is <strong><em>NOT</em></strong> given?</label>
+				</div>
+				<div class="grid3">
+					
+				</div>
+			</div>
+			<div class="row">
+				<div class="grid11 first">
+					<span class="faux-label"><span id="genedbubbletext"></span></span>
+				</div>
+			</div>
+		</div>
+
+
+		<div class="row odd">
+			<div class="row">
+				<div class="grid2 first">
+						<label for="reviewercomments">Course Reviewer Comments</label>
+				</div>
+				<div class="grid8">
+				</div>
+			</div>
+		</div>
+
+<div style="float: right; font-size: 9px;">Key: 2943</div>
+<div style="clear: both;"></div>
+]]>
+	</showdata>
+</courseleaf>

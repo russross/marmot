@@ -286,10 +286,11 @@ message Section {
   bool unscheduled = 12;
   optional double credit_hours = 13;
   repeated RoomPenalty room_penalties = 14; // Prepared only.
-  optional double workload_factor = 15;
+  optional double workload_credits = 15;
   optional uint32 seats_capacity = 16;
   optional uint32 waitlist_capacity = 17;
   optional string campus = 18;
+  optional string format = 19;
 }
 message RoomPenalty { string room = 1; uint32 priority = 2; }
 message RoomTag {
@@ -326,6 +327,9 @@ message CourseFormat {
   optional double workload_multiplier = 2;
   optional double meeting_time_multiplier = 3;
   optional bool has_scheduled_meetings = 4;
+  optional double default_credits = 5;
+  optional double default_workload_credits = 6;
+  optional double weekly_minutes = 7;
 }
 message Course {
   string code = 1;
@@ -338,6 +342,17 @@ message Course {
   optional double maximum_credits = 8;
   optional string format = 9;
   repeated string rotations = 10;
+  optional string short_title = 11;
+  optional string description = 12;
+  optional double workload_credits = 13;
+  optional double minimum_contact_hours = 14;
+  optional double maximum_contact_hours = 15;
+  optional string schedule_type = 16;
+  optional string enrollment_classification = 17;
+  optional string delivery_method = 18;
+  optional bool required_course = 19;
+  repeated string rotation_details = 20;
+  optional bool rotation_hiatus = 21;
 }
 message ConflictGroup {
   string department = 1;

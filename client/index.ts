@@ -1,3 +1,5 @@
+import type { Lint } from "./lints";
+export type { Lint, LintRef } from "./lints";
 import init, { Cache, bind_policy_review, decode_policy_review, decode_root, decode_identity, decode_session, decode_solve_id, decode_solve_status, decode_worker_directory, encode_solve_id, encode_commit, encode_login, encode_set_password } from "./generated/marmot_browser.js";
 import { Dataset, type Delta } from "./records";
 import { InspectionIndex, type Inspection, type Query, type Scope } from "./inspection";
@@ -137,6 +139,8 @@ export interface Session {
     summary(): Summary;
     scopes(): readonly Scope[];
     selectScope(scope: Scope): void;
+    lints(): readonly Lint[];
+    watchLints(listener: (rows: readonly Lint[]) => void): Unsubscribe;
     inspect(query: Query): readonly Inspection[];
     watchInspection(query: Query, listener: (rows: readonly Inspection[]) => void): Unsubscribe;
     subscribe(listener: (event: SessionEvent) => void): Unsubscribe;
@@ -215,6 +219,10 @@ class ClientSession implements Session {
                 actingRole: credentials.actingRole, token,
             });
             await session.refreshIdentity();
+            if (session.actor && !credentials?.actingRole) {
+                const personal = session.scopes().find(s => s.level === "faculty" && s.faculty === session.actor);
+                if (personal) session.selected = personal;
+            }
             abort.signal.addEventListener("abort", () => {
                 signal?.removeEventListener("abort", cancel);
                 session.setConnection({ phase: "closed" });
@@ -266,14 +274,25 @@ class ClientSession implements Session {
         this.publishViews();
     }
 
+    lints(): Lint[] { return this.index.lints(this.selected); }
+
+    watchLints(listener: (rows: readonly Lint[]) => void): Unsubscribe {
+        return this.watchRows(() => this.lints(), listener);
+    }
+
     inspect(query: Query): Inspection[] { return this.index.inspect(this.selected, query); }
 
     watchInspection(query: Query, listener: (rows: readonly Inspection[]) => void): Unsubscribe {
         this.abort.signal.throwIfAborted();
         const captured = { kind: query.kind, terms: [...query.terms ?? []] };
+        return this.watchRows(() => this.inspect(captured), listener);
+    }
+
+    private watchRows<T>(read: () => T, listener: (rows: T) => void): Unsubscribe {
+        this.abort.signal.throwIfAborted();
         let previous: string | undefined;
         const publish = () => {
-            const rows = this.inspect(captured);
+            const rows = read();
             const fingerprint = JSON.stringify(rows);
             if (fingerprint === previous) return;
             previous = fingerprint;

@@ -1,0 +1,99 @@
+[
+  {
+    "name": "2-hour lab",
+    "weekly_minutes": 110,
+    "default_credits": 1.0,
+    "default_workload_credits": 2.0,
+    "courses": [
+      "BIOL 2425",
+      "CHEM 1015",
+      "CHEM 1115",
+      "ECE 1200",
+      "ECE 2215",
+      "ECE 2225",
+      "ECE 2705",
+      "ECE 3735",
+      "MTRN 3415",
+      "PHYS 1015",
+      "PHYS 2015",
+      "PHYS 2025",
+      "PHYS 2215",
+      "PHYS 2225"
+    ]
+  },
+  {
+    "name": "2-hour lab (half credit)",
+    "weekly_minutes": 110,
+    "default_credits": 0.5,
+    "default_workload_credits": 1.0,
+    "courses": [
+      "MECH 3205",
+      "MECH 3305",
+      "MECH 3705"
+    ]
+  },
+  {
+    "name": "3-hour lab",
+    "weekly_minutes": 170,
+    "default_credits": 1.0,
+    "default_workload_credits": 3.0,
+    "courses": [
+      "BIOL 1015",
+      "BIOL 1615",
+      "BIOL 1625",
+      "BIOL 2065",
+      "BIOL 2405",
+      "BIOL 3045",
+      "BIOL 3155",
+      "BIOL 3555",
+      "BIOL 4415",
+      "BIOL 4505",
+      "BTEC 3050",
+      "BTEC 4040",
+      "BTEC 4060R",
+      "CHEM 1155",
+      "CHEM 1215",
+      "CHEM 1225",
+      "CHEM 2315",
+      "CHEM 2325",
+      "CHEM 3005",
+      "CHEM 3515",
+      "ENVS 1215",
+      "GEOG 3605",
+      "PHYS 1045",
+      "SCI 4710",
+      "SCI 4730"
+    ]
+  },
+  {
+    "name": "3-hour lab (2 credits)",
+    "weekly_minutes": 170,
+    "default_credits": 2.0,
+    "default_workload_credits": 3.0,
+    "courses": [
+      "BIOL 3230R"
+    ]
+  },
+  {
+    "name": "3-hour lab (4 workload credits)",
+    "weekly_minutes": 170,
+    "default_credits": 1.0,
+    "default_workload_credits": 4.0,
+    "courses": [
+      "GEO 1115"
+    ]
+  },
+  {
+    "name": "Lab (220 minutes weekly)",
+    "weekly_minutes": 220,
+    "default_credits": 2.0,
+    "default_workload_credits": 4.0,
+    "courses": [
+      "BIOL 2325",
+      "CHEM 2805",
+      "MTRN 2205",
+      "MTRN 2305",
+      "MTRN 2805"
+    ]
+  }
+]

@@ -1,3 +1,4 @@
+import { collectLints, type Lint } from "./lints";
 import { Dataset, type Records } from "./records";
 
 export const kinds = [
@@ -60,7 +61,10 @@ export class InspectionIndex {
     private readonly programs: Records["program"][];
     private readonly faculty: Records["faculty"][];
 
+    private readonly findings: Lint[];
+
     constructor(data: Dataset) {
+        this.findings = collectLints(data);
         this.departments = data.values("department");
         this.programs = data.values("program");
         this.faculty = data.values("faculty");
@@ -90,7 +94,8 @@ export class InspectionIndex {
         for (const item of data.values("building")) this.add("buildings", [item.name], item.name);
         for (const item of data.values("course_format")) {
             this.add("formats", [item.name], item.name, [
-                detail("Workload multiplier", item.workload_multiplier),
+                detail("Default credits", item.default_credits), detail("Default workload credits", item.default_workload_credits),
+                detail("Full-term weekly minutes", item.weekly_minutes), detail("Workload multiplier", item.workload_multiplier),
                 detail("Meeting time multiplier", item.meeting_time_multiplier),
                 detail("Scheduled meetings", item.has_scheduled_meetings),
             ]);
@@ -119,7 +124,12 @@ export class InspectionIndex {
         for (const item of courses) {
             const row = this.add("courses", [item.code], `${item.code} · ${item.title} (${item.department})`, [
                 detail("Credits, minimum and maximum", item.minimum_credits, item.maximum_credits),
+                detail("Short title", item.short_title), detail("Description", item.description),
+                detail("Workload credits", item.workload_credits), detail("Contact hours, minimum and maximum", item.minimum_contact_hours, item.maximum_contact_hours),
+                detail("Schedule type", item.schedule_type), detail("Enrollment classification", item.enrollment_classification),
+                detail("Delivery method", item.delivery_method), detail("Required course", item.required_course),
                 detail("Section count override", item.section_count_override), detail("Rotations", ...item.rotations),
+                detail("Rotation details", ...item.rotation_details), detail("Rotation hiatus", item.rotation_hiatus),
             ]);
             this.link(row, "Prerequisites", ...item.prerequisites.map((id) => key("courses", id)));
             this.link(row, "Corequisites", ...item.corequisites.map((id) => key("courses", id)));
@@ -163,7 +173,7 @@ export class InspectionIndex {
             const meeting = unplaced.has(activity) ? "Unplaced" : assignment ? `${assignment.slot}${assignment.room ? ` in ${assignment.room}` : ""}`
                 : domain ? (placed ? "Unplaced" : "No placement yet") : "Unscheduled";
             const row = this.add("sections", [item.code], `${item.code} (${item.department}) · ${meeting}`, [
-                detail("Credits", item.credit_hours), detail("Workload factor", item.workload_factor),
+                detail("Credits", item.credit_hours), detail("Workload credits", item.workload_credits),
                 detail("Seats", item.seats_capacity), detail("Waitlist capacity", item.waitlist_capacity),
                 detail("Campus", item.campus), detail("Requires room", domain?.requires_room ?? item.requires_room),
                 detail("Penalized rooms", ...(domain?.room_penalties.map((item) => `${item.room} (${priority(item.priority)})`) ?? [])),
@@ -172,6 +182,7 @@ export class InspectionIndex {
             const course = key("courses", item.course);
             this.link(course, "Sections", row);
             this.link(row, "Course", course);
+            if (item.format) this.link(row, "Format", key("formats", item.format));
             if (item.primary_section) {
                 const primary = key("sections", item.primary_section);
                 this.link(row, "Primary section", primary);
@@ -277,6 +288,19 @@ export class InspectionIndex {
                 this.link(owner, "Diagnostics", row);
             }
         }
+    }
+
+    lints(scope: Scope): Lint[] {
+        const visible = this.visible(scope);
+        const sectionSubjects = new Set<string>();
+        for (const id of visible ?? []) {
+            for (const primary of this.rows.get(id)?.links.get("Primary section") ?? []) sectionSubjects.add(primary);
+        }
+        return structuredClone(this.findings.filter(({ subject }) => {
+            const kind = subject.kind === "section" ? "sections" : subject.kind === "course" ? "courses" : "faculty";
+            const id = key(kind, subject.key);
+            return !visible || visible.has(id) || sectionSubjects.has(id);
+        }));
     }
 
     scopes(): Scope[] {

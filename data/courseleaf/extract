@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Extract review data from the local CourseLeaf detail capture."""
+
+import argparse
+import json
+import re
+import sys
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from html import unescape
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import TypedDict
+
+DIRECTORY = Path(__file__).resolve().parent
+FIELDS = {
+    "subject", "course_number", "eff_term", "department", "long_title",
+    "short_title", "credits", "workload", "contact_hours", "rotation",
+    "prereq_flag", "prereqs", "coreq_flag", "coreqs", "description", "req_course",
+    "Schedule Type:", "Course Delivery Method:", "Course Enrollment Classification:",
+}
+CODE = re.compile(r"\b([A-Z]{2,})\s+(\d{4}[A-Z]?)\b")
+TERMS = ("fall", "spring", "summer")
+
+
+@dataclass
+class Cell:
+    label: str = ""
+    pending: str = ""
+    current: list[str] = field(default_factory=list)
+    previous: list[str] = field(default_factory=list)
+
+
+class Detail(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cells: list[Cell] = []
+        self.values: dict[str, str] = {}
+        self.differences: dict[str, str] = {}
+        self.diff_spans: list[str] = []
+        self.faux_label = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        classes = (attributes.get("class") or "").split()
+        if tag == "div":
+            self.cells.append(Cell())
+        elif tag == "label" and self.cells:
+            self.cells[-1].label = attributes.get("for") or ""
+        elif tag == "span":
+            self.diff_spans.append(next((c for c in classes if c in {"diffdeleted", "diffadded", "diffsugar"}), ""))
+            if "faux-label" in classes:
+                self.faux_label = True
+        elif tag == "br":
+            self.handle_data("\n")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "span" and self.diff_spans:
+            self.diff_spans.pop()
+            self.faux_label = False
+        if tag != "div" or not self.cells:
+            return
+        cell = self.cells.pop()
+        if not self.cells:
+            return
+        parent = self.cells[-1]
+        if cell.label in FIELDS:
+            parent.pending = cell.label
+        elif parent.pending:
+            key = parent.pending
+            parent.pending = ""
+            if key in self.values:
+                raise ValueError(f"duplicate field {key}")
+            self.values[key] = self.clean(cell.current)
+            previous = self.clean(cell.previous)
+            if previous != self.values[key]:
+                self.differences[key] = previous
+        else:
+            parent.current.extend(cell.current)
+            parent.previous.extend(cell.previous)
+
+    def handle_data(self, data: str) -> None:
+        if not self.cells or "diffsugar" in self.diff_spans:
+            return
+        cell = self.cells[-1]
+        if self.faux_label and data.strip() in FIELDS:
+            cell.label = data.strip()
+        if "diffdeleted" not in self.diff_spans:
+            cell.current.append(data)
+        if "diffadded" not in self.diff_spans:
+            cell.previous.append(data)
+
+    @staticmethod
+    def clean(parts: list[str]) -> str:
+        return " ".join("".join(parts).split())
+
+
+class Course(TypedDict):
+    code: str
+    source: str
+    revision: str | None
+    status: list[str]
+    last_approved: str | None
+    last_edit: str | None
+    workflow_stage: str | None
+    ucc_approvals: dict[str, str]
+    fields: dict[str, str]
+    before_diff: dict[str, str]
+    course_page_referenced: bool
+
+
+def read_course(path: Path) -> Course:
+    root = ET.parse(path).getroot()
+    show = root.find("showdata")
+    if show is None or not show.text:
+        raise ValueError(f"{path}: missing detail")
+    html = show.text
+    detail = Detail()
+    detail.feed(html)
+    detail.close()
+    values = detail.values
+    code = f"{values.get('subject', '')} {values.get('course_number', '')}"
+    if (values.get("subject") != path.parent.name or code != path.stem.replace("-", " ", 1)
+            or code != (root.findtext("title") or "").partition(":")[0]):
+        raise ValueError(f"{path}: inconsistent course identity {code!r}")
+    workflow = re.search(r'<div id="workflow">(.*?)</div>', html, re.S)
+    stage = re.search(r'<li class="current">\s*<a[^>]*>([^<]+)</a>', workflow[1]) if workflow else None
+    approval_path = re.search(r'<div id="tsoaction">(.*?)</div>', html, re.S)
+    ucc_approvals = dict(
+        (unescape(step), timestamp)
+        for timestamp, step in re.findall(
+            r'<span class="timestamp">([^<]+)</span><br\s*/?>[^<]*?Approved for (UCC [^<]+)',
+            approval_path[1] if approval_path else "",
+        )
+    )
+    page = {'BTEC': 'btech', 'UXD': 'muxd'}.get(values['subject'], values['subject'].lower())
+    catalog_block = re.search(r'Catalog Pages referencing this course(.*?)</div></div>', html, re.S)
+    course_page_referenced = bool(catalog_block and re.search(
+        rf'href="/courses/{re.escape(page)}/index\.html"', catalog_block[1], re.I))
+    return Course(
+        course_page_referenced=course_page_referenced,
+        code=code, source=str(path.relative_to(DIRECTORY)),
+        revision=show.get("revisionid"),
+        status=re.findall(r'<h3 class="statushead">([^<]+)</h3>', html),
+        last_approved=heading_timestamp(html, "Last approved"),
+        last_edit=heading_timestamp(html, "Last edit"),
+        workflow_stage=unescape(stage[1]) if stage else None,
+        ucc_approvals=ucc_approvals,
+        fields=values, before_diff=detail.differences,
+    )
+
+
+def heading_timestamp(html: str, heading: str) -> str | None:
+    match = re.search(rf'<h3>{heading}:\s*<span class="timestamp">([^<]+)</span>', html)
+    return match[1] if match else None
+
+
+def include_course(record: Course) -> bool:
+    if (record['code'] == 'BIOL 2035' or record['fields'].get('rotation', '').casefold() == 'hiatus'
+            or 'Course Deactivation Proposal' in record['status']):
+        return False
+    if record['course_page_referenced']:
+        return True
+    value = record['last_edit']
+    if not value:
+        raise ValueError(f"{record['code']}: missing last edit date")
+    edited = datetime.fromisoformat(value.replace('Z', '+00:00')) if re.match(r'^\d{4}-', value) else parsedate_to_datetime(value)
+    return edited >= datetime(2026, 7, 1, tzinfo=timezone.utc)
+
+
+def planning_course(record: Course) -> Course:
+    if (record['workflow_stage'] or not record['last_approved']
+            or 'Changes saved but not submitted' not in record['status']):
+        return record
+    fields = dict(record['fields'])
+    fields.update(record['before_diff'])
+    if (record['code'] == 'BTEC 2050' and record['fields'].get('prereqs')
+            == 'BTEC 1010 or BIOL 1610 & Freshman or Sophomore status required, Instructor permission for Junior & Senior students.'):
+        fields['prereqs'] = record['fields']['prereqs']
+    return {**record, 'fields': fields}
+
+
+def renumberings(courses: list[Course]) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for course in courses:
+        if not include_course(course):
+            continue
+        previous = course['before_diff'].get('course_number')
+        if previous:
+            old = f"{course['fields']['subject']} {previous}"
+            if old in aliases or any(other['code'] == old and include_course(other) for other in courses):
+                raise ValueError(f"ambiguous course renumbering {old}")
+            aliases[old] = course['code']
+    return aliases
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--import", dest="import_set", action="store_true", help="apply Fall 2027 course inclusion rules")
+    args = parser.parse_args()
+    courses = [read_course(path) for path in sorted(DIRECTORY.glob("*/*.xml"))]
+    if not courses:
+        raise ValueError(f"no course XML under {DIRECTORY}")
+    selected = [course for course in courses if include_course(course)] if args.import_set else courses
+    json.dump(selected, sys.stdout, indent=2, ensure_ascii=False)
+    print()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, ET.ParseError, OSError) as error:
+        sys.exit(f"error: {error}")

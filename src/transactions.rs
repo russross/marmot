@@ -557,6 +557,11 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
                 (Rename::Department(old, new), Value::ConflictGroup(item)) => replace(&mut item.department, old, new),
                 (Rename::Program(old, new), Value::ConflictGroup(item)) => replace(&mut item.program, old, new),
                 (Rename::Building(old, new), Value::Room(item)) => replace(&mut item.building, old, new),
+                (Rename::CourseFormat(old, new), Value::Section(item)) => {
+                    if let Some(format) = &mut item.format {
+                        replace(format, old, new);
+                    }
+                }
                 (Rename::CourseFormat(old, new), Value::Course(item)) => {
                     if let Some(format) = &mut item.format {
                         replace(format, old, new);
@@ -659,15 +664,36 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
         Value::Program(item) => item.name.as_str(),
         Value::Building(item) => item.name.as_str(),
         Value::CourseFormat(item) => {
-            canonicalize_relational_numbers([&mut item.workload_multiplier, &mut item.meeting_time_multiplier])?;
+            canonicalize_relational_numbers([
+                &mut item.workload_multiplier,
+                &mut item.meeting_time_multiplier,
+                &mut item.default_credits,
+                &mut item.default_workload_credits,
+                &mut item.weekly_minutes,
+            ])?;
             item.name.as_str()
         }
         Value::Course(course) => {
-            canonicalize_relational_numbers([&mut course.minimum_credits, &mut course.maximum_credits])?;
+            canonicalize_relational_numbers([
+                &mut course.minimum_credits,
+                &mut course.maximum_credits,
+                &mut course.workload_credits,
+                &mut course.minimum_contact_hours,
+                &mut course.maximum_contact_hours,
+            ])?;
+            if matches!((course.minimum_contact_hours, course.maximum_contact_hours), (Some(min), Some(max)) if min > max)
+            {
+                return Err(invalid("course contact-hour range is reversed"));
+            }
             if matches!((course.minimum_credits, course.maximum_credits), (Some(min), Some(max)) if min > max) {
                 return Err(invalid("minimum course credits exceed maximum"));
             }
-            for keys in [&mut course.prerequisites, &mut course.corequisites, &mut course.rotations] {
+            for keys in [
+                &mut course.prerequisites,
+                &mut course.corequisites,
+                &mut course.rotations,
+                &mut course.rotation_details,
+            ] {
                 keys.sort();
                 keys.dedup();
             }
@@ -676,7 +702,7 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
         Value::Room(room) => room.name.as_str(),
         Value::Slot(slot) => slot.name.as_str(),
         Value::Section(section) => {
-            canonicalize_relational_numbers([&mut section.credit_hours, &mut section.workload_factor])?;
+            canonicalize_relational_numbers([&mut section.credit_hours, &mut section.workload_credits])?;
             section.room_penalties.clear();
             for set in [
                 &mut section.rooms,
@@ -829,6 +855,11 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
     for (value, _) in &values {
         match value {
             Value::Section(section) => {
+                if let Some(format) = &section.format
+                    && !records.contains_key(format!("course_format/{format}").as_bytes())
+                {
+                    return Err(invalid(format!("unknown format {format} for section {}", section.code)));
+                }
                 sections.insert(section.code.as_str(), section.clone());
             }
             Value::Room(room) => {

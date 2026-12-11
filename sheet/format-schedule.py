@@ -257,7 +257,7 @@ def get_new(endpoint: str, expected_root: str | None) -> tuple[str, list[RawSect
             listings[section.code] = Listing(
                 course.title,
                 section.credit_hours if section.HasField("credit_hours") else None,
-                section.workload_factor if section.HasField("workload_factor") else None,
+                section.workload_credits if section.HasField("workload_credits") else None,
                 section.seats_capacity if section.HasField("seats_capacity") else None,
                 section.waitlist_capacity if section.HasField("waitlist_capacity") else None,
                 section.campus if section.HasField("campus") else None,

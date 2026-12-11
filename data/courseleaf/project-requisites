@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Review course-reference projection from the offline CourseLeaf extract."""
+
+import json
+import re
+import runpy
+import sys
+from pathlib import Path
+from typing import Any
+
+checker: dict[str, Any] = runpy.run_path(str(Path(__file__).with_name('check-requisites')))
+courses: list[dict[str, Any]] = json.load(sys.stdin)
+extractor: dict[str, Any] = runpy.run_path(str(Path(__file__).with_name('extract')))
+all_courses = courses
+aliases: dict[str, str] = extractor['renumberings'](all_courses)
+courses = [extractor['planning_course'](course) for course in all_courses if extractor['include_course'](course)]
+excluded = {course['code'] for course in all_courses} - {course['code'] for course in courses}
+titles = checker['title_pattern'](courses)
+deactivated = {row['code'] for row in courses if 'Course Deactivation Proposal' in row['status']}
+known = {row['code'] for row in courses} - deactivated
+external_courses = json.loads((Path(__file__).resolve().parent.parent / 'external-courses.json').read_text())
+known.update(course['code'] for course in external_courses)
+scheduling_amendments = {
+    'CS 4600': ['CS 2100', 'CS 2420', 'CS 2810', 'CS 3005', 'MATH 1210'],
+    'IT 4600': ['CS 1410', 'IT 2150', 'IT 2400', 'IT 2700', 'IT 3100'],
+    'SE 4600': ['CS 2100', 'CS 2420', 'CS 2450', 'CS 2810', 'CS 3005', 'IT 1100', 'SE 1400', 'SE 3200'],
+    'DES 4600': ['DES 1600', 'DES 3000', 'DES 3610', 'IXD 1200', 'IXD 1300'],
+}
+lab_corrections = {'ECE 2210': 'ECE 2215', 'MTRN 3410': 'MTRN 3415'}
+reviewed_prerequisites = {
+    'BTEC 2050': ('BTEC 1010 or BIOL 1610 & Freshman or Sophomore status required, Instructor permission for Junior & Senior students.', ['BTEC 1010', 'BIOL 1610']),
+    'BTEC 3040': ('Must be matriculated in a major in Biological Science, Computer Science, or Mathematics Department.', []),
+    'CS 6350': ('Acceptance to the Graduate Certificate in Applied Artificial Intelligence and Machine Learning and/or the Masters in Artificial Intelligence program.', []),
+}
+series_interpretations = {
+    'UXD 6200': ('Successful completion of all UXD 6100 courses.', 6100),
+    'UXD 6240': ('Enrolled in Masters Program and has completed all of the UXD 6100 series courses.', 6100),
+    'UXD 6280': ("Admission to the Master's program and completion of all UXD 6100 series courses.", 6100),
+    'UXD 6300': ('Enrolled in the Masters UXD Program and have completed all of the UXD 6200 level courses.', 6200),
+    'UXD 6340': ('Enrolled in Masters Program and completed all UXD 6200 courses.', 6200),
+    'UXD 6600': ('Must be enrolled in Masters Program and have completed the UXD 6200 series courses.', 6200),
+}
+report: dict[str, Any] = {}
+for row in courses:
+    if 'Course Deactivation Proposal' in row['status']:
+        continue
+    record: dict[str, Any] = {'prerequisites': [], 'corequisites': [], 'review': []}
+    for field, edge in [('prereqs', 'prerequisites'), ('coreqs', 'corequisites')]:
+        source = row['fields'].get(field, '')
+        if not source:
+            continue
+        corrections = checker['CORRECTIONS'] if field == 'prereqs' else checker['COREQUISITE_CORRECTIONS']
+        tokens = checker['parse'](source, titles)
+        if tokens is None and row['code'] in corrections:
+            original, corrected = corrections[row['code']]
+            if source == original:
+                tokens = checker['parse'](corrected, titles)
+        if tokens is None and field == 'prereqs' and row['code'] in reviewed_prerequisites:
+            reviewed_text, prerequisites = reviewed_prerequisites[row['code']]
+            if source == reviewed_text:
+                record['prerequisites'].extend(prerequisites)
+                continue
+        if tokens is None:
+            record['review'].append({'field': field, 'reason': 'unparsed', 'text': source})
+            continue
+        if field == 'prereqs' and row['code'] == 'IT 3001' and source == 'Recommended SSC 1010, or BUS 1050, or BUS 2000.':
+            continue
+        if field == 'prereqs' and row['code'] in series_interpretations:
+            reviewed_text, first_number = series_interpretations[row['code']]
+            if source == reviewed_text:
+                for target in known:
+                    match = re.fullmatch(r'UXD (\d{4})[A-Z]?', target)
+                    if match and first_number <= int(match[1]) <= first_number + 99:
+                        record['prerequisites'].append(target)
+                continue
+        last_course = ''
+        excluded_last = False
+        clause_courses: set[str] = set()
+        clause_operators: set[str] = set()
+        groups: list[set[str]] = []
+        closed_group: set[str] | None = None
+        previous_kind = ''
+        for token in tokens:
+            if 'course' in token:
+                last_course = token['course']
+                excluded_last = False
+                if (row['code'] == 'MTRN 3410' and field == 'prereqs'
+                        and source == 'MECH 1000 and ENGR 2050 (both Grade C- or higher) and MECH 3415 (Grade C- or higher, can take concurrently).'
+                        and last_course == 'MECH 3415'):
+                    last_course = 'MTRN 3415'
+                if (row['code'] == 'ENER 4310' and field == 'prereqs'
+                        and source == 'ENER 2310 and GEO 2050 (Both Grade C- or higher).'
+                        and last_course == 'ENER 2310'):
+                    last_course = 'ENER 3310'
+                last_course = aliases.get(last_course, last_course)
+                if last_course in excluded or last_course in deactivated:
+                    last_course = ''
+                    excluded_last = True
+                    continue
+                if last_course == 'ISA 2050':
+                    last_course = 'ANA 2050'
+                if last_course.split()[0] == 'WEB':
+                    last_course = ''
+                    excluded_last = True
+                    continue
+                record[edge].append(last_course)
+                clause_courses.add(last_course)
+                for group in groups:
+                    group.add(last_course)
+            elif 'open' in token:
+                groups.append(set())
+            elif 'close' in token:
+                closed_group = groups.pop() if groups else None
+            elif 'qualifier' in token:
+                qualifier = token['qualifier']
+                if re.search(r'concurr', qualifier, re.I) and field == 'prereqs' and not excluded_last:
+                    plural = bool(re.search(r'\b(all|both|any|either)\b', qualifier, re.I))
+                    if plural and previous_kind == 'close':
+                        targets = closed_group or set()
+                    elif plural:
+                        targets = clause_courses
+                    else:
+                        targets = {last_course} if last_course else set()
+                    reviewed_scope = (row['code'] == 'MECH 3700' and field == 'prereqs'
+                            and source == 'MATH 2210 AND MECH 2030 AND MECH 3600 (all Grade C- or higher) AND MATH 3500 or ENGR 3450 AND MECH 3705 (all Grade C- higher, can be taken concurrently).')
+                    if reviewed_scope:
+                        targets = {'MATH 3500', 'ENGR 3450', 'MECH 3705'} & known
+                    if not targets or (plural and previous_kind != 'close' and {'AND', 'OR'} <= clause_operators
+                                       and not reviewed_scope):
+                        record['review'].append({'field': field, 'reason': 'concurrent scope', 'text': source})
+                    else:
+                        record['corequisites'].extend(sorted(targets))
+                clause_courses.clear()
+                clause_operators.clear()
+            elif 'operator' in token:
+                operator = token['operator']
+                if not clause_courses:
+                    previous_kind = 'operator'
+                    continue
+                if 'AND' in operator or operator == '&':
+                    clause_operators.add('AND')
+                if 'OR' in operator or operator == '/':
+                    clause_operators.add('OR')
+            elif (row['code'] == 'MATH 2010' and field == 'prereqs'
+                  and source == 'MATH 1030 (Grade C or higher) or MATH 1050 (Grade C or higher), MATH 1030 preferred.'
+                  and 'recommendation' in token):
+                pass
+            elif any(key in token for key in ('recommendation', 'series')):
+                record['review'].append({'field': field, 'reason': 'nonstandard course reference', 'text': source})
+            elif any(key in token for key in ('placement', 'admission', 'permission', 'standing', 'major')):
+                clause_courses.clear()
+                clause_operators.clear()
+            previous_kind = next(iter(token))
+        for target in set(record[edge]):
+            if target not in known:
+                record['review'].append({'field': field, 'reason': 'course outside active capture', 'course': target})
+    record['scheduling_amendments'] = scheduling_amendments.get(row['code'], [])
+    if row['code'] in lab_corrections:
+        record['corequisites'].append(lab_corrections[row['code']])
+    record['prerequisites'] = sorted(set(record['prerequisites']))
+    record['corequisites'] = sorted(set(record['corequisites']))
+    if record['prerequisites'] or record['corequisites'] or record['scheduling_amendments'] or record['review']:
+        report[row['code']] = record
+json.dump(report, sys.stdout, indent=2, ensure_ascii=False)
+print()
+if any(row['review'] for row in report.values()):
+    sys.exit(1)

@@ -16,12 +16,16 @@ export interface Records {
         code: string; title: string; department: string; format: string | null;
         prerequisites: string[]; corequisites: string[]; rotations: string[];
         minimum_credits: number | null; maximum_credits: number | null; section_count_override: number | null;
+        short_title: string | null; description: string | null; workload_credits: number | null;
+        minimum_contact_hours: number | null; maximum_contact_hours: number | null; schedule_type: string | null;
+        enrollment_classification: string | null; delivery_method: string | null; required_course: boolean | null;
+        rotation_details: string[]; rotation_hiatus: boolean | null;
     };
     section: {
         code: string; course: string; department: string; faculty: string[]; rooms: string[]; slots: string[];
         room_tags: string[]; slot_tags: string[]; primary_section: string | null; supplemental_for: string | null;
-        requires_room: boolean; unscheduled: boolean; credit_hours: number | null; campus: string | null;
-        workload_factor: number | null; seats_capacity: number | null; waitlist_capacity: number | null;
+        format: string | null; requires_room: boolean; unscheduled: boolean; credit_hours: number | null; campus: string | null;
+        workload_credits: number | null; seats_capacity: number | null; waitlist_capacity: number | null;
         room_penalties: { room: string; priority: number }[];
     };
     faculty: Affiliated & {
@@ -34,7 +38,7 @@ export interface Records {
     slot: Named & { days: number; start: number; duration: number };
     building: Named;
     course_format: Named & {
-        workload_multiplier: number | null; meeting_time_multiplier: number | null;
+        default_credits: number | null; default_workload_credits: number | null; weekly_minutes: number | null; workload_multiplier: number | null; meeting_time_multiplier: number | null;
         has_scheduled_meetings: boolean | null;
     };
     room_tag: Named & { rooms: string[] };

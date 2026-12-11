@@ -13,12 +13,12 @@ Import the public API from `client/index.ts`, or import `connect` from the deplo
 | `connect(endpoint, { signal?, credentials? })`   | Loads WASM, bulk-loads and verifies one snapshot, and starts following updates. Rejects on initial load failure. The optional signal closes the session. Credentials supply the account, password, and optional college-admin acting role. |
 | `session.summary()`                | Returns term identity, root, total counts, and placement state. `term` and `unplaced` can be null. This summary covers the full term.                  |
 | `session.connection`               | Reports `ready`, `reconnecting` with a message, or `closed`. Reads during reconnection and after close use the last verified snapshot.                 |
-| `session.scopes()`                 | Lists valid scope descriptors for the current term. Each session starts in college scope.                                                              |
+| `session.scopes()`                 | Lists valid scope descriptors for the current term. Faculty accounts start in personal scope. College-admin and other sessions start in college scope.                                                              |
 | `session.scope`                    | Returns the currently selected scope.                                                                                                                 |
 | `session.selectScope(scope)`       | Selects an exact descriptor from `scopes()`. An unavailable scope throws. If a selected scope is later removed, scoped queries return no rows until a new scope is selected. |
 | `session.inspect({ kind, terms? })` | Returns a synchronous scoped inspection of the current snapshot. An empty term list matches all rows of that kind.                                    |
 | `session.watchInspection(query, listener)` | Calls the listener immediately and when the visible result changes after synchronization or a scope switch. Returns an unsubscribe function.     |
-| `session.subscribe(listener)`      | Observes later `connection`, `scope`, and `update` events. Read getters or call `summary()` for initial values. Returns an unsubscribe function.      |
+| `session.subscribe(listener)`      | Observes later `connection`, `scope`, `update`, `draft`, and `stale` events. Read getters or call `summary()` for initial values. Returns an unsubscribe function.      |
 | `session.close()`                  | Aborts the watcher and pending network work, sends a closed event, releases WASM cache memory, and ends subscriptions. Repeated calls are safe.        |
 
 `kinds` lists the supported query kinds. `scopeLabel(scope)` returns a display label. Use the complete scope descriptor as selection state because labels can coincide.
@@ -37,14 +37,11 @@ UI workflow
 4.  Subscribe to connection events for the status display. Keep rendering the last result during reconnection. Leave fetches, root comparisons, cache invalidation, and data replacement to the session.
 5.  Unsubscribe when each screen is removed. Close the session when leaving the term view.
 
-    const session = await connect("/timetable-rpc");
+    const session = await connect("https://marmot.russross.com");
     const unsubscribe = session.watchInspection(
         { kind: "courses", terms: ["cs", "2810"] },
         renderCourses,
     );
-
-Later, query subscriptions can support purpose-built views for work such as choosing a section or previewing a move. Those will require typed scheduling results beyond the inspection row format.
-
 
 Inspection scopes
 -----------------
@@ -64,10 +61,10 @@ Input editing API
 | API                            | Behavior |
 | ------------------------------ | -------- |
 | `session.readInput(ref)`       | Returns the typed editable value including any staged changes. Absence is `undefined`. |
-| `session.editInput(write)`     | Accepts a typed `add`, `edit`, `delete`, or `rename`. Automatically commits outside a batch. |
+| `session.editInput(write)`     | Accepts a typed `add`, `edit`, `delete`, or `rename`. Call `begin()` first for every UI edit, including autosave. Calling this outside a batch immediately attempts a commit. |
 | `session.begin()`              | Opens one batch in the selected scope. Close the draft before changing scope. |
 | `session.preview()`            | Returns the current draft state, captured before, proposed after, synchronized current value, and stale flags, or `null`. |
-| `session.reviewDraft()`        | Runs the server's pure transaction evaluator in WASM against the session's verified root. Reports accepted, denied, protected-score, personal-score, conflict, or invalid, with the placement score delta when applicable. A Cedar denial includes the denied action and natural resource key when a specific action failed. A protected-score rejection includes the first worsening priority and its before and after counts. |
+| `session.reviewDraft()`        | Evaluates the pending changes locally. An absent or empty draft returns `null`. Reports accepted, denied, protected-score, personal-score, conflict, or invalid, with the placement score delta when applicable. A denial includes the denied action and natural resource key when a specific action failed. A protected-score rejection includes the first worsening priority and its before and after counts. |
 | `session.refresh(ref?)`        | Syncs, then acknowledges observed overlaps on one entry or all entries. Returns the stale entries as they appeared before refreshing. |
 | `session.commit()`             | Submits the captured group as one optimistic write. A rejection leaves it pending and requires a fresh placement review before retrying. |
 | `session.rollback(ref?)`       | Withdraws one entry or discards the entire draft. |
@@ -78,13 +75,7 @@ Use `draft` session events to render the draft state and `stale` events to bring
 
 A rejected single edit remains available for refresh, retry, or rollback. An indeterminate transport failure freezes the draft; retrying `commit()` sends the same operation ID and request bytes. Processing and synchronization continue through the normal update path if the server had accepted the first attempt.
 
-Inspection scope selects what the UI displays. The client refreshes the session’s account name at the verified root, so faculty renames preserve local authorization decisions. Cedar determines edit authority from the authenticated account, acting role, and current policy. A draft may address any readable natural key, including a section outside the selected view that the actor has explicit permission to edit.
-
-Placement and policy operations
--------------------------------
-
-A typed move preview returns the candidate assignment, every displaced activity, resulting score delta, eligibility and authorization results. Grabbing or hovering is read-only. Applying a preview adds its exact writes to a reversible draft. Revalidate the whole draft at commit and retain rejected work for review. A role switch cannot silently rebind pending writes. Expose bounded policy administration macros as session operations. UI code displays reasons and requests actions through the session. It never assembles Cedar policies, Merkle requests or solver constraints.
-
+Inspection scope selects what the UI displays. The client refreshes the session’s account name at the verified root, so faculty renames preserve local authorization decisions. The session evaluates edit authority from the authenticated account, acting role, and current policy. A draft may address any readable natural key, including a section outside the selected view that the actor has explicit permission to edit.
 
 Placement drafts
 ----------------
@@ -93,7 +84,7 @@ Placement drafts
 
 `session.reviewPlacement(edits, initialize)` evaluates an explicit list of assignment changes against the current verified root and any existing input draft. Each change supplies an activity's section code and a destination slot with an optional room. A null slot explicitly unplaces it. Set `initialize` when creating the first placement. With `{ forSolve: true }` as the third argument, review allows an authorized intermediate draft to be staged while deferring its score checks. Use ordinary review before saving. The session captures before-values. A review returns the root, proposed writes and the complete transaction decision, including the score delta. Personal-placement score failures identify a worsened curriculum priority or a change outside the actor’s preferences.
 
-`session.stagePlacement(review)` stages the exact accepted candidate while its root and source draft still match. Placement and input edits share one draft and one commit. The commit sends the reviewed score delta and eligibility digest, and subsequent input edits require another review. The server checks before-values and recomputes the decision after serializing concurrent writes.
+`session.stagePlacement(review)` stages the exact accepted candidate while its root and source draft still match. Placement and input edits share one draft and one commit. Run `reviewDraft()` again after subsequent edits and before Save. A concurrent change can still cause Save to fail.
 
 
 `session.refreshPlacement()` synchronizes and acknowledges changed assignment before-values while keeping the desired destinations. It drops changes already reflected in the synchronized schedule and clears the score and eligibility review. Review the resulting draft again before submitting it.
@@ -106,7 +97,7 @@ Solver runs
 
 `session.watchSolve(id, signal?)` streams status and yields one terminal event. A status provides the run phase, effective limits, elapsed time, current and peak memory, and the best score or completed SAT priority when available. A terminal event can include a candidate even after cancellation or a resource limit. `session.cancelSolve(id)` requests a graceful stop. Ignoring or aborting the observation stream leaves the run active.
 
-When the root and draft still match, a terminal candidate gets staged in the initiating session's draft and the terminal event reports `staged: true`. If the context changed, review the candidate's edits with `reviewPlacement` before staging. Pass `true` for the second argument when creating the first placement. Use the ordinary draft controls to inspect, alter, discard or commit the staged result. See the [solver contract](solver.md).
+When the root and draft still match, a terminal candidate gets staged in the initiating session's draft and the terminal event reports `staged: true`. If the context changed, review the candidate's edits with `reviewPlacement` before staging. Pass `true` for the second argument when creating the first placement. Use the ordinary draft controls to inspect, alter, discard or commit the staged result.
 
 
 Account authority
@@ -117,4 +108,18 @@ Use `session.allowsAction("ChangeOwnPassword", "account/" + account)` to display
 Policy administration
 ---------------------
 
-`session.reviewPolicy(changes)` sends a typed batch bound to the policy digest at the verified root and returns the validated prospective policy state. The server evaluates the batch in a rolled-back transaction so callers can display the expanded actions, scopes, recipients and issuers. It accepts department access macros, closures, college roles, protected score prefixes and their baselines, bounded grants and restrictions. A `protectedScorePrefix` change accepts `placementOnly: true` for the department drafting baseline. A college role grant with `createAccount: true` creates a new account with no password as part of the same reviewed operation. `session.applyPolicy(review)` submits the reviewed batch with a digest of its prospective policy state. The server expands macros and authorizes every operation against the previous committed policy. If the outcome is unknown, retry with the same review to resolve its receipt. A concurrent change to policy requires a fresh review.
+Call `session.reviewPolicy(changes)` with typed policy changes. Show the returned prospective state, including recipients, scopes, actions and issuers. On confirmation, call `session.applyPolicy(review)` with that same review. Retry an unknown outcome with the same review. Review again after a concurrent policy change. See `PolicyChange` for the supported department access, closure, college role, protected score, grant and restriction operations.
+
+
+Term lints
+----------
+
+Use `session.lints()` for a synchronous list or `session.watchLints(listener)` for an immediate result and subsequent changes after synchronization or scope selection. Each finding carries a stable row key, rule kind, integer priority (higher first), message, primary subject, and related natural-key references shaped as `{kind, key}`. Group by kind and link using the typed references. Scope membership uses the subject, including cross-listed aliases of a shared section. Workload totals include all assignments even in narrow views. Lints are advisory and do not affect edits, placements or solver scoring.
+
+For section entry, use the section format override or the course format. Fixed format defaults supply suggested credits, workload credits and full-term weekly minutes. Otherwise use fixed catalog credits and the format multipliers when available. Keep missing workload nullable until a user records it. A case-by-case format supplies no formula.
+
+
+Course catalog metadata
+-----------------------
+
+Course inputs expose `short_title`, `description`, `workload_credits`, `minimum_contact_hours`, `maximum_contact_hours`, `schedule_type`, `enrollment_classification`, `delivery_method`, `required_course`, `rotation_details`, and `rotation_hiatus` in addition to `title` and the existing catalog fields. Values and normalization are specified in [Input data graph](input.md).

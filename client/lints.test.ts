@@ -1,0 +1,33 @@
+import { expect, test } from "bun:test";
+import { collectLints } from "./lints";
+import { Dataset, type Records, type RecordValue } from "./records";
+import { InspectionIndex } from "./inspection";
+
+test("workload shares, missing totals, aliases and SI contact time", () => {
+    const data = new Dataset();
+    function put<K extends keyof Records>(kind: K, id: string, value: Records[K], prepared = false) {
+        data.apply([{ path: [prepared ? "prepared" : "inputs", kind, id], before: null, after: { [kind]: value } as RecordValue }]);
+    }
+    for (const name of ["Ada", "Ben", "Eve"]) {
+        put("faculty", name, { name, department: "CS", employee_number: null, phone: null,
+            minimum_workload_credits: 4, maximum_workload_credits: 5 });
+    }
+    const primary: Records["section"] = { code: "CS 1000-01B", course: "CS 1000", department: "CS",
+        faculty: ["Ada", "Ben"], slots: [], rooms: [], room_tags: [], slot_tags: [], room_penalties: [],
+        supplemental_for: null, primary_section: null, requires_room: false, credit_hours: 3, unscheduled: true,
+        workload_credits: 6, campus: null, format: null, seats_capacity: null, waitlist_capacity: null };
+    put("section", primary.code, primary);
+    put("section", "alias", { ...primary, code: "alias", department: "BIO", primary_section: primary.code });
+    put("section", "unknown", { ...primary, code: "unknown", faculty: ["Ben"], workload_credits: null });
+    const si = { ...primary, code: "si", supplemental_for: primary.code, credit_hours: 0, slots: ["short"] };
+    put("section", "si", si);
+    put("section", "si", si, true);
+    put("slot", "short", { name: "short", days: 1, start: 600, duration: 50 });
+    const lints = collectLints(data);
+    expect(lints.filter(l => l.kind === "faculty.below_minimum").map(l => l.subject.key)).toEqual(["Ada", "Eve"]);
+    expect(lints.find(l => l.subject.key === "Ada")?.message).toContain("3 workload credits");
+    expect(lints.filter(l => l.kind === "section.unknown_workload").map(l => l.subject.key)).toEqual(["unknown"]);
+    expect(lints.find(l => l.kind === "section.contact_time")?.message).toContain("expected 100");
+    const index = new InspectionIndex(data);
+    expect(index.lints({ level: "faculty", faculty: "Ada" }).some(l => l.subject.key === "unknown")).toBe(false);
+});

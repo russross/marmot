@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Classify simple prerequisite text and report every unrecognized field.
+
+Read the offline extract on standard input. The recognized expressions retain
+operators, groups, course codes and non-course conditions. Unrecognized fields
+remain available verbatim for review.
+"""
+
+import argparse
+import json
+import re
+import runpy
+import sys
+from pathlib import Path
+from typing import TypedDict
+
+
+class Course(TypedDict):
+    code: str
+    fields: dict[str, str]
+    status: list[str]
+
+
+CODE = r"(?!(?:AND|OR)\b)[A-Z]{2,5}\s*\d{4}[A-Z]?\b"
+GRADE = r"(?:grade\s+(?:of\s+)?)?[A-F][+-]?\s+or\s+higher|grade\s+P"
+SCOPE = r"(?:(?:all|both|any|either)\s+)?"
+CONCURRENT = r"(?:can|may)\s+(?:be\s+(?:concurrently enrolled|(?:taken|enrolled) concurrently)|take concurrently)(?: with this course)?"
+RECENCY = r"(?:taken )?within (?:two|2) years of enrollment (?:in|of) this course"
+QUALIFIER = rf"{SCOPE}(?:(?:{GRADE})(?:(?:[,;]\s*|\s+or\s+)(?:{CONCURRENT}|{RECENCY}|{CODE} recommended))?|{CONCURRENT}|{RECENCY})"
+PLACEMENT = (
+    rf"(?:(?:a qualifying|equivalent|a) placement score(?: (?:qualifying for enrollment in|for enrollment in|into) {CODE})?"
+    rf"|(?:ACT (?:or equivalent placement|math(?: placement)?)|math placement) score (?:of )?\d+ or higher)"
+    rf"(?:(?:,\s*|\s+){RECENCY})?"
+)
+# Program names terminate before connectives. Include the conjunction in the
+# official Artificial Intelligence and Machine Learning program name.
+NAME_WORD = r"(?!(?:and|or|with|but|if)\b)[a-z][a-z'-]*"
+PROGRAM = rf"(?:(?:{NAME_WORD} )*artificial intelligence and machine learning|(?:{NAME_WORD} )*(?:degree|program)|graduate certificate in (?:{NAME_WORD} )*{NAME_WORD})"
+
+ADMISSION = rf"(?:acceptance (?:in|into|to)|admission (?:to|into)|must be accepted into|(?:must be )?enrolled in) (?:the )?{PROGRAM}(?: at Utah Tech University)?"
+PERMISSION = r"(?:students will now be required to propose their project and be approved before receiving instructor permission to enroll|(?:(?:with )?(?:instructor|(?:honors )?program director|advisor) (?:permission|approval|permit)(?: required)?|permission from career services))"
+MAJOR_NAME = rf"(?:{NAME_WORD} )*{NAME_WORD}"
+MAJOR = rf"(?:declared major in {MAJOR_NAME}(?: or {MAJOR_NAME})?|(?:declared (?:as )?)?{MAJOR_NAME}(?: or {MAJOR_NAME})? major(?: with {MAJOR_NAME}(?: or {MAJOR_NAME})? emphasis)?)"
+STANDING = r"(?:(?:junior or senior|senior|advanced) standing(?: in the biology program)?|freshman or sophomore status required|instructor permission for junior & senior students)"
+SERIES = rf"(?:(?:successful )?completion of|(?:(?:must )?have |has )?completed) (?:all (?:of )?)?(?:the )?{CODE} (?:series |level )?courses"
+TOKEN = re.compile(
+    rf"\s*(?:(?P<qualifier>\({QUALIFIER}\)|{SCOPE}(?:{GRADE})|(?:and )?{CONCURRENT}|{RECENCY})"
+    rf"|(?P<minimum>or higher(?: [A-Z]{{2,5}} course)?)"
+    rf"|(?P<placement>{PLACEMENT})|(?P<admission>{ADMISSION})|(?P<permission>{PERMISSION})"
+    rf"|(?P<recommendation>(?:recommended\s+{CODE}|{CODE} (?:recommended|preferred)))|(?P<major>{MAJOR})"
+    rf"|(?P<completion>must have completed (?={CODE}))|(?P<standing>{STANDING})|(?P<series>{SERIES})"
+    rf"|(?P<course>{CODE}|\d{{4}}[A-Z]?\b)|(?P<either>either\b)"
+    rf"|(?P<open>\()|(?P<close>\))|(?P<operator>AND/OR\b|AND\b|OR\b|&|/|,|;)|(?P<end>\.))\s*",
+    re.IGNORECASE,
+)
+
+
+def title_pattern(courses: list[Course]) -> re.Pattern[str]:
+    phrases: set[str] = set()
+    for course in courses:
+        code = course['code']
+        for field in ('long_title', 'short_title'):
+            title = course['fields'].get(field, '')
+            if title:
+                phrases.update((f'{title} ({code})', f'{code} ({title})', f'{code} {title}'))
+    alternatives = (re.escape(phrase) for phrase in sorted(phrases, key=len, reverse=True))
+    return re.compile(r"(?:%s)(?![\w-])" % "|".join(alternatives), re.I)
+
+
+def parse(text: str, titles: re.Pattern[str]) -> list[dict[str, str]] | None:
+    tokens: list[dict[str, str]] = []
+    position = 0
+    depth = 0
+    expect_operand = True
+    prefix = ""
+    while position < len(text):
+        if expect_operand:
+            titled = titles.match(text, position)
+            if titled and titled.end() > position:
+                phrase = titled[0]
+                codes = re.findall(CODE, phrase, re.I)
+                if len(codes) != 1:
+                    return None
+                code = codes[0].upper()
+                prefix = code.split()[0]
+                tokens.extend(({'course': code}, {'titled_reference': phrase}))
+                position = titled.end()
+                expect_operand = False
+                continue
+        match = TOKEN.match(text, position)
+        if match is None or match.lastgroup is None:
+            return None
+        position = match.end()
+        kind = match.lastgroup
+        value = match[kind]
+        if kind == 'end':
+            if position != len(text):
+                return None
+            break
+        if kind == 'operator':
+            value = value.upper()
+            if expect_operand:
+                if not tokens or tokens[-1].get('operator') not in {',', ';'} or value not in {'AND', 'OR'}:
+                    return None
+                tokens[-1]['operator'] += ' ' + value
+                continue
+            expect_operand = True
+        elif kind == 'open' and expect_operand:
+            depth += 1
+        elif kind == 'close' and not expect_operand and depth:
+            depth -= 1
+        elif kind in {'completion', 'either'} and expect_operand:
+            if tokens and kind in tokens[-1]:
+                return None
+        elif kind == 'course' and expect_operand:
+            course = re.fullmatch(r'([A-Z]{2,5})\s*(\d{4}[A-Z]?)', value, re.I)
+            if course:
+                prefix, number = course[1].upper(), course[2].upper()
+            elif prefix:
+                number = value.upper()
+            else:
+                return None
+            value = f'{prefix} {number}'
+            expect_operand = False
+        elif kind in {'permission', 'standing', 'admission', 'placement', 'series', 'major', 'recommendation'} and expect_operand:
+            prefix = ""
+            expect_operand = False
+        elif kind not in {'minimum', 'qualifier'} or expect_operand:
+            return None
+        tokens.append({kind: value})
+    if expect_operand or depth:
+        return None
+    return tokens
+
+
+CORRECTIONS = {
+    'ENVS 1099': ('ENVS 1010 Introduction to Environmental Science (Grade C- or higher).',
+                  'ENVS 1010 (Grade C- or higher).'),
+    'GEO 4600': ('GEO 2700R, and GEO 3550, and GEO 3700 (GEO 3700 can be taken concurrently); All grade C or higher.',
+                 'GEO 2700R, and GEO 3550, and GEO 3700 (can be taken concurrently) (All grade C or higher).'),
+    'BIOL 3420': ('BIOL 1610 and 1620 and CHEM 1210 and 1220 or equivalent and BIOL 2320 ; no Corequisites (No laboratory component); students must check with their program coordinator (department office) to determine if lab is required.',
+                  'BIOL 1610 and 1620 and CHEM 1210 and 1220 and BIOL 2320.'),
+    'MATH 2050': ('(MATH 1040 (Grade C or higher) OR a higher-level math course (Grade C or higher) OR STAT 2040 (Grade C or higher)) AND (CS 1400 (Grade C or higher) OR ISA 2050 (Grade C or higher)) ) OR MECH 1200 (Grade C or higher).',
+                  '(MATH 1040 (Grade C or higher) OR STAT 2040 (Grade C or higher)) AND (CS 1400 (Grade C or higher) OR ISA 2050 (Grade C or higher) OR MECH 1200 (Grade C or higher)).'),
+    'BIOL 3300': ('BIOL 1610/15 and CS 1400 (All Grade C- or higher).',
+                  'BIOL 1610/1615 and CS 1400 (All Grade C- or higher).'),
+    'CS 4920R': ('CS 2420 (Grade C or higher); AND CS 2810 (Grade C or higher); AND CS 3005 (Grade C of higher); AND instructor permission.',
+                 'CS 2420 (Grade C or higher); AND CS 2810 (Grade C or higher); AND CS 3005 (Grade C or higher); AND instructor permission.'),
+    'MECH 3700': ('MATH 2210 AND MECH 2030 AND MECH 3600 (all Grade C- or higher) AND MATH 3500 or ENGR 3450 AND MECH 3705 (all Grade C- higher, can be taken concurrently).',
+                  'MATH 2210 AND MECH 2030 AND MECH 3600 (all Grade C- or higher) AND MATH 3500 or ENGR 3450 AND MECH 3705 (all Grade C- or higher, can be taken concurrently).'),
+}
+
+
+COREQUISITE_CORRECTIONS = {
+    'ENVS 1099': ('ENVS 1215 Introduction to Environmental Science Laboratory.', 'ENVS 1215.'),
+}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--corequisites', action='store_true', help='check corequisite fields')
+    args = parser.parse_args()
+    courses: list[Course] = json.load(sys.stdin)
+    extractor = runpy.run_path(str(Path(__file__).with_name('extract')))
+    courses = [course for course in courses if extractor['include_course'](course)]
+    titles = title_pattern(courses)
+    recognized: dict[str, list[dict[str, str]]] = {}
+    unresolved: dict[str, str] = {}
+    for course in courses:
+        if 'Course Deactivation Proposal' in course['status']:
+            continue
+        field = 'coreqs' if args.corequisites else 'prereqs'
+        text = course['fields'].get(field, '')
+        corrections = COREQUISITE_CORRECTIONS if args.corequisites else CORRECTIONS
+        if not text:
+            continue
+        result = parse(text, titles)
+        if result is None and course['code'] in corrections:
+            original, replacement = corrections[course['code']]
+            if text == original:
+                result = parse(replacement, titles)
+                if result is not None:
+                    result.insert(0, {'source_correction': text})
+        if result is None:
+            unresolved[course['code']] = text
+        else:
+            recognized[course['code']] = result
+    json.dump({'recognized': recognized, 'unresolved': unresolved}, sys.stdout, indent=2, ensure_ascii=False)
+    print()
+    if unresolved:
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()

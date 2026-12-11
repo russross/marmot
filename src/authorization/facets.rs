@@ -38,7 +38,8 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             {
                 actions.push(SectionRegistration);
             }
-            if (a.unscheduled, a.credit_hours, a.workload_factor) != (b.unscheduled, b.credit_hours, b.workload_factor)
+            if (a.unscheduled, a.credit_hours, a.workload_credits, &a.format)
+                != (b.unscheduled, b.credit_hours, b.workload_credits, &b.format)
             {
                 actions.push(SectionDelivery);
             }
@@ -69,10 +70,35 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             {
                 actions.push(CourseCatalog);
             }
+            if (
+                &a.short_title,
+                &a.description,
+                a.workload_credits,
+                a.minimum_contact_hours,
+                a.maximum_contact_hours,
+                &a.schedule_type,
+                &a.enrollment_classification,
+                &a.delivery_method,
+                a.required_course,
+            ) != (
+                &b.short_title,
+                &b.description,
+                b.workload_credits,
+                b.minimum_contact_hours,
+                b.maximum_contact_hours,
+                &b.schedule_type,
+                &b.enrollment_classification,
+                &b.delivery_method,
+                b.required_course,
+            ) {
+                actions.push(CourseCatalog);
+            }
             if a.department != b.department {
                 actions.push(CourseOwnership);
             }
-            if (a.section_count_override, &a.rotations) != (b.section_count_override, &b.rotations) {
+            if (a.section_count_override, &a.rotations, &a.rotation_details, a.rotation_hiatus)
+                != (b.section_count_override, &b.rotations, &b.rotation_details, b.rotation_hiatus)
+            {
                 actions.push(CourseOfferingPlan);
             }
         }

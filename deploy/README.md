@@ -1,46 +1,56 @@
-Marmot deployment and UI integration
-====================================
+Marmot UI integration
+=====================
 
-Browser integration
--------------------
+Build each screen around one Marmot client session. Start with sign-in and a live course list, then add an editor for one object. Use the [client API reference](api.md) for workflows and the [deployed TypeScript declarations](../static/marmot.d.ts) for exact arguments, results and events.
 
-Use the same HTTPS origin for the client assets and RPC endpoint. The UI can run on a separate origin.
+
+Sign in and show courses
+------------------------
 
     import { connect } from "https://marmot.russross.com/static/marmot.js";
 
-    const session = await connect("https://marmot.russross.com");
-    const unsubscribe = session.watchInspection({ kind: "courses" }, renderCourses);
+    const endpoint = "https://marmot.russross.com";
+    const session = await connect(endpoint, { credentials: { account, password } });
+    const stopCourses = session.watchInspection({ kind: "courses" }, renderCourses);
 
-The module loads `marmot_browser_bg.wasm` beside itself. If the UI sets a Content Security Policy, allow the Marmot origin for scripts and connections and allow WebAssembly compilation with `'wasm-unsafe-eval'` in `script-src`. Unsubscribe when the view is removed and call `session.close()` when leaving the term.
+Supply the account and password from the login form. Show a connecting state until the promise resolves and display any login or connection error at the form. Omit credentials for anonymous browsing. Supply `actingRole: "college-admin"` inside credentials when the user selects that role. To change identity or role, finish or discard pending work, close the session and connect again. For logout, close the authenticated session and clear its views.
 
-See the [full client API](https://marmot.russross.com/llm/api.md) and [TypeScript declarations](https://marmot.russross.com/static/marmot.d.ts). For a local TypeScript build, download `marmot.js` and the adjacent `.d.ts` files from `/static/` into the same directory. Keep the deployed JS, declarations and WASM from one build. Use the library session for authentication, synchronization and editing. Reads load the published dataset anonymously. Writes use credentials supplied through `connect` and are subject to server authorization.
-
-
-Build and publish
------------------
-
-Install Rust's `x86_64-unknown-linux-musl` and `wasm32-unknown-unknown` targets, Zig, cargo-zigbuild, protoc, Bun and the wasm-bindgen CLI version used by `client/wasm/Cargo.toml`. Run `bun install --cwd client --frozen-lockfile` and `make deploy` with the SSHFS mount active. On the host, restart OpenRC with `doas rc-service marmot restart` after publishing the binary.
-
-The service runs as `russ` on `127.0.0.1:50051`. Install `deploy/marmot` as `/etc/init.d/marmot` and register it in the default runlevel. Import `deploy/Caddyfile` into the host's Caddy configuration. The site serves `/static/*` and `/llm/*` and proxies the gRPC service paths over h2c. The Caddy mappings follow the [reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) and [prefix stripping](https://caddyserver.com/docs/caddyfile/directives/handle_path) directives.
-
-For routine testing, run `bun run client/repl.ts https://marmot.russross.com` from a checkout with generated WASM bindings. Use `make -C client check` for isolated write tests.
-
-Worker operation
-----------------
-
-The worker runs on a Linux machine with memory appropriate for the chosen engines. Build it with `cargo build --release --no-default-features --features worker --bin marmot-solve`. The native worker uses TLS with system roots for HTTPS endpoints. Give each worker a distinct high-entropy token. Store it in a private file named for the worker under the server's `MARMOT_WORKER_CREDENTIALS` directory. The local worker reads the same credential from its own private `MARMOT_WORKER_TOKEN_FILE`.
-
-    MARMOT_WORKER_TOKEN_FILE=/path/to/token target/release/marmot-solve https://marmot.russross.com WORKER MAX_SECONDS MAX_MEMORY_MIB
-
-For a persistent workstation worker, install the binary under `~/.local/bin/` and use `deploy/marmot-worker.service` as a systemd user unit. Set its endpoint, name and limits for the host. The workstation unit advertises one hour and 96 GiB. The server applies the time cap for the requesting role.
-
-Use the browser session API to select an idle worker, start runs and observe or cancel jobs. See the [solver contract](https://marmot.russross.com/llm/solver.md). Build `marmot-report` for verified snapshot exports used by the audit and viewer tools.
+The JS module loads its adjacent WASM file. When bundling locally, keep the [JS module](../static/marmot.js), [WASM file](../static/marmot_browser_bg.wasm) and adjacent declaration files from one build together. For a UI with a Content Security Policy, allow the Marmot origin for scripts and connections and permit WASM compilation.
 
 
+Keep a screen current
+---------------------
 
-Database
---------
+*   Populate the view picker from `session.scopes()`. Pass the selected descriptor to `selectScope`. Finish the draft before switching scope.
+*   `watchInspection` calls the renderer immediately and again when the result changes. Replace the displayed rows each time. Call `stopCourses()` when leaving the screen or replacing the query.
+*   Use `watchLints` for advisory findings. Group by kind, sort by descending priority and link the supplied subject and related references.
+*   Read `session.connection` on entry. Use `subscribe` for later connection, update, scope, draft and stale events. During reconnection, keep the last rows visible and show the connection status. Dispose of the subscription on teardown.
 
-The live database is `/home/russ/marmot/db/timetable.db` on the server. To diagnose a running deployment, run SQLite's `.backup` command on the server and copy the completed snapshot over SSHFS for local analysis. For example, run `sqlite3 ~/marmot/db/timetable.db '.backup /home/russ/marmot/db/diagnostic.db'` on the host. Open the copied snapshot locally.
 
-For a fresh term, stop the service and run `~/marmot/bin/marmot-server bootstrap ~/marmot/db/timetable.db TERM START END ADMIN [HOLIDAY...]` on the host as `russ`. Supply the initial password on standard input. Restart the service and use the repository's `data/seed-server` importer against the HTTPS endpoint for Fall 2027. For a development reset, stop the service before replacing the database and its WAL and SHM sidecars, then bootstrap again.
+Edit and save
+-------------
+
+1.  Call `session.begin()` when opening an editor. One session holds one draft. Use the same sequence for a single-edit autosave, with the UI performing the Save step automatically.
+2.  Read the object with `session.readInput(ref)`. A reference uses the input kind and natural key. Inspection row keys are opaque. Stage changes with `await session.editInput({ action: "edit", ref, fields })`. Use the typed add, rename or delete variant for those operations. For section entry, offer course-format defaults as hints and preserve missing workload credits until confirmed.
+3.  Render pending values from `readInput` and differences from `session.preview()`. Inspection lists continue to show published values. On draft or synchronized updates, reevaluate the Save control with `session.reviewDraft()`.
+4.  Enable Save for an open draft with an `accepted` review. A null review means there is nothing to submit. For `denied`, show the action and resource when supplied. For `conflict`, show the affected keys. For `invalid` or `personal-score`, show the message. For `protected-score`, show the priority and before/after counts.
+5.  Save with `await session.commit()`. Disable editing while submitting or refreshing. A resolved `saved` confirms the write. Let the inspection subscription update the list. Cancel an open draft with `session.rollback()`.
+
+If another user changes an edited object, show its captured, current and proposed values from the draft preview. Let the user withdraw that edit with `rollback(ref)` or keep its complete proposed value with `await session.refresh(ref)`, then review again. Refresh can replace fields changed by the other user. If commit throws, inspect the draft state. An open draft can be corrected and reviewed again. For `outcome-unknown`, offer Retry using `commit()` on the same session and draft.
+
+
+Choose available actions
+------------------------
+
+Use `session.allowsAction(action, resourceKey)` for a specific control. For example, check `allowsAction("FacultyPreferences", "preferences/" + facultyName)` before offering preference edits and `allowsAction("ChangeOwnPassword", "account/" + account)` before offering a password change. Recheck on synchronized updates. Scope selects visible data. Review the complete draft to decide whether its combined changes can be submitted.
+
+For timetable moves, begin a draft, call `reviewMove(edit)`, show the proposed changes and decision, and pass the accepted review to `stagePlacement(review)`. Use the same Save and Cancel controls. The [API reference](api.md) also covers solver candidates, policy review and password changes.
+
+
+When a screen needs more from the client
+----------------------------------------
+
+If the public API cannot express a screen action or provide a value the designer needs, bring the mismatch back to the Marmot maintainer. Give the user gesture, the session calls and typed results available today, the missing behavior, and the smallest interface change that would support the flow. For example, if a course list must open an editor but the row exposes only an opaque key and display text, request a typed input reference on the row. Keep display text out of identity and permission decisions.
+
+
+Course catalog records include short titles, descriptions, course workload, contact-hour ranges, schedule type, enrollment classification, delivery method, required-course status, and detailed rotations. See the [API reference](api.md) for field definitions.
