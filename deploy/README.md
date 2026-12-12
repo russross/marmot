@@ -10,10 +10,15 @@ Sign in and show courses
     import { connect } from "https://marmot.russross.com/static/marmot.js";
 
     const endpoint = "https://marmot.russross.com";
-    const session = await connect(endpoint, { credentials: { account, password } });
-    const stopCourses = session.watchInspection({ kind: "courses" }, renderCourses);
+    let session = await connect(endpoint, { remember: localStorage });
+    if (session.account === null) showLoginForm();
+    else session.watchInspection({ kind: "courses" }, renderCourses);
 
-Supply the account and password from the login form. Show a connecting state until the promise resolves and display any login or connection error at the form. Omit credentials for anonymous browsing. Supply `actingRole: "college-admin"` inside credentials when the user selects that role. To change identity or role, finish or discard pending work, close the session and connect again. For logout, close the authenticated session and clear its views.
+Restore sign-in on startup. On form submission close the anonymous session and call `session = await connect(endpoint, { credentials: { account, password }, remember: localStorage })`. Supply `actingRole: "college-admin"` inside credentials when the user selects that role. Show a connecting state until the promise resolves and display errors at the form. Subscribe to views on the new session.
+
+Sign-in lasts 90 days from login. The library saves the bearer token and role for this endpoint. Use a dedicated trusted UI origin because its scripts can read local storage. Omit `remember` on shared devices. Omit both options for anonymous browsing.
+
+Call `session.close()` when leaving the view. For explicit sign-out or account changes, finish or discard pending work, call `await session.logout()` and clear the views. Show any revocation failure to the user. Signing out revokes this login across tabs and preserves other independent sessions.
 
 The JS module loads its adjacent WASM file. When bundling locally, keep the [JS module](../static/marmot.js), [WASM file](../static/marmot_browser_bg.wasm) and adjacent declaration files from one build together. For a UI with a Content Security Policy, allow the Marmot origin for scripts and connections and permit WASM compilation.
 
@@ -23,7 +28,7 @@ Keep a screen current
 
 *   Populate the view picker from `session.scopes()`. Pass the selected descriptor to `selectScope`. Finish the draft before switching scope.
 *   `watchInspection` calls the renderer immediately and again when the result changes. Replace the displayed rows each time. Call `stopCourses()` when leaving the screen or replacing the query.
-*   Use `watchLints` for advisory findings. Group by kind, sort by descending priority and link the supplied subject and related references.
+*   Use `watchLints` for advisory findings. Group by kind, sort by descending priority and link the supplied subject and related references. Keep inactive preferences in their stated order and show `preference.inactive` alongside the corresponding request. Changes to assignments or eligibility can make a request applicable again.
 *   Read `session.connection` on entry. Use `subscribe` for later connection, update, scope, draft and stale events. During reconnection, keep the last rows visible and show the connection status. Dispose of the subscription on teardown.
 
 
@@ -31,7 +36,7 @@ Edit and save
 -------------
 
 1.  Call `session.begin()` when opening an editor. One session holds one draft. Use the same sequence for a single-edit autosave, with the UI performing the Save step automatically.
-2.  Read the object with `session.readInput(ref)`. A reference uses the input kind and natural key. Inspection row keys are opaque. Stage changes with `await session.editInput({ action: "edit", ref, fields })`. Use the typed add, rename or delete variant for those operations. For section entry, offer course-format defaults as hints and preserve missing workload credits until confirmed.
+2.  Read the object with `session.readInput(ref)`. A reference uses the input kind and natural key. Inspection row keys are opaque. Stage changes with `await session.editInput({ action: "edit", ref, fields })`. Use the typed add, rename or delete variant for those operations. For section entry, show inherited course values as hints. Save null for inheritance and omit both time selector arrays to request a core default on creation. Use the exported `sectionDetails(section, course)` on the input values to show expected weekly minutes and tag choices by time band. Offer each available tag as a separate choice. Check `defaultCore` for the recommendation.
 3.  Render pending values from `readInput` and differences from `session.preview()`. Inspection lists continue to show published values. On draft or synchronized updates, reevaluate the Save control with `session.reviewDraft()`.
 4.  Enable Save for an open draft with an `accepted` review. A null review means there is nothing to submit. For `denied`, show the action and resource when supplied. For `conflict`, show the affected keys. For `invalid` or `personal-score`, show the message. For `protected-score`, show the priority and before/after counts.
 5.  Save with `await session.commit()`. Disable editing while submitting or refreshing. A resolved `saved` confirms the write. Let the inspection subscription update the list. Cancel an open draft with `session.rollback()`.

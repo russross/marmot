@@ -84,13 +84,13 @@ pub fn add_preferences(
                                 taught.iter().copied().filter(|&section| half.overlaps(input.block(section))),
                             )
                         });
-                        if targets.iter().all(|&(limit, sections)| limit == 0 || sections <= limit) {
+                        if targets.iter().all(|&(limit, upper)| limit == 0 || upper <= limit) {
                             continue;
                         }
                         vec![Kind::TooManyRoomsInBlocks { limits: targets.map(|(limit, _)| limit) }]
                     } else {
-                        let (desired_max_rooms, sections) = minimum_room_target(input, taught.iter().copied());
-                        if desired_max_rooms == 0 || sections <= desired_max_rooms {
+                        let (desired_max_rooms, upper) = minimum_room_target(input, taught.iter().copied());
+                        if desired_max_rooms == 0 || upper <= desired_max_rooms {
                             continue;
                         }
                         vec![Kind::TooManyRooms { desired_max_rooms }]
@@ -168,6 +168,9 @@ pub fn add_preferences(
             // Store the placements read by each rule. The entropy sampler
             // obtains the owner roster independently.
             for kind in kinds {
+                if !applicable(input, taught, &kind) {
+                    continue;
+                }
                 let affected = match &kind {
                     Kind::AvoidRooms { section, .. } | Kind::AvoidTimeSlots { section, .. } => vec![*section],
                     Kind::TimePatternMatch { sections } => sections.clone(),
@@ -188,6 +191,129 @@ pub fn add_preferences(
     Ok(())
 }
 
+// In a partial schedule a penalty can already apply. Look for the meetings
+// needed to incur it without requiring a complete local or global timetable.
+fn applicable(input: &Input, taught: &[usize], kind: &Kind) -> bool {
+    let days = match *kind {
+        Kind::DaysOff { days_to_check, .. } => return !days_to_check.is_empty(),
+        Kind::SameDayOffAs { days_to_check, .. } => return days_to_check.len() >= 2,
+        Kind::TimePatternMatch { ref sections } => {
+            return sections.iter().enumerate().any(|(index, &a)| {
+                sections[..index].iter().any(|&b| {
+                    input.block(a).overlaps(input.block(b))
+                        && input.sections[a].time_slots.iter().any(|x| {
+                            let x = &input.time_slots[x.time_slot];
+                            input.sections[b].time_slots.iter().any(|y| {
+                                let y = &input.time_slots[y.time_slot];
+                                x.days.len() != y.days.len() || x.duration != y.duration
+                            })
+                        })
+                })
+            });
+        }
+        Kind::EvenlySpread { days_to_check } => return can_spread_unevenly(input, taught, days_to_check),
+        Kind::NoRoomSwitch { days_to_check, .. }
+        | Kind::GapTooShort { days_to_check, .. }
+        | Kind::GapTooLong { days_to_check, .. }
+        | Kind::ClusterTooShort { days_to_check, .. }
+        | Kind::ClusterTooLong { days_to_check, .. } => days_to_check,
+        _ => return true,
+    };
+    let options = || {
+        taught.iter().flat_map(|&section| {
+            input.sections[section].time_slots.iter().map(move |choice| (section, &input.time_slots[choice.time_slot]))
+        })
+    };
+    for (a, x) in options() {
+        let checked = x.days.intersect(&days);
+        if checked.is_empty() {
+            continue;
+        }
+        if matches!(*kind, Kind::ClusterTooLong {duration, ..} if x.duration > duration) {
+            return true;
+        }
+        for (b, y) in options() {
+            let end = x.start_time + x.duration;
+            if end > y.start_time
+                || a == b
+                || !input.block(a).overlaps(input.block(b))
+                || checked.intersect(&y.days).is_empty()
+            {
+                continue;
+            }
+            let gap = y.start_time - end;
+            let possible = match *kind {
+                Kind::NoRoomSwitch { max_gap, .. } => {
+                    let first = &input.sections[a].rooms;
+                    let second = &input.sections[b].rooms;
+                    gap <= max_gap
+                        && (first.len() > 1 || second.len() > 1)
+                        && first.iter().any(|r| r.priority.is_none() && second.contains(r))
+                }
+                Kind::GapTooShort { duration, max_gap, .. } => gap > max_gap && gap < duration,
+                Kind::GapTooLong { duration, max_gap, .. } => gap > max_gap && gap > duration,
+                // One short cluster per day is waived.
+                Kind::ClusterTooShort { duration, max_gap, .. } => {
+                    gap > max_gap && x.duration < duration && y.duration < duration
+                }
+                // Intermediate classes might bridge the gap.
+                Kind::ClusterTooLong { duration, max_gap, .. } => {
+                    (gap <= max_gap || taught.len() > 2) && y.start_time + y.duration - x.start_time > duration
+                }
+                _ => unreachable!(),
+            };
+            if possible {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// A difference of two between nonempty days requires three classes on
+// one day, at least two of which do not meet on the lighter day.
+fn can_spread_unevenly(input: &Input, taught: &[usize], days: Days) -> bool {
+    if taught.len() < 3 || days.len() < 2 {
+        return false;
+    }
+    for half in SectionBlock::HALVES {
+        let mut options = Vec::new();
+        let mut available = 0;
+        for &section in taught.iter().filter(|&&s| half.overlaps(input.block(s))) {
+            for choice in &input.sections[section].time_slots {
+                let slot = &input.time_slots[choice.time_slot];
+                let mask = slot.days.days & days.days;
+                if mask != 0 {
+                    options.push((slot.start_time, slot.start_time + slot.duration, section, mask));
+                    available |= mask;
+                }
+            }
+        }
+        options.sort_unstable();
+        for (j, &(start, end, b, db)) in options.iter().enumerate() {
+            for &(_, before, a, da) in &options[..j] {
+                if before > start || a == b || da & db == 0 {
+                    continue;
+                }
+                for &(after, _, c, dc) in &options[j + 1..] {
+                    if after < end || c == a || c == b || da & db & dc == 0 {
+                        continue;
+                    }
+                    let shared_by_two = (da & db) | (da & dc) | (db & dc);
+                    let possible = if taught.len() == 3 { da | db | dc } else { available };
+                    if possible & !shared_by_two != 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        if taught.iter().all(|&s| input.block(s) == SectionBlock::Full) {
+            break;
+        }
+    }
+    false
+}
+
 fn scalar_setting(request: Request) -> Option<usize> {
     match request {
         Request::WantADayOff | Request::DoNotWantADayOff => Some(0),
@@ -205,6 +331,8 @@ fn minimum_room_target(input: &Input, sections: impl Iterator<Item = usize> + Cl
         .filter(|room| room.priority.is_none())
         .map(|room| room.room)
         .collect();
+    let room_count =
+        sections.clone().flat_map(|s| &input.sections[s].rooms).map(|r| r.room).collect::<BTreeSet<_>>().len();
     let domains: Vec<Vec<usize>> = sections
         .filter_map(|section| {
             let rooms = &input.sections[section].rooms;
@@ -214,7 +342,7 @@ fn minimum_room_target(input: &Input, sections: impl Iterator<Item = usize> + Cl
                 .then(|| rooms.iter().filter(|room| options.contains(&room.room)).map(|room| room.room).collect())
         })
         .collect();
-    (minimum_rooms(&domains), domains.len())
+    (minimum_rooms(&domains), domains.len().min(room_count))
 }
 
 fn minimum_rooms(domains: &[Vec<usize>]) -> usize {
@@ -240,8 +368,47 @@ fn minimum_rooms(domains: &[Vec<usize>]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::Time;
     use crate::score::CriterionDomain;
     use crate::shared_day_off_tests::owned_input;
+
+    #[test]
+    fn inactive_requests_keep_their_positions_and_can_become_applicable() {
+        let mut input = owned_input();
+        input.criteria.clear();
+        let lists = [FacultyPreferenceList {
+            faculty: "A".into(),
+            days: 3,
+            requests: [
+                Request::WantClassesEvenlySpreadAcrossDays,
+                Request::WantBackToBackClassesInTheSameRoom,
+                Request::WantClassesPackedIntoAsFewRoomsAsPossible,
+                Request::WantADayOff,
+            ]
+            .map(|kind| WirePreference { kind: kind.into(), ..Default::default() })
+            .to_vec(),
+        }];
+        for s in &mut input.sections {
+            s.rooms.truncate(1);
+        }
+        add_preferences(&mut input, &lists, |rank, _| Ok(Some(rank))).unwrap();
+        assert_eq!(input.criteria.len(), 1);
+        assert!(matches!(&input.criteria[0],Criterion::OwnedFacultyPreference(p) if p.stated_priority==13));
+        input.criteria.clear();
+        input.faculty[0].sections.push(2);
+        input.time_slots[0].days = Days::parse("MT").unwrap();
+        for t in &mut input.time_slots[1..] {
+            t.days = Days::parse("M").unwrap();
+        }
+        assert!(!can_spread_unevenly(&input, &[0, 1, 2], Days::parse("MT").unwrap()));
+        input.time_slots[1].start_time = Time::new(600);
+        input.time_slots[2].start_time = Time::new(660);
+        add_preferences(&mut input, &lists, |rank, _| Ok(Some(rank))).unwrap();
+        assert_eq!(input.criteria.len(), 2);
+        assert!(matches!(&input.criteria[0],Criterion::OwnedFacultyPreference(p) if p.stated_priority==10));
+        input.section_blocks = vec![SectionBlock::A, SectionBlock::B, SectionBlock::Full, SectionBlock::Full];
+        assert!(!can_spread_unevenly(&input, &[0, 1, 2], Days::parse("MT").unwrap()));
+    }
 
     #[test]
     fn reciprocal_requests_read_both_rosters_before_merging() {

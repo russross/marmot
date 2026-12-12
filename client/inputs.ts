@@ -1,7 +1,7 @@
 import type { Records } from "./records";
 
 export const inputKinds = [
-    "department", "program", "building", "room", "slot", "room_tag", "slot_tag", "course_format",
+    "department", "program", "building", "room", "slot", "room_tag", "slot_tag",
     "course", "section", "faculty", "availability", "preferences", "conflict_group", "anti_conflict",
 ] as const;
 export type InputKind = typeof inputKinds[number];
@@ -20,7 +20,7 @@ export type InputWrite = {
 }[InputKind] | { action: "delete"; ref: InputRef } | { action: "rename"; ref: InputRef; to: string };
 
 export const renameKinds: readonly InputKind[] = [
-    "department", "program", "building", "room", "slot", "room_tag", "slot_tag", "course_format",
+    "department", "program", "building", "room", "slot", "room_tag", "slot_tag",
     "course", "section", "faculty",
 ];
 
@@ -60,14 +60,14 @@ const defaults: { [K in InputKind]: Omit<Records[K], KeyField<K>> } = {
     room: { building: "", capacity: 0 },
     slot: { days: 0, start: 0, duration: 0 },
     room_tag: { rooms: [] }, slot_tag: { slots: [] },
-    course_format: { default_credits: null, default_workload_credits: null, weekly_minutes: null, workload_multiplier: null, meeting_time_multiplier: null, has_scheduled_meetings: null },
-    course: { department: "", title: "", format: null, prerequisites: [], corequisites: [], rotations: [],
+    course: { department: "", title: "", prerequisites: [], corequisites: [], rotations: [],
         minimum_credits: null, maximum_credits: null, section_count_override: null, short_title: null, description: null,
         workload_credits: null, minimum_contact_hours: null, maximum_contact_hours: null, schedule_type: null,
         enrollment_classification: null, delivery_method: null, required_course: null, rotation_details: [], rotation_hiatus: null },
     section: { course: "", department: "", faculty: [], rooms: [], slots: [], room_tags: [],
         slot_tags: [], primary_section: null, supplemental_for: null, requires_room: false, unscheduled: false,
-        format: null, credit_hours: null, campus: null, workload_credits: null, seats_capacity: null, waitlist_capacity: null,
+        contact_hours: null, schedule_type: null, enrollment_classification: null, delivery_method: null,
+        credit_hours: null, campus: null, workload_credits: null, seats_capacity: null, waitlist_capacity: null,
         room_penalties: [] },
     faculty: { department: "", employee_number: null, phone: null,
         minimum_workload_credits: null, maximum_workload_credits: null },

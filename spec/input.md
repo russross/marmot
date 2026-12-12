@@ -1,7 +1,7 @@
 Input data graph
 ================
 
-A database contains one term. The identity of a listing is its section code. The identity of the meeting shared by cross-listings is its primary section code. A faculty member's assignment view and the instructor list on a section edit the same roster. Catalog identity, teaching responsibility, department affiliation, and curriculum interest are independent relationships. Each program and faculty profile must reference a department in the resulting input graph. Each course references its department, its format when specified, and catalog entries for its prerequisites and corequisites. Each section references a catalog course and a department. A conflict group belongs to a program in its department and includes groups from that same program. Curriculum course and section selectors reference catalog entries and listings in the resulting graph. Renames preserve those references.
+A database contains one term. The identity of a listing is its section code. The identity of the meeting shared by cross-listings is its primary section code. A faculty member's assignment view and the instructor list on a section edit the same roster. Catalog identity, teaching responsibility, department affiliation, and curriculum interest are independent relationships. Each program and faculty profile must reference a department in the resulting input graph. Each course references its department, and catalog entries for its prerequisites and corequisites. Each section references a catalog course and a department. A conflict group belongs to a program in its department and includes groups from that same program. Curriculum course and section selectors reference catalog entries and listings in the resulting graph. Renames preserve those references.
 
 For a numeric section identifier, a trailing uppercase `A` or `B` denotes the first or second half of the term. All other section codes denote full-term meetings. The suffix stays in the natural key. Preparation derives the block, and a rename can change it. A cross-list shares its primary's block, and an SI meeting inherits its parent's block.
 
@@ -15,15 +15,14 @@ Each row is a variant of `marmot.sync.v1.Record.value`. Names in parentheses are
 | Term (singleton) | name, start_date, end_date, [holidays] |
 | Department, Building | name |
 | Program | name, department |
-| CourseFormat | name, workload_multiplier?, meeting_time_multiplier?, has_scheduled_meetings? |
-| Course | code, department, title, [prerequisites], [corequisites], section_count_override?, minimum_credits?, maximum_credits?, format?, [rotations], short_title?, description?, workload_credits?, minimum_contact_hours?, maximum_contact_hours?, schedule_type?, enrollment_classification?, delivery_method?, required_course?, [rotation_details], rotation_hiatus? |
+| Course | code, department, title, [prerequisites], [corequisites], section_count_override?, minimum_credits?, maximum_credits?, [rotations], short_title?, description?, workload_credits?, minimum_contact_hours?, maximum_contact_hours?, schedule_type?, enrollment_classification?, delivery_method?, required_course?, [rotation_details], rotation_hiatus? |
 | Room | name, building, capacity |
 | Slot | name, days, start, duration |
 | RoomTag, SlotTag | name, [rooms] or [slots] |
 | Faculty | name, department, employee_number?, phone?, minimum_workload_credits?, maximum_workload_credits? |
 | FacultyAvailability (one per faculty) | faculty, [windows], [blocked_slots]. Each window has days, start, end. |
 | FacultyPreferenceList (one per faculty) | faculty, days, [requests]. Each request has kind, section?, slot?, other_faculty?, minutes?, [targets]. The effective_priority field belongs to preparation. |
-| Section | code, department, course, [rooms], [slots], [faculty], requires_room, [room_tags], [slot_tags], primary_section?, supplemental_for?, unscheduled, credit_hours?, [room_penalties] (prepared), workload_credits?, seats_capacity?, waitlist_capacity?, campus? |
+| Section | code, department, course, [rooms], [slots], [faculty], requires_room, [room_tags], [slot_tags], primary_section?, supplemental_for?, unscheduled, credit_hours?, [room_penalties] (prepared), workload_credits?, seats_capacity?, waitlist_capacity?, campus?, contact_hours?, schedule_type?, enrollment_classification?, delivery_method? |
 | ConflictGroup | department, program, name (together the key), priority, [courses], [sections], [includes], reduction? |
 | AntiConflict (one per source section) | section, priority, [courses], [sections] |
 | Placement, Assignment | Singleton presence marker with no fields. Each assignment contains section, slot, room?. Absence of an assignment for an existing activity means unplaced. |
@@ -55,7 +54,7 @@ The representative day mask belongs to the ordered list. Position zero gives sta
 
 Course credits and faculty workload bounds require finite, nonnegative values and ordered bounds when both are supplied. Registration seat and waitlist capacities belong to the listing. Shared configuration changes, such as altering a named tag, reprepare all consumers of that tag.
 
-Section workload_credits is the nullable total for the whole teaching roster. A section may override its course's format by name. CourseFormat also supports nullable default_credits, default_workload_credits and weekly_minutes for fixed formulas. Weekly minutes refer to a full term. The section and catalog credit values take precedence over entry suggestions.
+Section credit_hours, workload_credits, contact_hours, schedule_type, enrollment_classification and delivery_method are nullable refinements. A supplied value, including zero, wins. Otherwise inherit the corresponding course field. Equal known credit and weekly contact-hour bounds give a single value. Other bounds require a choice. A course allowing both in-person and online delivery requires a section choice. Section workload is the total for the whole teaching roster. Preserve missing values without estimating one field from another.
 
 
 Course catalog metadata

@@ -207,6 +207,11 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             marmot::transactions::preview_commit(&cache.snapshot(), &request, "Admin", true).unwrap();
         writer.commit(request).await.unwrap();
         let snapshot = reader.bulk_load(Empty {}).await.unwrap().into_inner();
+        let paths: Vec<_> = snapshot.leaves.iter().map(|leaf| &leaf.path.as_ref().unwrap().keys).collect();
+        assert!(paths.iter().all(|path| (1..=2).contains(&path.len())));
+        for kind in ["section", "prepared_section", "assignment"] {
+            assert!(paths.iter().any(|path| path.as_slice() == [kind.as_bytes(), b"CS 1010-01"]));
+        }
         assert_eq!(
             snapshot
                 .leaves
@@ -218,7 +223,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             2
         );
         assert!(snapshot.leaves.iter().any(|leaf| {
-            leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|key| key == b"prepared"))
+            leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|key| key == b"prepared_preferences"))
                 && matches!(Record::decode(leaf.value.as_slice()).unwrap().value,
                 Some(Value::Preferences(list)) if list.requests[0].effective_priority == Some(10))
         }));
@@ -227,7 +232,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             .iter()
             .find(|leaf| {
                 leaf.path.as_ref().is_some_and(|path| {
-                    path.keys.first().is_some_and(|key| key == b"prepared")
+                    path.keys.first().is_some_and(|key| key == b"prepared_section")
                         && path.keys.last().is_some_and(|key| key == b"CS 1010-01")
                 })
             })
@@ -245,7 +250,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             .iter()
             .filter_map(|leaf| {
                 let path = leaf.path.as_ref()?;
-                (path.keys.last()?.as_slice() == b"input").then(|| Record::decode(leaf.value.as_slice()).unwrap())
+                (path.keys.first()?.as_slice() == b"section").then(|| Record::decode(leaf.value.as_slice()).unwrap())
             })
             .find_map(|record| match record.value {
                 Some(Value::Section(section)) if section.code == "CS 1010-01" => Some(section),
@@ -426,7 +431,7 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
         !before_placement
             .leaves
             .iter()
-            .any(|leaf| { leaf.path.as_ref().is_some_and(|path| path.keys == [b"placement_present".to_vec()]) })
+            .any(|leaf| { leaf.path.as_ref().is_some_and(|path| path.keys == [b"placement".to_vec()]) })
     );
     let initial = || vec![edit(None, Some(Value::Placement(Placement {}))), edit(None, Some(assign(a, "A")))];
     let first_request = request("initial placement one", initial());
@@ -1446,7 +1451,9 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         let section = records
             .leaves
             .iter()
-            .filter(|leaf| leaf.path.as_ref().is_some_and(|path| path.keys.last().is_some_and(|key| key == b"input")))
+            .filter(|leaf| {
+                leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|key| key == b"section"))
+            })
             .find_map(|leaf| match Record::decode(leaf.value.as_slice()).unwrap().value {
                 Some(Value::Section(section)) if section.code == code => Some(section),
                 _ => None,

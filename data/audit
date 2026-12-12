@@ -8,6 +8,7 @@ import argparse
 from collections import defaultdict
 import re
 
+from bell import pattern_for, read_bell
 from snapshot import DEFAULT_ENDPOINT, read_snapshot
 
 
@@ -84,7 +85,7 @@ def main() -> None:
                 elif active and not rooms:
                     penalized_slots[request.section].update(tag_members[tag])
 
-    credit_overrides = {"CS 4991R": 50, "CS 4480R": 150, "SE 4930R": 120}
+    rules = read_bell()["rules"]
     numbering: dict[tuple[str, str], list[tuple[int, str, int]]] = defaultdict(list)
     for section in sections.values():
         course = courses.get(section.course)
@@ -101,15 +102,29 @@ def main() -> None:
             weekly = {slots[name].days.bit_count() * slots[name].duration for name in domain.slots if name in slots}
             if len(weekly) > 1:
                 minutes = ", ".join(map(str, sorted(weekly)))
-                problems["Sections whose available time slots imply different credit hours"].append(
-                    f"{label} provides {minutes} minutes per week"
-                )
-            elif weekly and section.course != "SA 1400" and domain.HasField("credit_hours"):
-                actual = next(iter(weekly))
-                required = credit_overrides.get(section.course, 50 * domain.credit_hours)
-                if required != actual:
-                    problems["Sections whose time slots are incompatible with catalog credit hours"].append(
-                        f"{label} provides {actual} minutes per week for {domain.credit_hours} credits"
+                problems["Sections with inconsistent weekly minutes"].append(f"{label} provides {minutes} minutes per week")
+            hours = section.contact_hours if section.HasField("contact_hours") else None
+            credits = section.credit_hours if section.HasField("credit_hours") else None
+            kind = section.schedule_type
+            classification = section.enrollment_classification
+            if course:
+                if hours is None and course.HasField("minimum_contact_hours") and course.HasField("maximum_contact_hours") and course.minimum_contact_hours == course.maximum_contact_hours:
+                    hours = course.minimum_contact_hours
+                if credits is None and course.HasField("minimum_credits") and course.HasField("maximum_credits") and course.minimum_credits == course.maximum_credits:
+                    credits = course.minimum_credits
+                kind = kind or course.schedule_type
+                classification = classification or course.enrollment_classification
+            if section.supplemental_for:
+                kind = "si"
+                hours = section.contact_hours if section.HasField("contact_hours") else 1
+            required = pattern_for(rules, section.course, kind, hours, credits, classification)["minutes"]
+            if required is not None:
+                if re.search(r"-[0-9]+[AB]$", section.supplemental_for or section.code):
+                    required *= 2
+                wrong = sorted(value for value in weekly if abs(value - required) > 0.000001)
+                if wrong:
+                    problems["Sections with unexpected weekly minutes"].append(
+                        f"{label} provides {', '.join(map(str, wrong))} minutes per week, expected {required:g}"
                     )
             if domain.slots and set(domain.slots) <= penalized_slots[section.code]:
                 problems["Sections where every available time slot has a penalty"].append(label)

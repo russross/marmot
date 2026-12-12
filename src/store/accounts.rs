@@ -50,12 +50,26 @@ impl Store {
                 return Err(CommitError::Unauthenticated);
             }
             db.execute("DELETE FROM login_session WHERE expires_at <= unixepoch()")?;
-            let mut statement = db.prepare("INSERT INTO login_session VALUES (?1, ?2, unixepoch() + 86400)")?;
+            let mut statement =
+                db.prepare("INSERT INTO login_session VALUES (?1, ?2, unixepoch('now', '+90 days'))")?;
             let digest = Sha256::digest(token);
             statement.bind((1, digest.as_slice()))?;
             statement.bind((2, name))?;
             statement.next()?;
             Ok(token)
+        })
+    }
+
+    pub fn logout(&self, token: &[u8]) -> Result<(), CommitError> {
+        if token.len() != 32 {
+            return Err(CommitError::Unauthenticated);
+        }
+        self.private_transaction(|db| {
+            let mut statement = db.prepare("DELETE FROM login_session WHERE token_hash = ?1")?;
+            let digest = Sha256::digest(token);
+            statement.bind((1, digest.as_slice()))?;
+            statement.next()?;
+            Ok(())
         })
     }
 
@@ -190,6 +204,27 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], CommitError> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn session_expires_ninety_days_after_login() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let verifier = hash_password("initial").unwrap();
+        store.private_transaction(|db| create_account(db, "Faculty", Some(&verifier))).unwrap();
+        let token = store.login("Faculty", "initial").unwrap();
+        store
+            .private_transaction(|db| {
+                let mut lifetime = db.prepare("SELECT expires_at - unixepoch() FROM login_session")?;
+                assert_eq!(lifetime.next()?, State::Row);
+                assert!((90 * 86400 - 5..=90 * 86400).contains(&lifetime.read::<i64, _>(0)?));
+                drop(lifetime);
+                db.execute("UPDATE login_session SET expires_at = expires_at - 89 * 86400")?;
+                assert_eq!(authenticate(db, &token)?.name, "Faculty");
+                db.execute("UPDATE login_session SET expires_at = unixepoch()")?;
+                assert!(matches!(authenticate(db, &token), Err(CommitError::Unauthenticated)));
+                Ok(())
+            })
+            .unwrap();
+    }
 
     #[test]
     fn password_authority_and_session_revocation() {

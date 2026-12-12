@@ -17,7 +17,6 @@ fn main() {
         "Department",
         "Program",
         "Building",
-        "CourseFormat",
         "Course",
         "ConflictGroup",
         "AntiConflict",

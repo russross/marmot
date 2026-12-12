@@ -1,4 +1,13 @@
+import { sectionDetails } from "./section";
 import { Dataset } from "./records";
+
+export const preferenceNames = [
+    "Unknown preference", "Want a day off", "Do not want a day off", "Want the same day off as",
+    "Spread classes evenly across days", "Keep back-to-back classes in the same room",
+    "Pack classes into as few rooms as possible", "Avoid time slot", "Avoid section in rooms",
+    "Avoid section in time slots", "Use the same time pattern", "Avoid gaps shorter than",
+    "Avoid gaps longer than", "Avoid class clusters shorter than", "Avoid class clusters longer than",
+];
 
 export interface LintRef {
     readonly kind: "section" | "course" | "faculty" | "slot" | "room" | "room_tag" | "slot_tag";
@@ -46,16 +55,17 @@ function checkOfferings(data: Dataset, emit: Emit) {
 
 function checkWorkloads(data: Dataset, emit: Emit) {
     const sections = data.values("section");
+    const courses = new Map(data.values("course").map(c => [c.code, c]));
     const loads = new Map<string, { known: number; incomplete: boolean; sections: LintRef[] }>();
     for (const s of sections) {
         if (s.primary_section || s.supplemental_for) continue;
-        if (s.workload_credits == null) emit("section.unknown_workload", 70, section(s.code), `${s.code} has no workload credits entered.`);
+        const workload = s.workload_credits ?? courses.get(s.course)?.workload_credits;
         const teachers = new Set(s.faculty);
         for (const name of teachers) {
             const load = loads.get(name) ?? { known: 0, incomplete: false, sections: [] };
             load.sections.push(section(s.code));
-            load.incomplete ||= s.workload_credits == null;
-            load.known += (s.workload_credits ?? 0) / teachers.size;
+            load.incomplete ||= workload == null;
+            load.known += (workload ?? 0) / teachers.size;
             loads.set(name, load);
         }
     }
@@ -83,6 +93,7 @@ function checkPreferences(data: Dataset, emit: Emit) {
     const effective = new Map(data.values("preferences", true).map(p => [p.faculty, p.requests]));
     const roomTags = new Map(data.values("room_tag").map(t => [t.name, t.rooms]));
     const slotTags = new Map(data.values("slot_tag").map(t => [t.name, t.slots]));
+    const deferred = new Set(data.values("diagnostic").filter(d => d.code === "preference_balancing_deferred").map(d => d.faculty));
     const penalized = new Map<string, Set<string>>();
     function penalize(code: string, names: string[]) {
         const set = penalized.get(code) ?? new Set<string>();
@@ -91,21 +102,33 @@ function checkPreferences(data: Dataset, emit: Emit) {
     }
     for (const p of data.values("preferences")) {
         p.requests.forEach((r, i) => {
-            const active = effective.get(p.faculty)?.[i]?.effective_priority != null;
+            const prepared = effective.get(p.faculty)?.[i];
+            const active = prepared?.effective_priority != null;
             if (r.kind === 7 && active && r.slot) {
                 for (const d of domains.values()) if (d.faculty.includes(p.faculty)) penalize(d.code, [r.slot]);
             }
-            if (!r.section || (r.kind !== 8 && r.kind !== 9)) return;
-            const code = raw.get(r.section)?.primary_section ?? r.section;
-            const d = domains.get(code);
-            const rooms = r.kind === 8;
-            for (const tag of r.targets) {
-                const members = (rooms ? roomTags : slotTags).get(tag) ?? [];
-                const matches = members.filter(m => (rooms ? d?.rooms : d?.slots)?.includes(m));
-                if (!matches.length) emit("preference.unmatched_target", 30, section(code),
-                    `${p.faculty}'s preference for ${r.section} matches no eligible ${rooms ? "room" : "time"} in ${tag}.`,
-                    [ref("faculty", p.faculty), ref(rooms ? "room_tag" : "slot_tag", tag)], JSON.stringify([p.faculty, i, tag]));
-                else if (!rooms && active) penalize(code, matches);
+            let unmatched = false;
+            if (r.section && (r.kind === 8 || r.kind === 9)) {
+                const code = raw.get(r.section)?.primary_section ?? r.section;
+                const d = domains.get(code);
+                const rooms = r.kind === 8;
+                for (const tag of r.targets) {
+                    const members = (rooms ? roomTags : slotTags).get(tag) ?? [];
+                    const matches = members.filter(m => (rooms ? d?.rooms : d?.slots)?.includes(m));
+                    if (!matches.length) {
+                        unmatched = true;
+                        emit("preference.unmatched_target", 30, section(code),
+                            `${p.faculty}'s preference for ${r.section} matches no eligible ${rooms ? "room" : "time"} in ${tag}.`,
+                            [ref("faculty", p.faculty), ref(rooms ? "room_tag" : "slot_tag", tag)], JSON.stringify([p.faculty, i, tag]));
+                    } else if (!rooms && active) penalize(code, matches);
+                }
+            }
+            if (prepared && !active && !unmatched && !deferred.has(p.faculty)) {
+                const label = [preferenceNames[r.kind], r.slot, r.section, r.other_faculty,
+                    r.minutes == null ? null : `${r.minutes} min`].filter(Boolean).join(" ");
+                emit("preference.inactive", 20, ref("faculty", p.faculty),
+                    `${p.faculty}’s request ${i + 1} (${label}) has no effective priority and does not affect scheduling.`,
+                    r.section ? [section(r.section)] : [], String(i));
             }
         });
     }
@@ -122,21 +145,58 @@ function checkPreferences(data: Dataset, emit: Emit) {
 function checkContactTime(data: Dataset, emit: Emit) {
     const sections = data.values("section");
     const courses = new Map(data.values("course").map(c => [c.code, c]));
-    const formats = new Map(data.values("course_format").map(f => [f.name, f]));
     const domains = new Map(data.values("section", true).map(s => [s.code, s]));
     const slots = new Map(data.values("slot").map(s => [s.name, s]));
+    const tagSlots = new Map(data.values("slot_tag").map(t => [t.name, new Set(t.slots)]));
     for (const s of sections) {
+        const c = courses.get(s.course);
+        const d = sectionDetails(s, c);
+        if (!s.supplemental_for) {
+            const review = (field: string, value: number | string | null, baseline: number | string | null | undefined, upper = baseline) => {
+                const choice = baseline !== upper || baseline === "in_person_and_online";
+                if (value == null) {
+                    if (choice || baseline == null)
+                        emit("section.unknown_" + field, field === "workload" ? 70 : 55, section(s.code), `${s.code} needs a value for ${field}.`);
+                    return;
+                }
+                if (!choice && value === baseline) return;
+                const outside = typeof value === "number"
+                    ? (typeof baseline === "number" && value < baseline) || (typeof upper === "number" && value > upper)
+                    : baseline != null && !(choice && ["in_person", "online"].includes(value));
+                const source = baseline === upper ? baseline ?? "missing" : `${baseline ?? "?"}–${upper ?? "?"}`;
+                emit(outside ? "section.override" : "section.clarification", outside ? 50 : 5, section(s.code),
+                    `${s.code} sets ${field} to ${value} (course ${source}).`, [ref("course", s.course)], field);
+            };
+            review("credits", s.credit_hours, c?.minimum_credits, c?.maximum_credits);
+            review("workload", s.workload_credits, c?.workload_credits);
+            review("contact_hours", s.contact_hours, c?.minimum_contact_hours, c?.maximum_contact_hours);
+            review("schedule_type", s.schedule_type, c?.schedule_type);
+            review("enrollment_classification", s.enrollment_classification, c?.enrollment_classification);
+            review("delivery_method", s.delivery_method, c?.delivery_method);
+        }
         if (s.primary_section) continue;
-        const course = courses.get(s.course);
-        const format = formats.get(s.format ?? course?.format ?? "");
-        const credits = s.credit_hours ?? (course?.minimum_credits === course?.maximum_credits ? course?.minimum_credits : null);
-        if (credits == null && !s.supplemental_for)
-            emit("section.unknown_credits", 55, section(s.code), `${s.code} needs section credits or a fixed catalog credit value.`);
-        if (!format && !s.supplemental_for && domains.get(s.code)?.slots.length)
-            emit("section.unknown_format", 25, section(s.code), `${s.code} has scheduled time options but no course or section format.`);
-        const base = s.supplemental_for ? 50 : format?.weekly_minutes ??
-            (credits != null && format?.meeting_time_multiplier != null ? credits * 50 * format.meeting_time_multiplier : null);
-        const expected = base == null ? null : base * (/-\d+[AB]$/.test(s.supplemental_for ?? s.code) ? 2 : 1);
+        const expected = d.minutes;
+        // Check authored breadth before faculty availability narrows the prepared domain.
+        const preferred = Object.values(d.tags).flat();
+        if (!s.unscheduled && preferred.length) {
+            const selected = new Set(s.slots);
+            for (const tag of s.slot_tags) for (const name of tagSlots.get(tag) ?? []) selected.add(name);
+            const names = [...selected];
+            const covering = preferred.filter(tag => tagSlots.has(tag) && names.every(name => tagSlots.get(tag)?.has(name)));
+            const wider = covering.find(tag => tagSlots.get(tag)!.size > selected.size);
+            if (names.length && wider) {
+                emit("section.narrow_slot_tag", 30, section(s.code),
+                    `${s.code} selects ${names.length} time slot${names.length === 1 ? "" : "s"}. ${wider} covers the selection and offers ${tagSlots.get(wider)!.size} before faculty availability.`,
+                    [ref("slot_tag", wider)]);
+            } else if (names.length && !covering.length && names.every(name => preferred.some(tag => tagSlots.get(tag)?.has(name)))) {
+                emit("section.mixed_slot_patterns", 35, section(s.code),
+                    `${s.code} combines times from different bell patterns. Check the time band and lab starts.`, names.map(name => ref("slot", name)));
+            } else if (names.length && (s.slots.length || s.slot_tags.length !== 1 || !preferred.includes(s.slot_tags[0]))) {
+                emit("section.nonstandard_slot_tag", 30, section(s.code), covering.length
+                    ? `${s.code} can express the same times with ${covering[0]}.`
+                    : `${s.code} uses times outside the standard patterns. Check the exception.`);
+            }
+        }
         const groups = new Map<number, LintRef[]>();
         for (const name of domains.get(s.code)?.slots ?? []) {
             const slot = slots.get(name);
@@ -146,11 +206,17 @@ function checkContactTime(data: Dataset, emit: Emit) {
             group.push(ref("slot", name));
             groups.set(minutes, group);
         }
-        const mismatch = [...groups].filter(([minutes]) => expected == null || Math.abs(minutes - expected) > 0.000001);
-        if (expected != null ? mismatch.length : groups.size > 1) {
+        if (groups.size > 1) {
+            const values = [...groups.keys()].sort((a,b) => a-b).join(", ");
+            emit("section.mixed_contact_times", 40, section(s.code),
+                `${s.code} mixes eligible times providing ${values} minutes per week.`, [...groups.values()].flat());
+        }
+        if (expected == null) continue;
+        const mismatch = [...groups].filter(([minutes]) => Math.abs(minutes - expected) > 0.000001);
+        if (mismatch.length) {
             const values = mismatch.map(([minutes]) => minutes).sort((a,b) => a-b).join(", ");
-            emit(expected == null ? "section.mixed_contact_times" : "section.contact_time", 40, section(s.code),
-                `${s.code} has eligible slots providing ${values} minutes per week${expected == null ? "" : `; expected ${expected}`}.`,
+            emit("section.contact_time", 40, section(s.code),
+                `${s.code} has eligible slots providing ${values} minutes per week, expected ${expected}.`,
                 mismatch.flatMap(([, refs]) => refs));
         }
     }

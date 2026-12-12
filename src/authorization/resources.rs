@@ -13,7 +13,6 @@ pub fn record_key(value: &Value) -> Option<String> {
         Value::Slot(value) => ("slot", &value.name),
         Value::RoomTag(value) => ("room_tag", &value.name),
         Value::SlotTag(value) => ("slot_tag", &value.name),
-        Value::CourseFormat(value) => ("course_format", &value.name),
         Value::Course(value) => ("course", &value.code),
         Value::Faculty(value) => ("faculty", &value.name),
         Value::Availability(value) => ("availability", &value.faculty),

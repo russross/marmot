@@ -9,16 +9,25 @@ use super::score::{Criterion, DistributionInterval, IntervalKind};
 use crate::sat_solver::PlacementPins;
 use crate::solver::Schedule;
 use itertools::Itertools;
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{BTreeSet, HashMap, HashSet, hash_map::Entry};
 
 // Encode a single criterion into the SAT instance
 pub fn encode_criterion(input: &Input, encoding: &mut Encoding, criterion: &SatCriterion) -> Result<()> {
+    encode_with_pins(input, encoding, criterion, &PlacementPins::new())
+}
+
+pub(super) fn encode_with_pins(
+    input: &Input,
+    encoding: &mut Encoding,
+    criterion: &SatCriterion,
+    pins: &PlacementPins,
+) -> Result<()> {
     match criterion {
         SatCriterion::BlockPreference { criterion, priority } => {
-            encode_block_preference(input, encoding, *criterion, *priority, &PlacementPins::new());
+            encode_block_preference(input, encoding, *criterion, *priority, pins);
             Ok(())
         }
-        SatCriterion::Conflict { sections, priority } => encode_conflict(input, encoding, *priority, *sections),
+        SatCriterion::Conflict { sections, priority } => encode_conflict(input, encoding, *priority, *sections, pins),
 
         SatCriterion::AntiConflict { single, group, priority } => {
             encode_anti_conflict(input, encoding, *priority, *single, group)
@@ -33,14 +42,14 @@ pub fn encode_criterion(input: &Input, encoding: &mut Encoding, criterion: &SatC
         }
 
         SatCriterion::FacultyDaysOff { faculty, days_to_check, desired_days_off, priority } => {
-            encode_faculty_days_off(input, encoding, *priority, *faculty, *days_to_check, *desired_days_off)
+            encode_faculty_days_off(input, encoding, *priority, *faculty, *days_to_check, *desired_days_off, pins)
         }
         SatCriterion::FacultySameDayOff { faculty, days_to_check, priority } => {
-            encode_faculty_same_day_off(input, encoding, *priority, *faculty, *days_to_check)
+            encode_faculty_same_day_off(input, encoding, *priority, *faculty, *days_to_check, pins)
         }
 
         SatCriterion::FacultyEvenlySpread { faculty, days_to_check, priority } => {
-            encode_faculty_evenly_spread(input, encoding, *priority, *faculty, *days_to_check)
+            encode_faculty_evenly_spread(input, encoding, *priority, *faculty, *days_to_check, pins)
         }
 
         SatCriterion::FacultyNoRoomSwitch { faculty, days_to_check, max_gap_within_cluster, priority } => {
@@ -60,6 +69,7 @@ pub fn encode_criterion(input: &Input, encoding: &mut Encoding, criterion: &SatC
                 *days_to_check,
                 *duration,
                 *max_gap_within_cluster,
+                pins,
             )
         }
 
@@ -82,6 +92,7 @@ pub fn encode_criterion(input: &Input, encoding: &mut Encoding, criterion: &SatC
                 *days_to_check,
                 *max_gap_within_cluster,
                 *priority,
+                pins,
                 |clusters, _day| match direction {
                     IntervalKind::LongCluster => clusters
                         .iter()
@@ -120,7 +131,7 @@ pub(super) fn encode_block_preference(
     pins: &PlacementPins,
 ) {
     let rule = &input.criteria[criterion];
-    let hallpass = encoding.new_hallpass(priority, format!("{} in either half of the term", rule.debug(input)));
+    let start = encoding.clauses.len();
     let mut enumerator = BlockPreferenceEncoder {
         input,
         encoding,
@@ -129,7 +140,9 @@ pub(super) fn encode_block_preference(
         schedule: Schedule::new(input),
         half: SectionBlock::A,
         sections: Vec::new(),
-        clause: vec![hallpass],
+        clause: Vec::new(),
+        hallpass: None,
+        accepted: false,
         uses_rooms: rule.preference_uses_rooms(),
     };
     let sections = rule.get_culpable_sections();
@@ -140,7 +153,14 @@ pub(super) fn encode_block_preference(
             .copied()
             .filter(|&section| half.overlaps(input.block(section)) && !input.sections[section].time_slots.is_empty())
             .collect();
+        enumerator.accepted = false;
+        let before = enumerator.encoding.clauses.len();
         enumerator.enumerate(0, pins);
+        if !enumerator.accepted && enumerator.encoding.clauses.len() > before {
+            enumerator.encoding.clauses.truncate(start);
+            enumerator.encoding.add_clause(vec![enumerator.hallpass.unwrap()]);
+            break;
+        }
     }
 }
 
@@ -154,6 +174,8 @@ struct BlockPreferenceEncoder<'a> {
     sections: Vec<usize>,
     clause: Vec<i32>,
     uses_rooms: bool,
+    accepted: bool,
+    hallpass: Option<i32>,
 }
 
 impl BlockPreferenceEncoder<'_> {
@@ -165,7 +187,17 @@ impl BlockPreferenceEncoder<'_> {
                 .iter()
                 .any(|penalty| penalty.get_priority() == self.priority)
             {
+                let penalty = *self.hallpass.get_or_insert_with(|| {
+                    self.encoding.new_hallpass(
+                        self.priority,
+                        format!("{} in either half of the term", self.rule.debug(self.input)),
+                    )
+                });
+                self.clause.push(penalty);
                 self.encoding.add_clause(self.clause.clone());
+                self.clause.pop();
+            } else {
+                self.accepted = true;
             }
             return;
         };
@@ -202,49 +234,40 @@ impl BlockPreferenceEncoder<'_> {
 // This function creates a hallpass variable and adds clauses to enforce that if
 // both sections are scheduled at conflicting times, the hallpass variable must be
 // true (indicating a violation that is allowed).
-fn encode_conflict(input: &Input, encoding: &mut Encoding, priority: u8, sections: [usize; 2]) -> Result<()> {
-    let [section_a, section_b] = sections;
-
-    // Verify sections exist and make sense
-    if section_a >= input.sections.len() {
-        return err(format!("Section index {} in conflict not found", section_a));
+fn encode_conflict(
+    input: &Input,
+    encoding: &mut Encoding,
+    priority: u8,
+    [a, b]: [usize; 2],
+    pins: &PlacementPins,
+) -> Result<()> {
+    if a == b || a >= input.sections.len() || b >= input.sections.len() {
+        return err(format!("Invalid conflict between sections {a} and {b}"));
     }
-    if section_b >= input.sections.len() {
-        return err(format!("Section index {} in conflict not found", section_b));
-    }
-    if section_a == section_b {
-        return err(format!("Section {} cannot conflict with itself", input.sections[section_a].name));
-    }
-
-    let section_a_name = &input.sections[section_a].name;
-    let section_b_name = &input.sections[section_b].name;
-    let hallpass = encoding.new_hallpass(priority, format!("{} and {} conflict", section_a_name, section_b_name));
-
-    // Check each pair of potentially conflicting time slots
-    for &TimeSlotWithOptionalPriority { time_slot: time_a, .. } in &input.sections[section_a].time_slots {
-        for &TimeSlotWithOptionalPriority { time_slot: time_b, .. } in &input.sections[section_b].time_slots {
-            // Skip if the time slots don't conflict
-            if !input.meetings_overlap(section_a, time_a, section_b, time_b) {
-                continue;
+    let left = slot_choices(input, pins, a);
+    let right = slot_choices(input, pins, b);
+    let mut conflicts = Vec::new();
+    for &x in left.iter().flatten() {
+        for &y in right.iter().flatten() {
+            if input.meetings_overlap(a, x, b, y) {
+                conflicts.push((x, y));
             }
-
-            // Get variables for each section-timeslot pair
-            if !encoding.section_time_vars.contains_key(&(section_a, time_a)) {
-                return err(format!("Missing variable for section {}, time slot {}", section_a, time_a));
-            }
-            if !encoding.section_time_vars.contains_key(&(section_b, time_b)) {
-                return err(format!("Missing variable for section {}, time slot {}", section_b, time_b));
-            }
-
-            let var_a = encoding.section_time_vars[&(section_a, time_a)];
-            let var_b = encoding.section_time_vars[&(section_b, time_b)];
-
-            // Encode: (var_a AND var_b) -> hallpass
-            // Equivalent to: (!var_a OR !var_b OR hallpass)
-            encoding.add_clause(vec![-var_a, -var_b, hallpass]);
         }
     }
-
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    let hallpass =
+        encoding.new_hallpass(priority, format!("{} and {} conflict", input.sections[a].name, input.sections[b].name));
+    if conflicts.len() == left.len() * right.len() {
+        encoding.add_clause(vec![hallpass]);
+    } else {
+        for (x, y) in conflicts {
+            let first = encoding.section_time_vars.get(&(a, x)).ok_or("missing first conflict slot")?;
+            let second = encoding.section_time_vars.get(&(b, y)).ok_or("missing second conflict slot")?;
+            encoding.add_clause(vec![-first, -second, hallpass]);
+        }
+    }
     Ok(())
 }
 
@@ -577,9 +600,7 @@ fn make_section_pattern_vars(
 // constraint group are assigned different time patterns, the hallpass variable must
 // be true (indicating a violation that is allowed).
 fn encode_time_pattern_match(input: &Input, encoding: &mut Encoding, priority: u8, sections: &[usize]) -> Result<()> {
-    // Skip if fewer than 2 sections (constraint is trivially satisfied)
     if sections.len() < 2 {
-        eprintln!("Warning: TimePatternMatch constraint has fewer than 2 sections: {:?}", sections);
         return Ok(());
     }
 
@@ -595,31 +616,21 @@ fn encode_time_pattern_match(input: &Input, encoding: &mut Encoding, priority: u
         sep = " and ";
     }
 
-    let hallpass = encoding.new_hallpass(priority, format!("{} should have the same time pattern", section_names));
-
-    // Create pattern variables (no hallpass involvement at this stage)
-    let pattern_to_var = make_section_pattern_vars(input, encoding, sections)?;
-
-    // If no patterns or only one pattern, constraint is trivially satisfied
-    if pattern_to_var.len() <= 1 {
-        return err(format!(
-            "TimePatternMatch constraint trivial with fewer than 2 patterns for sections: {:?}",
-            sections
-        ));
+    let patterns = sections.iter().flat_map(|&s| &input.sections[s].time_slots).map(|option| {
+        let t = &input.time_slots[option.time_slot];
+        (t.days.len(), t.duration)
+    });
+    if patterns.unique().take(2).count() < 2 {
+        return Ok(());
     }
+    let hallpass = encoding.new_hallpass(priority, format!("{} should have the same time pattern", section_names));
+    let pattern_to_var = make_section_pattern_vars(input, encoding, sections)?;
 
     // Get the list of pattern variables
     let pattern_vars: Vec<i32> = pattern_to_var.values().copied().collect();
 
-    // We need to ensure exactly one pattern variable is true, or the hallpass is true
-    // This is a "exactly one of N" constraint with a hallpass
-
-    // First, ensure at least one pattern is used
-    let mut at_least_one_clause = pattern_vars.clone();
-    at_least_one_clause.push(hallpass);
-    encoding.add_clause(at_least_one_clause);
-
-    // Then, ensure at most one pattern is used (or hallpass is true)
+    // Pinned absences can leave the whole group empty.
+    // Ensure at most one pattern is used (or hallpass is true)
     for i in 0..pattern_vars.len() {
         for j in (i + 1)..pattern_vars.len() {
             // Can't have both pattern i and pattern j without hallpass
@@ -631,49 +642,109 @@ fn encode_time_pattern_match(input: &Input, encoding: &mut Encoding, priority: u
     Ok(())
 }
 
-// Encode a faculty days off constraint
-//
-// A faculty days off constraint specifies that a faculty member should have a
-// specific number of days without classes. This function creates a hallpass variable
-// and adds clauses to enforce that if the faculty member's schedule doesn't have
-// the desired number of days off, the hallpass variable must be true.
+// Generate links only when a choice can change the count. A fixed
+// violation still costs one unit at its original priority.
+fn encode_table<T, Links>(
+    encoding: &mut Encoding,
+    priority: u8,
+    rows: Vec<(T, usize)>,
+    describe: impl Fn(usize) -> String,
+    make_links: impl FnOnce(&mut Encoding) -> Result<Links>,
+    forbid: impl Fn(&Links, &T) -> Vec<i32>,
+) -> Result<()> {
+    let Some(min) = rows.iter().map(|r| r.1).min() else { return Ok(()) };
+    let max = rows.iter().map(|r| r.1).max().unwrap();
+    let penalties: Vec<_> = (1..=max).map(|n| encoding.new_hallpass(priority, describe(n))).collect();
+    for &penalty in &penalties[..min] {
+        encoding.add_clause(vec![penalty]);
+    }
+    if min == max {
+        return Ok(());
+    }
+    let links = make_links(encoding)?;
+    for (pattern, count) in rows {
+        if count == min {
+            continue;
+        }
+        let mut clause = forbid(&links, &pattern);
+        for &penalty in &penalties[min..count] {
+            clause.push(penalty);
+            encoding.add_clause(clause.clone());
+            clause.pop();
+        }
+    }
+    Ok(())
+}
+
+fn slot_choices(input: &Input, pins: &PlacementPins, section: usize) -> Vec<Option<usize>> {
+    if let Some(&(slot, _)) = pins.get(&section) {
+        return vec![slot];
+    }
+    let options = &input.sections[section].time_slots;
+    if options.is_empty() {
+        return vec![None];
+    }
+    options.iter().map(|option| Some(option.time_slot)).collect()
+}
+
+// At most 128 distinct unions. Include choices outside the checked days
+// and pinned absences, both of which contribute an empty mask.
+fn day_masks(input: &Input, pins: &PlacementPins, faculty: usize, days: Days) -> BTreeSet<u8> {
+    let mut masks = BTreeSet::from([0]);
+    for &section in &input.faculty[faculty].sections {
+        let choices: BTreeSet<_> = slot_choices(input, pins, section)
+            .into_iter()
+            .map(|slot| slot.map_or(0, |t| input.time_slots[t].days.days & days.days))
+            .collect();
+        masks = masks.iter().flat_map(|&m| choices.iter().map(move |&c| m | c)).collect();
+    }
+    masks
+}
+
+fn forbid_days(vars: &HashMap<u8, i32>, mask: u8) -> Vec<i32> {
+    vars.iter().map(|(&day, &var)| if mask & (1 << day) == 0 { var } else { -var }).collect()
+}
+
 fn encode_faculty_same_day_off(
     input: &Input,
     encoding: &mut Encoding,
     priority: u8,
     faculty: [usize; 2],
-    days_to_check: Days,
+    days: Days,
+    pins: &PlacementPins,
 ) -> Result<()> {
-    if faculty[0] == faculty[1]
-        || days_to_check.len() < 2
-        || faculty.iter().any(|&f| input.faculty.get(f).is_none_or(|f| f.sections.is_empty()))
-    {
-        return err("shared day off requires two faculty with schedulable sections and at least two checked days");
+    if faculty[0] == faculty[1] || faculty.iter().any(|&f| f >= input.faculty.len()) {
+        return err("invalid shared day off faculty");
     }
-    let first = make_faculty_day_vars(input, encoding, faculty[0], &days_to_check)?;
-    let second = make_faculty_day_vars(input, encoding, faculty[1], &days_to_check)?;
-    let vars: Vec<i32> =
-        days_to_check.into_iter().map(|d| first[&d]).chain(days_to_check.into_iter().map(|d| second[&d])).collect();
-    let hallpass = encoding.new_hallpass(
-        priority,
-        format!(
-            "{} wants exactly one representative day off, the same as {}",
-            input.faculty[faculty[0]].name, input.faculty[faculty[1]].name
-        ),
-    );
-    let n = days_to_check.len();
-    let mask = (1_usize << n) - 1;
-    for pattern in 0_usize..1 << (2 * n) {
-        let a = pattern & mask;
-        let b = pattern >> n;
-        if a == b && a.count_ones() as usize + 1 == n {
-            continue;
+    let [first, second] = faculty.map(|f| day_masks(input, pins, f, days));
+    let mut rows = Vec::new();
+    for a in first {
+        for &b in &second {
+            rows.push(((a, b), usize::from(a != b || a.count_ones() as usize + 1 != days.len())));
         }
-        let mut clause = vec![hallpass];
-        clause.extend(vars.iter().enumerate().map(|(bit, &var)| if pattern & (1 << bit) == 0 { var } else { -var }));
-        encoding.add_clause(clause);
     }
-    Ok(())
+    encode_table(
+        encoding,
+        priority,
+        rows,
+        |_| {
+            format!(
+                "{} wants exactly one representative day off, the same as {}",
+                input.faculty[faculty[0]].name, input.faculty[faculty[1]].name
+            )
+        },
+        |e| {
+            Ok((
+                make_faculty_day_vars(input, e, faculty[0], &days)?,
+                make_faculty_day_vars(input, e, faculty[1], &days)?,
+            ))
+        },
+        |(first, second), &(a, b)| {
+            let mut clause = forbid_days(first, a);
+            clause.extend(forbid_days(second, b));
+            clause
+        },
+    )
 }
 
 fn encode_faculty_days_off(
@@ -681,83 +752,23 @@ fn encode_faculty_days_off(
     encoding: &mut Encoding,
     priority: u8,
     faculty: usize,
-    days_to_check: Days,
-    desired_days_off: usize,
+    days: Days,
+    desired: usize,
+    pins: &PlacementPins,
 ) -> Result<()> {
-    // Add the problem to the encoding
-    let faculty_name = &input.faculty[faculty].name;
-    let days_suffix = if desired_days_off == 1 { "" } else { "s" };
-    let hallpass =
-        encoding.new_hallpass(priority, format!("{} wants {} day{} off", faculty_name, desired_days_off, days_suffix));
-
-    // Validate inputs
-    if faculty >= input.faculty.len() {
-        return err(format!("Faculty index {} not found in input", faculty));
-    }
-    if input.faculty[faculty].sections.len() <= 1 {
-        return err(format!(
-            "Faculty {} must have multiple sections with a days off constraint",
-            input.faculty[faculty].name
-        ));
-    }
-    if days_to_check.is_empty() {
-        return err(format!("Empty days_to_check for faculty {}", input.faculty[faculty].name));
-    }
-    if desired_days_off > days_to_check.len() {
-        return err(format!(
-            "Desired days off {} exceeds possible days {} for faculty {}",
-            desired_days_off,
-            days_to_check.len(),
-            input.faculty[faculty].name
-        ));
-    }
-
-    // Get day auxiliary variables: day -> variable
-    let day_to_var = make_faculty_day_vars(input, encoding, faculty, &days_to_check)?;
-    let days_list: Vec<u8> = days_to_check.into_iter().collect();
-
-    // Generate a truth table of all possible day combinations
-    // For n days, there are 2^n possible combinations
-    let num_days = days_list.len();
-    let num_combinations = 1 << num_days;
-
-    // Iterate through all possible combinations
-    for combo_idx in 0..num_combinations {
-        // Convert the index to a binary pattern of days
-        // For example, with 3 days, combo_idx=5 (binary 101) means
-        // days[0] is scheduled, days[1] is not scheduled, days[2] is scheduled
-        let mut day_pattern = Vec::with_capacity(num_days);
-        for i in 0..num_days {
-            day_pattern.push(((combo_idx >> i) & 1) == 1);
-        }
-
-        // Count days off in this pattern
-        let days_off = day_pattern.iter().filter(|&&is_scheduled| !is_scheduled).count();
-
-        // If this pattern has the correct number of days off, we're good
-        if days_off == desired_days_off {
-            continue;
-        }
-
-        // Encode that this pattern should not happen without a hallpass
-        let mut clause = vec![hallpass];
-        for i in 0..num_days {
-            let day = days_list[i];
-            let var = day_to_var[&day];
-
-            // If the day is scheduled in this pattern, add -var to forbid it
-            // If the day is not scheduled in this pattern, add var to forbid it
-            if day_pattern[i] {
-                clause.push(-var);
-            } else {
-                clause.push(var);
-            }
-        }
-
-        encoding.add_clause(clause);
-    }
-
-    Ok(())
+    let owner = input.faculty.get(faculty).ok_or("invalid days off faculty")?;
+    let rows = day_masks(input, pins, faculty, days)
+        .into_iter()
+        .map(|mask| (mask, usize::from(days.len() - mask.count_ones() as usize != desired)))
+        .collect();
+    encode_table(
+        encoding,
+        priority,
+        rows,
+        |_| format!("{} wants {} days off", owner.name, desired),
+        |e| make_faculty_day_vars(input, e, faculty, &days),
+        |links, &mask| forbid_days(links, mask),
+    )
 }
 
 // Create variables that represent whether a faculty member teaches on specific days.
@@ -949,266 +960,75 @@ fn get_time_slot_clusters(
     Ok(clusters)
 }
 
-// Represents a possible schedule pattern for a faculty member on a specific day
-pub struct FacultyDayPattern {
-    // The day of the week (0-6)
-    pub day: u8,
-
-    // The time slots for this pattern, each with a flag indicating if it's used
-    pub time_slots: Vec<(usize, bool)>,
-
-    // The resulting teaching clusters (start_time, end_time)
-    pub clusters: Vec<(Time, Time)>,
-}
-
-// Generate all possible faculty teaching patterns with day-specific time clusters.
-//
-// For each day in days_to_check, this function identifies possible combinations
-// of time slots that could be assigned to the faculty on that day, along with
-// the resulting time clusters for each combination.
-//
-// Returns a list of (day, pattern, clusters) tuples where:
-// - day: A specific day from days_to_check
-// - pattern: A list of (time_slot, is_used) pairs for the relevant time slots
-// - clusters: A list of (start_time, end_time) tuples representing teaching clusters
-fn get_faculty_day_patterns(
-    input: &Input,
-    faculty: usize,
-    days_to_check: Days,
-    max_gap_within_cluster: Duration,
-    faculty_time_slot_vars: &HashMap<usize, i32>,
-) -> Result<Vec<FacultyDayPattern>> {
-    // Validate inputs
-    if faculty >= input.faculty.len() {
-        return err(format!("Faculty index {} out of bounds", faculty));
-    }
-    if days_to_check.is_empty() {
-        return err(format!("Empty days_to_check for faculty {}", input.faculty[faculty].name));
-    }
-    if input.faculty[faculty].sections.len() <= 1 {
-        return err(format!(
-            "Faculty {} must have multiple sections for cluster constraints",
-            input.faculty[faculty].name
-        ));
-    }
-
-    let mut result = Vec::new();
-
-    // Get all potential time slots for this faculty across all relevant days
-    let potential_time_slots: HashSet<usize> = faculty_time_slot_vars.keys().cloned().collect();
-
-    // Create a mapping of sections to their possible time slots
-    let mut section_to_time_slots: HashMap<usize, Vec<usize>> = HashMap::new();
+// Project each section onto one day before combining choices. The empty
+// day must participate when deciding whether a penalty is unavoidable.
+fn day_patterns(input: &Input, pins: &PlacementPins, faculty: usize, day: u8) -> BTreeSet<Vec<usize>> {
+    let mut patterns = BTreeSet::from([Vec::new()]);
     for &section in &input.faculty[faculty].sections {
-        let time_slots: Vec<usize> = input.sections[section]
-            .time_slots
-            .iter()
-            .map(|ts| ts.time_slot)
-            .filter(|&ts| potential_time_slots.contains(&ts))
+        let choices: BTreeSet<_> = slot_choices(input, pins, section)
+            .into_iter()
+            .map(|slot| slot.filter(|&t| input.time_slots[t].days.contains(day)))
             .collect();
-
-        if !time_slots.is_empty() {
-            section_to_time_slots.insert(section, time_slots);
-        }
-    }
-
-    // Process each day
-    for day in days_to_check.into_iter() {
-        // Get time slots that could be used on this day
-        let day_time_slots: Vec<usize> =
-            potential_time_slots.iter().filter(|&&ts| input.time_slots[ts].days.contains(day)).cloned().collect();
-
-        if day_time_slots.is_empty() {
-            continue;
-        }
-
-        // For this day, we'll generate all possible combinations of time slots being used/unused
-        // Start with all time slots unused
-        let mut pattern = Vec::new();
-        for &ts in &day_time_slots {
-            pattern.push((ts, false));
-        }
-
-        // Function to recursively generate all possible patterns
-        fn generate_patterns(
-            input: &Input,
-            pattern: &mut Vec<(usize, bool)>,
-            index: usize,
-            day: u8,
-            max_gap: Duration,
-            result: &mut Vec<FacultyDayPattern>,
-        ) -> Result<()> {
-            if index >= pattern.len() {
-                // We have a complete pattern
-                // Extract the used time slots
-                let used_time_slots: Vec<usize> =
-                    pattern.iter().filter_map(|&(ts, used)| if used { Some(ts) } else { None }).collect();
-
-                // Skip if no time slots are used
-                if used_time_slots.is_empty() {
-                    return Ok(());
-                }
-
-                // Check if this is a valid pattern (no time conflicts)
-                let mut is_valid = true;
-                'outer: for i in 0..used_time_slots.len() {
-                    for j in (i + 1)..used_time_slots.len() {
-                        if input.time_slot_conflicts[used_time_slots[i]][used_time_slots[j]] {
-                            is_valid = false;
-                            break 'outer;
-                        }
+        let mut next = BTreeSet::new();
+        for slots in patterns {
+            for &choice in &choices {
+                let mut selected = slots.clone();
+                if let Some(t) = choice {
+                    if slots.iter().any(|&other| input.time_slot_conflicts[t][other]) {
+                        continue;
                     }
+                    let Err(index) = slots.binary_search(&t) else { continue };
+                    selected.insert(index, t);
                 }
-
-                if !is_valid {
-                    return Ok(());
-                }
-
-                // Get the clusters for this pattern
-                let clusters = get_time_slot_clusters(input, &used_time_slots, day, max_gap)?;
-
-                // Add to result
-                result.push(FacultyDayPattern { day, time_slots: pattern.clone(), clusters });
-                return Ok(());
+                next.insert(selected);
             }
-
-            // Try with this time slot unused
-            pattern[index].1 = false;
-            generate_patterns(input, pattern, index + 1, day, max_gap, result)?;
-
-            // Try with this time slot used
-            pattern[index].1 = true;
-            generate_patterns(input, pattern, index + 1, day, max_gap, result)?;
-
-            Ok(())
         }
-
-        // Generate patterns for this day
-        generate_patterns(input, &mut pattern, 0, day, max_gap_within_cluster, &mut result)?;
+        patterns = next;
     }
-
-    Ok(result)
+    patterns
 }
 
-// Helper function for encoding faculty cluster constraints.
-//
-// This function handles the common structure of faculty cluster constraints,
-// using callback functions to determine violations based on specific criteria
-// and generate appropriate descriptions.
-pub fn encode_faculty_cluster_helper(
+fn encode_faculty_cluster_helper(
     input: &Input,
     encoding: &mut Encoding,
     faculty: usize,
     days_to_check: Days,
     max_gap_within_cluster: Duration,
     priority: u8,
+    pins: &PlacementPins,
     violation_counter: impl Fn(&[(Time, Time)], u8) -> usize,
     description_generator: impl Fn(usize, u8) -> String,
 ) -> Result<()> {
-    // Validate inputs
-    if faculty >= input.faculty.len() {
-        return err(format!("Faculty index {} out of bounds", faculty));
-    }
-    if days_to_check.is_empty() {
-        return err(format!("Empty days_to_check for faculty {}", input.faculty[faculty].name));
-    }
-    if input.faculty[faculty].sections.len() <= 1 {
-        return err(format!(
-            "Faculty {} must have multiple sections for cluster constraints",
-            input.faculty[faculty].name
-        ));
-    }
-
-    // Create faculty time slot variables for each day
-    let faculty_time_slot_vars = make_faculty_time_slot_vars(input, encoding, faculty, days_to_check)?;
-
-    // Skip if no time slots are available for this faculty
-    if faculty_time_slot_vars.is_empty() {
-        return Ok(());
-    }
-
-    // Dictionary to store hallpass variables: (day, violation_number) -> hallpass_var
-    let mut hallpass_vars: HashMap<(u8, usize), i32> = HashMap::new();
-
-    // Local helper function to get or create hallpass variables
-    fn get_or_create_hallpass(
-        encoding: &mut Encoding,
-        hallpass_vars: &mut HashMap<(u8, usize), i32>,
-        day: u8,
-        n: usize,
-        priority: u8,
-        faculty_name: &str,
-        description_generator: &impl Fn(usize, u8) -> String,
-    ) -> i32 {
-        if let Some(&var) = hallpass_vars.get(&(day, n)) {
-            return var;
+    let owner = input.faculty.get(faculty).ok_or("invalid cluster faculty")?;
+    let mut vars = None;
+    for day in days_to_check {
+        let mut rows = Vec::new();
+        for slots in day_patterns(input, pins, faculty, day) {
+            let clusters = get_time_slot_clusters(input, &slots, day, max_gap_within_cluster)?;
+            rows.push((slots, violation_counter(&clusters, day)));
         }
-
-        let description = description_generator(n, day);
-        let hallpass = encoding.new_hallpass(priority, format!("{} {}", faculty_name, description));
-
-        hallpass_vars.insert((day, n), hallpass);
-        hallpass
+        encode_table(
+            encoding,
+            priority,
+            rows,
+            |n| format!("{} {}", owner.name, description_generator(n, day)),
+            |e| {
+                if vars.is_none() {
+                    vars = Some(make_faculty_time_slot_vars(input, e, faculty, days_to_check)?);
+                }
+                Ok(vars
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .filter(|(slot, _)| input.time_slots[**slot].days.contains(day))
+                    .map(|(&slot, &var)| (slot, var))
+                    .collect::<Vec<_>>())
+            },
+            |links, slots| {
+                links.iter().map(|&(slot, var)| if slots.binary_search(&slot).is_ok() { -var } else { var }).collect()
+            },
+        )?;
     }
-
-    // Get all potential day patterns with clusters
-    let day_patterns =
-        get_faculty_day_patterns(input, faculty, days_to_check, max_gap_within_cluster, &faculty_time_slot_vars)?;
-
-    // Process each day pattern
-    for FacultyDayPattern { day, time_slots: pattern, clusters } in day_patterns {
-        // Use the provided callback to determine violations
-        let violation_count = violation_counter(&clusters, day);
-
-        // Skip if no violations in this pattern
-        if violation_count == 0 {
-            continue;
-        }
-
-        // Build the base clause (the pattern literals)
-        let mut base_clause = Vec::new();
-
-        // For each (time_slot, is_used) pair in the pattern
-        for &(time_slot, is_used) in &pattern {
-            // Skip if this time slot isn't relevant to this faculty on this day
-            if !faculty_time_slot_vars.contains_key(&time_slot) {
-                continue;
-            }
-
-            let var = faculty_time_slot_vars[&time_slot];
-
-            // Add the appropriate literal to the base clause
-            if is_used {
-                // If the time slot is used in this pattern, add !var to clause
-                base_clause.push(-var);
-            } else {
-                // If the time slot is not used in this pattern, add var to clause
-                base_clause.push(var);
-            }
-        }
-
-        // For each violation in this pattern, create a clause
-        for i in 1..=violation_count {
-            // Get the appropriate hallpass variable
-            let hallpass = get_or_create_hallpass(
-                encoding,
-                &mut hallpass_vars,
-                day,
-                i,
-                priority,
-                &input.faculty[faculty].name,
-                &description_generator,
-            );
-
-            // Create a clause with the base literals plus this hallpass
-            let mut clause = base_clause.clone();
-            clause.push(hallpass);
-
-            // Add the clause to the encoding
-            encoding.add_clause(clause);
-        }
-    }
-
     Ok(())
 }
 
@@ -1230,7 +1050,7 @@ impl DaysExt for Days {
 // A faculty cluster too short constraint specifies that a faculty member should not
 // have continuous teaching blocks (clusters) that are shorter than a specified duration.
 // The first "too short" cluster per day is allowed without penalty.
-pub fn encode_faculty_cluster_too_short(
+fn encode_faculty_cluster_too_short(
     input: &Input,
     encoding: &mut Encoding,
     priority: u8,
@@ -1238,6 +1058,7 @@ pub fn encode_faculty_cluster_too_short(
     days_to_check: Days,
     min_duration: Duration,
     max_gap_within_cluster: Duration,
+    pins: &PlacementPins,
 ) -> Result<()> {
     // Validate specific inputs for this constraint type
     if min_duration.minutes == 0 {
@@ -1284,6 +1105,7 @@ pub fn encode_faculty_cluster_too_short(
         days_to_check,
         max_gap_within_cluster,
         priority,
+        pins,
         count_too_short_clusters,
         generate_too_short_description,
     )
@@ -1291,161 +1113,6 @@ pub fn encode_faculty_cluster_too_short(
 
 fn count_clusters_shorter_than(clusters: &[(Time, Time)], min_duration: Duration) -> usize {
     clusters.iter().filter(|&&(start_time, end_time)| end_time - start_time < min_duration).count().saturating_sub(1)
-}
-
-// Generate all possible valid time slot combinations for a faculty member.
-fn get_faculty_time_slot_combos(
-    input: &Input,
-    faculty: usize,
-    days_to_check: Days,
-) -> Result<Vec<Vec<(usize, usize)>>> {
-    // Validate inputs
-    if faculty >= input.faculty.len() {
-        return err(format!("Faculty index {} not found in input", faculty));
-    }
-
-    let faculty_sections = &input.faculty[faculty].sections;
-    if faculty_sections.is_empty() {
-        return err(format!("No sections found for faculty {}", input.faculty[faculty].name));
-    }
-
-    // Get time slots for each section
-    let mut section_time_slots: Vec<Vec<(usize, usize)>> = Vec::new();
-
-    for &section in faculty_sections {
-        if section >= input.sections.len() {
-            return err(format!("Section index {} out of bounds", section));
-        }
-
-        let section_obj = &input.sections[section];
-        if section_obj.time_slots.is_empty() {
-            return err(format!("No time slots available for section {}", section_obj.name));
-        }
-
-        // Filter for time slots that include at least one day from days_to_check
-        let mut valid_time_slots = Vec::new();
-        for &TimeSlotWithOptionalPriority { time_slot, .. } in &section_obj.time_slots {
-            let time_slot_obj = &input.time_slots[time_slot];
-
-            // Check if this time slot meets on any of the days we're checking
-            let meets_on_day_to_check = days_to_check.into_iter().any(|day| time_slot_obj.days.contains(day));
-
-            if meets_on_day_to_check {
-                valid_time_slots.push((section, time_slot));
-            }
-        }
-
-        // Only add to section_time_slots if there are valid time slots
-        if !valid_time_slots.is_empty() {
-            section_time_slots.push(valid_time_slots);
-        }
-    }
-
-    // This constraint should not exist if there is nothing to do
-    if section_time_slots.is_empty() {
-        return err(format!("No valid time slots for faculty {}", input.faculty[faculty].name));
-    }
-
-    // Generate all possible combinations using itertools::Itertools
-    let mut valid_combinations = Vec::new();
-
-    for combo in section_time_slots.into_iter().multi_cartesian_product() {
-        // Check if this combination has any conflicts
-        let mut has_conflict = false;
-
-        // Check each pair of time slots for conflicts
-        for i in 0..combo.len() {
-            for j in (i + 1)..combo.len() {
-                // Extract the time slot indices from the pairs
-                let (section_i, time_slot_i) = combo[i];
-                let (section_j, time_slot_j) = combo[j];
-
-                if input.meetings_overlap(section_i, time_slot_i, section_j, time_slot_j) {
-                    has_conflict = true;
-                    break;
-                }
-            }
-
-            if has_conflict {
-                break;
-            }
-        }
-
-        // If no conflicts, add this combination
-        if !has_conflict {
-            valid_combinations.push(combo);
-        }
-    }
-
-    Ok(valid_combinations)
-}
-
-fn get_unique_section_day_patterns(
-    input: &Input,
-    faculty: usize,
-    section_day_pairs: &[(usize, u8)],
-    days_to_check: Days,
-) -> Result<Vec<Vec<bool>>> {
-    // Generate all valid time slot combinations for this faculty
-    let all_combos = get_faculty_time_slot_combos(input, faculty, days_to_check)?;
-
-    // If no valid combinations, return an empty list
-    if all_combos.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Group the section-day pairs by section for faster lookup
-    let mut section_days: HashMap<usize, Vec<(usize, u8)>> = HashMap::new();
-    for (idx, &(section, day)) in section_day_pairs.iter().enumerate() {
-        section_days.entry(section).or_default().push((idx, day));
-    }
-
-    // Track unique patterns using a HashSet of Vecs
-    let mut unique_patterns = HashSet::new();
-
-    // Process each combination
-    for combo in all_combos {
-        // Create a result array filled with False initially
-        let mut result = vec![false; section_day_pairs.len()];
-
-        // Create section to timeslot mapping for this combo
-        let mut section_to_timeslot = HashMap::new();
-        for &(section, time_slot) in &combo {
-            section_to_timeslot.insert(section, time_slot);
-        }
-
-        // Check if all required sections are in this combo
-        if !section_days.keys().all(|k| section_to_timeslot.contains_key(k)) {
-            continue;
-        }
-
-        // Process each section in the combination
-        for (&section, section_day_indices) in &section_days {
-            let time_slot = section_to_timeslot[&section];
-
-            // Get the time slot's days once for each section
-            if time_slot >= input.time_slots.len() {
-                // Skip this combo if a time slot is out of bounds
-                return err(format!("Time slot index {} out of bounds", time_slot));
-            }
-
-            let time_slot_days = &input.time_slots[time_slot].days;
-
-            // Check each day for this section and update the result
-            for &(idx, day) in section_day_indices {
-                result[idx] = time_slot_days.contains(day);
-            }
-        }
-
-        // Convert to a tuple for hashability
-        let pattern_tuple = result.clone();
-
-        // Add this pattern to the unique set
-        unique_patterns.insert(pattern_tuple);
-    }
-
-    // Return the unique patterns
-    Ok(unique_patterns.into_iter().collect())
 }
 
 // Create variables that represent when a faculty member's sections are scheduled on specific days.
@@ -1516,94 +1183,58 @@ fn make_faculty_section_day_vars(
     Ok(section_day_to_var)
 }
 
-// Encode a faculty evenly spread constraint.
-//
-// A faculty evenly spread constraint specifies that a faculty member's classes
-// should be evenly distributed across days with classes. This function creates
-// a hallpass variable and adds clauses to enforce that if the faculty member's
-// schedule isn't evenly spread, the hallpass variable must be true.
-pub fn encode_faculty_evenly_spread(
+fn encode_faculty_evenly_spread(
     input: &Input,
     encoding: &mut Encoding,
     priority: u8,
     faculty: usize,
-    days_to_check: Days,
+    days: Days,
+    pins: &PlacementPins,
 ) -> Result<()> {
-    // Add the problem to the encoding
-    let faculty_name = &input.faculty[faculty].name;
-    let hallpass =
-        encoding.new_hallpass(priority, format!("{} wants sections evenly spread across days", faculty_name));
-
-    // Validate inputs
-    if faculty >= input.faculty.len() {
-        return err(format!("Faculty index {} not found in input", faculty));
+    let owner = input.faculty.get(faculty).ok_or("invalid even spread faculty")?;
+    if owner.sections.len() < 3 || days.len() < 2 {
+        return Ok(());
     }
-    if days_to_check.len() <= 1 {
-        return err(format!(
-            "Need at least two days to spread out classes for faculty {}",
-            input.faculty[faculty].name
-        ));
-    }
-    if input.faculty[faculty].sections.len() <= 3 {
-        return err(format!(
-            "Faculty {} must have >3 sections to use evenly spread constraint",
-            input.faculty[faculty].name
-        ));
-    }
-
-    // Get section-day variables
-    let section_day_to_var = make_faculty_section_day_vars(input, encoding, faculty, days_to_check)?;
-    let section_day_list: Vec<(usize, u8)> = section_day_to_var.keys().cloned().collect();
-
-    // Get all possible section-day combinations
-    let patterns = get_unique_section_day_patterns(input, faculty, &section_day_list, days_to_check)?;
-
-    // Iterate through all patterns
-    for combo in patterns {
-        // Track scheduled days and section counts
-        let mut scheduled_days: HashMap<u8, usize> = HashMap::new();
-
-        for (is_scheduled, (_section, day)) in combo.iter().zip(section_day_list.iter()) {
-            if *is_scheduled {
-                *scheduled_days.entry(*day).or_insert(0) += 1;
+    // Collapse different starts with identical checked days. A section
+    // entirely outside the mask contributes zero, just like a pinned absence.
+    let choices = owner.sections.iter().map(|&section| {
+        slot_choices(input, pins, section)
+            .into_iter()
+            .map(|slot| slot.map_or(0, |t| input.time_slots[t].days.days & days.days))
+            .unique()
+            .collect::<Vec<_>>()
+    });
+    let mut rows = Vec::new();
+    for masks in choices.multi_cartesian_product() {
+        let mut min = usize::MAX;
+        let mut max = 0;
+        for day in days {
+            let count = masks.iter().filter(|&&m| m & (1 << day) != 0).count();
+            if count > 0 {
+                min = min.min(count);
+                max = max.max(count);
             }
         }
-
-        // Skip if no days are scheduled
-        if scheduled_days.is_empty() {
-            continue;
-        }
-
-        // Check if distribution is uneven
-        let mut min_sections = usize::MAX;
-        let mut max_sections = 0;
-
-        for &count in scheduled_days.values() {
-            min_sections = std::cmp::min(min_sections, count);
-            max_sections = std::cmp::max(max_sections, count);
-        }
-
-        // If the spread is good (difference <= 1), skip this pattern
-        if max_sections - min_sections <= 1 {
-            continue;
-        }
-
-        // Encode that this pattern should not happen without a hallpass
-        let mut clause = vec![hallpass];
-
-        for (is_scheduled, key) in combo.iter().zip(section_day_list.iter()) {
-            let var = section_day_to_var[key];
-            if *is_scheduled {
-                clause.push(-var);
-            } else {
-                clause.push(var);
-            }
-        }
-
-        encoding.add_clause(clause);
+        rows.push((masks, usize::from(max.saturating_sub(min) > 1)));
     }
-
-    Ok(())
+    encode_table(
+        encoding,
+        priority,
+        rows,
+        |_| format!("{} wants sections evenly spread across days", owner.name),
+        |e| make_faculty_section_day_vars(input, e, faculty, days),
+        |links, masks| {
+            let mut clause = Vec::new();
+            for (&section, &mask) in owner.sections.iter().zip(masks) {
+                for day in days {
+                    if let Some(&var) = links.get(&(section, day)) {
+                        clause.push(if mask & (1 << day) == 0 { var } else { -var });
+                    }
+                }
+            }
+            clause
+        },
+    )
 }
 
 // Create variables that represent if a faculty is teaching in a specific room at a specific time.
@@ -2156,6 +1787,61 @@ fn encode_faculty_too_many_rooms(
 mod tests {
     use super::*;
     use crate::input::{Faculty, Room, Section, Time, TimeSlot, TimeSlotWithOptionalPriority};
+    use crate::shared_day_off_tests::owned_input;
+
+    #[test]
+    fn constant_day_tables_need_no_links_and_preserve_unavoidable_cost() {
+        let input = owned_input();
+        let days = Days::parse("MT").unwrap();
+        for (slot, cost) in [(Some(0), 0), (Some(1), 1), (None, 0)] {
+            let pins = PlacementPins::from([(0, (Some(0), None)), (1, (slot, None))]);
+            let mut encoding = Encoding::new();
+            encode_faculty_days_off(&input, &mut encoding, 10, 0, days, 1, &pins).unwrap();
+            assert!(encoding.faculty_day_vars.is_empty());
+            assert_eq!(encoding.last_var, cost);
+            assert_eq!(encoding.clauses, if cost == 1 { vec![vec![1]] } else { vec![] });
+        }
+    }
+
+    #[test]
+    fn trivial_intervals_patterns_and_conflicts_allocate_nothing() {
+        let input = owned_input();
+        let mut encoding = Encoding::new();
+        let pins = PlacementPins::from([(0, (None, None))]);
+        encode_faculty_cluster_too_short(
+            &input,
+            &mut encoding,
+            10,
+            0,
+            Days::parse("MT").unwrap(),
+            Duration::new(90),
+            Duration::new(50),
+            &pins,
+        )
+        .unwrap();
+        encode_conflict(&input, &mut encoding, 1, [0, 1], &pins).unwrap();
+        encode_time_pattern_match(&input, &mut encoding, 10, &[0, 1]).unwrap();
+        assert!(encoding.hallpass_order.is_empty());
+        assert_eq!(encoding.last_var, 0);
+        assert!(encoding.clauses.is_empty());
+    }
+
+    #[test]
+    fn three_sections_can_have_a_three_to_one_split() {
+        let mut input = owned_input();
+        input.faculty[0].sections.push(2);
+        input.time_slots[0].days = Days::parse("MT").unwrap();
+        for (i, slot) in input.time_slots.iter_mut().enumerate().skip(1) {
+            slot.days = Days::parse("M").unwrap();
+            slot.start_time = Time::new(540 + 60 * i as u16);
+        }
+        for (last, cost) in [(Some(2), 1), (None, 0)] {
+            let pins = PlacementPins::from([(0, (Some(0), None)), (1, (Some(1), None)), (2, (last, None))]);
+            let mut encoding = Encoding::new();
+            encode_faculty_evenly_spread(&input, &mut encoding, 10, 0, Days::parse("MT").unwrap(), &pins).unwrap();
+            assert_eq!(encoding.last_var, cost);
+        }
+    }
 
     fn section(name: &str, time_slot: usize, rooms: &[usize]) -> Section {
         Section {

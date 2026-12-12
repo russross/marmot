@@ -6,9 +6,10 @@ import { InspectionIndex, type Inspection, type Query, type Scope } from "./insp
 import { Draft, type DraftEntry, type DraftPreview, type PlacementDraftEntry, type PlacementEdit, type WriteResult } from "./draft";
 import { identity, refOf, sameInput, type InputRef, type InputValue, type InputWrite } from "./inputs";
 import { encodePolicyChanges, type PolicyChange, type PolicyReview, type PolicyState } from "./policy";
-import { RpcError, Transport } from "./transport";
+import { type LoginStorage, RpcError, Transport } from "./transport";
 
 export type { PolicyChange, PolicyReview, PolicyScope, PolicyState } from "./policy";
+export { sectionDetails } from "./section";
 export { inputKinds, inputLabel } from "./inputs";
 export type { InputKind, InputPatch, InputRef, InputValue, InputWrite } from "./inputs";
 export type { DraftEntry, DraftPreview, PlacementDraftEntry, PlacementEdit, WriteResult } from "./draft";
@@ -57,13 +58,13 @@ export interface Credentials {
 }
 
 /** Open a synchronized term session with a local input draft. */
-export async function connect(endpoint: string, options: { signal?: AbortSignal; credentials?: Credentials } = {}): Promise<Session> {
+export async function connect(endpoint: string, options: { signal?: AbortSignal; credentials?: Credentials; remember?: LoginStorage } = {}): Promise<Session> {
     wasm ??= init().catch((error: unknown) => {
         wasm = undefined;
         throw error;
     });
     await wasm;
-    return ClientSession.open(endpoint, options.signal, options.credentials);
+    return ClientSession.open(endpoint, options.signal, options.credentials, options.remember);
 }
 
 export type CommitPreview =
@@ -134,6 +135,8 @@ export interface SolveStatus {
 }
 
 export interface Session {
+    readonly account: string | null;
+    readonly actingRole: "college-admin" | undefined;
     readonly scope: Scope;
     readonly connection: ConnectionState;
     summary(): Summary;
@@ -164,6 +167,7 @@ export interface Session {
     refresh(ref?: InputRef): Promise<readonly DraftEntry[]>;
     commit(): Promise<WriteResult>;
     rollback(ref?: InputRef): void;
+    logout(): Promise<void>;
     close(): void;
 }
 
@@ -174,7 +178,7 @@ class ClientSession implements Session {
     private readonly views = new Set<() => void>();
     private selected: Scope = { level: "college" };
     private state: ConnectionState = { phase: "ready" };
-    private actor: string | undefined;
+    private verifiedAccount: string | undefined;
     private publishedRoot: string;
     private draft: Draft | null = null;
     private readonly placementReviews = new WeakMap<PlacementReview, {
@@ -193,33 +197,33 @@ class ClientSession implements Session {
         private readonly abort: AbortController,
         private readonly transport: Transport,
         private readonly cache: Cache,
-        private readonly identity?: Pick<Credentials, "actingRole"> & { token: Uint8Array },
     ) {
         this.publishedRoot = cache.root();
         this.data.apply(JSON.parse(cache.entries()) as Delta[]);
         this.index = new InspectionIndex(this.data);
     }
 
-    static async open(endpoint: string, signal?: AbortSignal, credentials?: Credentials): Promise<Session> {
+    static async open(endpoint: string, signal?: AbortSignal, credentials?: Credentials, remember?: LoginStorage): Promise<Session> {
         const abort = new AbortController();
-        const transport = new Transport(endpoint, abort.signal);
+        const transport = new Transport(endpoint, abort.signal, remember);
         const cancel = () => abort.abort();
         signal?.throwIfAborted();
         signal?.addEventListener("abort", cancel, { once: true });
         let cache: Cache | undefined;
-        let token: Uint8Array | undefined;
         try {
             if (credentials) {
-                token = decode_session(await transport.call("Login", encode_login(credentials.account, credentials.password)));
+                const token = decode_session(await transport.call("Login", encode_login(credentials.account, credentials.password)));
                 transport.authorize(token, credentials.actingRole);
+            } else {
+                transport.restore();
             }
             cache = new Cache(await transport.call("BulkLoad"));
             abort.signal.throwIfAborted();
-            const session = new ClientSession(abort, transport, cache, credentials && token && {
-                actingRole: credentials.actingRole, token,
-            });
+            const session = new ClientSession(abort, transport, cache);
             await session.refreshIdentity();
-            if (session.actor && !credentials?.actingRole) {
+            abort.signal.throwIfAborted();
+            if (credentials) transport.remember();
+            if (session.actor && !session.actingRole) {
                 const personal = session.scopes().find(s => s.level === "faculty" && s.faculty === session.actor);
                 if (personal) session.selected = personal;
             }
@@ -238,6 +242,11 @@ class ClientSession implements Session {
             throw error instanceof Error ? error : new Error(String(error));
         }
     }
+
+    private get identity() { return this.abort.signal.aborted ? undefined : this.transport.identity; }
+    private get actor() { return this.identity && this.verifiedAccount; }
+    get account(): string | null { return this.actor ?? null; }
+    get actingRole() { return this.identity?.actingRole; }
 
     allowsAction(action: string, resourceKey: string): boolean {
         return this.actor !== undefined && !this.abort.signal.aborted &&
@@ -632,6 +641,15 @@ class ClientSession implements Session {
         return { status: "saved", root };
     }
 
+    async logout(): Promise<void> {
+        try {
+            this.transport.forget();
+            if (this.identity) await this.transport.call("Logout");
+        } finally {
+            this.close();
+        }
+    }
+
     close(): void { this.abort.abort(); }
 
     private term(): string {
@@ -696,11 +714,11 @@ class ClientSession implements Session {
 
     private async refreshIdentity(): Promise<void> {
         if (!this.identity) return;
-        this.actor = undefined;
         try {
             const bytes = await this.transport.call("WhoAmI");
-            this.actor = decode_identity(bytes, this.cache.root()) ?? undefined;
+            this.verifiedAccount = decode_identity(bytes, this.cache.root()) ?? undefined;
         } catch (error) {
+            this.verifiedAccount = undefined;
             if (!(error instanceof RpcError) || error.code !== 16) throw error;
         }
     }
@@ -748,7 +766,7 @@ class ClientSession implements Session {
         this.emit({ type: "update", summary: this.summary(), changes: deltas.map(({ path, before, after }) => ({
             action: before ? (after ? "changed" : "removed") : "added",
             record: Object.keys(after ?? before ?? {})[0],
-            location: path.join(" / "),
+            location: path.join(" / ").replaceAll("\0", " · "),
         })) });
         this.publishViews();
         this.publishDraft();

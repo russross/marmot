@@ -23,6 +23,7 @@
   "rooms": {
     "SNOW 3": "Snow 003"
   },
+  "borrowed_rooms": ["COE 118", "GCB 320", "GCB 322", "UHB 242"],
   "omit_placements": [],
   "section_tags": {}
 }

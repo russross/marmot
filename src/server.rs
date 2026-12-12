@@ -87,6 +87,16 @@ impl Accounts for SchedulingService {
         Ok(Response::new(LoginSession { token: token.to_vec() }))
     }
 
+    async fn logout(&self, request: Request<Empty>) -> Result<Response<Empty>, Status> {
+        let (token, _) = policy::credentials(&request).map_err(status)?;
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.logout(&token))
+            .await
+            .map_err(|_| Status::internal("credential worker failed"))?
+            .map_err(status)?;
+        Ok(Response::new(Empty {}))
+    }
+
     async fn who_am_i(&self, request: Request<Empty>) -> Result<Response<SessionIdentity>, Status> {
         let (token, _) = policy::credentials(&request).map_err(status)?;
         let service = self.clone();
@@ -581,7 +591,7 @@ mod tests {
             .leaves
             .iter()
             .find_map(|leaf| {
-                if !leaf.path.as_ref()?.keys.first().is_some_and(|key| key == b"prepared") {
+                if !leaf.path.as_ref()?.keys.first().is_some_and(|key| key == b"prepared_section") {
                     return None;
                 }
                 match decode(&leaf.value).unwrap() {

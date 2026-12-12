@@ -2,6 +2,7 @@
 use prost::Message;
 
 use crate::merkle::Tree;
+use crate::prepared_input::objective_kind;
 use crate::wire::{Assignment, Root, Snapshot, record::Value};
 use sha2::{Digest, Sha256};
 
@@ -9,13 +10,11 @@ pub(crate) fn objective_hash(snapshot: &Snapshot) -> Option<Root> {
     let mut entries = Vec::new();
     for leaf in &snapshot.leaves {
         let keys = &leaf.path.as_ref()?.keys;
-        let parts: Vec<_> = keys.iter().map(Vec::as_slice).collect();
-        match parts.as_slice() {
-            [b"prepared", b"placement_score" | b"solve_metadata" | b"preference_report"] => {}
-            [b"term"] | [b"rooms" | b"slots", _] | [b"prepared", ..] => {
+        match keys.first()?.as_slice() {
+            kind if objective_kind(kind) => {
                 entries.push((keys.clone(), leaf.value.clone()));
             }
-            [b"diagnostics", ..] => {
+            b"diagnostic" => {
                 let value = crate::wire::Record::decode(leaf.value.as_slice()).ok()?.value;
                 if let Some(Value::Diagnostic(issue)) = value
                     && matches!(

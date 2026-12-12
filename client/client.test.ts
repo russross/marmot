@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connect, type Inspection, type SessionEvent } from "./index";
+import { connect, type Inspection, type ObservedChange, type SessionEvent } from "./index";
 
 import { decode_session, encode_login } from "./generated/marmot_browser.js";
 import { Transport } from "./transport";
@@ -80,6 +80,74 @@ async function until(predicate: () => boolean): Promise<void> {
     }
     throw new Error("Expected client update did not arrive");
 }
+
+test("remembered sign-in survives restart and logout revokes only the matching session", async () => {
+    const saved = new Map<string, string>();
+    const remember = {
+        getItem: (key: string) => saved.get(key) ?? null,
+        setItem: (key: string, value: string) => { saved.set(key, value); },
+        removeItem: (key: string) => { saved.delete(key); },
+    };
+    const first = await connect(endpoint, { credentials, remember });
+    first.close();
+    expect(saved.size).toBe(1);
+    const [[key, oldToken]] = saved;
+    expect(oldToken).not.toContain(credentials.password);
+    await stop();
+    await start();
+    const guest = await connect(endpoint);
+    expect(guest.account).toBeNull();
+    guest.close();
+    const resumed = await connect(endpoint + "/", { remember });
+    expect(resumed.account).toBe(credentials.account);
+    expect(resumed.actingRole).toBe("college-admin");
+    expect(resumed.allowsAction("Calendar", "term")).toBe(true);
+    expect(saved.get(key)).toBe(oldToken);
+    const other = await connect(endpoint, { credentials, remember });
+    const newerToken = saved.get(key)!;
+    expect(newerToken).not.toBe(oldToken);
+    other.close();
+    await resumed.logout();
+    expect(resumed.connection.phase).toBe("closed");
+    expect(saved.get(key)).toBe(newerToken);
+    saved.set(key, oldToken);
+    const revoked = await connect(endpoint, { remember });
+    expect(revoked.account).toBeNull();
+    expect(revoked.allowsAction("Calendar", "term")).toBe(false);
+    expect(saved.size).toBe(0);
+    revoked.close();
+    saved.set(key, newerToken);
+    const latest = await connect(endpoint, { remember });
+    expect(latest.account).toBe(credentials.account);
+    await latest.logout();
+    expect(saved.size).toBe(0);
+});
+
+test("flat snapshot paths keep natural keys stable across department changes", async () => {
+    const client = await connect(endpoint, { credentials });
+    const changes: ObservedChange[] = [];
+    client.subscribe(event => {
+        if (event.type === "update") changes.push(...event.changes);
+    });
+    try {
+        const program = { kind: "program", key: "Art/Design" } as const;
+        const a = { kind: "department", key: "Arts" } as const;
+        const b = { kind: "department", key: "Design" } as const;
+        client.begin();
+        for (const ref of [a, b]) await client.editInput({ action: "add", ref, fields: {} });
+        await client.editInput({ action: "add", ref: program, fields: { department: a.key } });
+        await client.commit();
+        changes.length = 0;
+        await client.editInput({ action: "edit", ref: program, fields: { department: b.key } });
+        expect(changes.filter(change => change.location.includes(program.key))).toEqual([
+            { action: "changed", record: "program", location: "program / Art/Design" },
+        ]);
+        client.begin();
+        for (const ref of [program, a, b]) await client.editInput({ action: "delete", ref });
+        await client.commit();
+        expect(client.readInput(program)).toBeUndefined();
+    } finally { client.close(); }
+});
 
 test("verified synchronization, scoped views, and optimistic input drafts", async () => {
     const client = await connect(endpoint, { credentials });
@@ -204,7 +272,7 @@ async function exerciseEdits(): Promise<void> {
             fields: { course: course.key, department: "Computing", slots: ["M0900"], faculty: ["Ross Example"] } });
         await editor.commit();
         expect(events.some((event) => event.type === "update" && event.changes.some((change) =>
-            change.record === "section" && change.location.startsWith("prepared /")))).toBe(true);
+            change.record === "section" && change.location.startsWith("prepared_section /")))).toBe(true);
         expect(editor.summary().placement).toBe("absent");
 
         editor.begin();

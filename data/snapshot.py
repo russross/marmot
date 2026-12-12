@@ -45,7 +45,7 @@ def read_snapshot(endpoint: str, expected_root: str | None = None):
         kind = record.WhichOneof("value")
         if kind is None:
             raise ValueError("snapshot contains an unknown record")
-        group = prepared if leaf.path.keys[0] == b"prepared" else inputs
+        group = prepared if leaf.path.keys[0].startswith(b"prepared_") else inputs
         group[kind].append(getattr(record, kind))
     return root, inputs, prepared
 

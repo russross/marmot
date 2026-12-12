@@ -237,39 +237,42 @@ fn top_leaf<'a>(published: &'a Published, key: &[u8]) -> Option<&'a [u8]> {
 }
 
 fn placement(published: &Published) -> (BTreeMap<String, (String, Assignment)>, Option<PlacementScore>) {
+    let mut departments = BTreeMap::new();
     let mut assignments = BTreeMap::new();
-    let mut excluded = Vec::new();
     let mut score = None;
     for Leaf { path, value } in &published.snapshot().leaves {
-        let Some(path) = path else { continue };
-        let keys = &path.keys;
-        if keys.len() == 7
-            && keys[0] == b"departments"
-            && keys[2] == b"courses"
-            && keys[4] == b"sections"
-            && keys[6] == b"placement"
-            && let Ok(Value::Assignment(assignment)) = decode(value)
-        {
-            let department = String::from_utf8_lossy(&keys[1]).into_owned();
-            assignments.insert(assignment.section.clone(), (department, assignment));
-        } else if keys.len() == 2
-            && keys[0] == b"prepared"
-            && keys[1] == b"placement_score"
-            && let Ok(Value::PlacementScore(current)) = decode(value)
-        {
-            score = Some(current);
-        } else if keys.len() == 3
-            && keys[0] == b"diagnostics"
-            && matches!(keys[2].as_slice(), b"invalid_assignment" | b"placement_conflict" | b"hard_anti_conflict")
-        {
-            excluded.push(keys[1].as_slice());
+        let Some(kind) = path.as_ref().and_then(|path| path.keys.first()) else { continue };
+        match kind.as_slice() {
+            b"prepared_section" => {
+                if let Ok(Value::Section(section)) = decode(value) {
+                    departments.insert(section.code, section.department);
+                }
+            }
+            b"assignment" => {
+                if let Ok(Value::Assignment(assignment)) = decode(value) {
+                    assignments.insert(assignment.section.clone(), assignment);
+                }
+            }
+            b"prepared_placement_score" => {
+                if let Ok(Value::PlacementScore(current)) = decode(value) {
+                    score = Some(current);
+                }
+            }
+            _ => {}
         }
     }
-    for section in excluded {
-        if let Ok(section) = std::str::from_utf8(section) {
+    if let Some(current) = &score {
+        for section in &current.unplaced {
             assignments.remove(section);
         }
     }
+    let assignments = assignments
+        .into_iter()
+        .filter_map(|(code, assignment)| {
+            let department = departments.remove(&code)?;
+            Some((code, (department, assignment)))
+        })
+        .collect();
     (assignments, score)
 }
 
@@ -333,7 +336,7 @@ pub(super) fn startup(path: &std::path::Path, records: &Records, published: &Pub
         .snapshot()
         .leaves
         .iter()
-        .filter(|leaf| leaf.path.as_ref().and_then(|path| path.keys.first()).is_some_and(|key| key == b"diagnostics"))
+        .filter(|leaf| leaf.path.as_ref().and_then(|path| path.keys.first()).is_some_and(|key| key == b"diagnostic"))
         .count();
     let (placements, score) = placement(published);
     eprintln!(

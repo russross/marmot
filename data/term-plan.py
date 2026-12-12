@@ -12,6 +12,8 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any, TypedDict
 
+from bell import Pattern, pattern_for, read_bell
+
 DATA = Path(__file__).resolve().parent
 DAYS = "MTWRFSU"
 EXCLUDED_SUFFIX_LETTERS = frozenset("DFIJKQSVXZ")
@@ -198,7 +200,7 @@ def plan() -> dict[str, Any]:
         if course["code"] not in catalog:
             catalog[course["code"]] = dict(**course, department=external_department, prerequisites=[], corequisites=[])
     overrides = update_codes(read_json("overrides.json"))
-    bell = update_codes(read_json("bell.json"))
+    bell = read_bell()
     issues: dict[str, list[str]] = defaultdict(list)
     sections: dict[str, list[dict[str, str]]] = defaultdict(list)
     people: dict[str, list[dict[str, str]]] = defaultdict(list)
@@ -254,6 +256,9 @@ def plan() -> dict[str, Any]:
         return {row["Fac ID"] for row in rows if row["Fac ID"]}
 
     rooms = {row["name"].upper(): row["name"] for row in records["room"]}
+    borrowed_rooms: set[str] = set(overrides["borrowed_rooms"])
+    if unknown := borrowed_rooms.difference(rooms.values()):
+        raise ValueError(f"unknown borrowed rooms: {', '.join(sorted(unknown))}")
     slots = {row["name"]: row for row in records["slot"]}
     tags = {row["name"]: row for row in records["slot_tag"]}
     for name, members in bell["tags"].items():
@@ -263,48 +268,52 @@ def plan() -> dict[str, Any]:
     for name in (*bell["exact"], *(member for members in bell["tags"].values() for member in members)):
         slots[name] = slot_named(name).record()
 
+    for code, patch in overrides["courses"].items():
+        catalog[code] = dict(catalog.get(code, {}), **patch, code=code)
+    schedule_types = {
+        "LEC": "lecture", "LBC": "lab_with_credit", "LAB": "lab_no_credit",
+        "INV": "individualized_instruction", "LEL": "combined_lecture_lab", "INT": "internship",
+        "SGP": "small_group", "PRA": "practicum", "STU": "studio",
+    }
+    delivery_methods = {"P": "in_person", "I": "online"}
     for rule in bell["rules"]:
-        for band, tag in rule["tags"].items():
-            for name in bell["tags"][tag]:
-                member = slot_named(name)
-                if member.band != band or member.weekly_minutes != rule["credits"] * rule["minutes_per_credit"]:
-                    raise ValueError(f"{tag}: {name} does not match the {band} rule")
+        if "default_core" in rule and rule["default_core"] not in rule["tags"].get("core", []):
+            raise ValueError(f"invalid core default {rule['default_core']}")
+        for band, options in rule["tags"].items():
+            covered: set[str] = set()
+            for tag in options:
+                for name in bell["tags"][tag]:
+                    if name in covered:
+                        raise ValueError(f"{tag}: ambiguous mapping for {name}")
+                    covered.add(name)
+                    member = slot_named(name)
+                    if member.band != band or member.weekly_minutes != rule["minutes"]:
+                        raise ValueError(f"{tag}: {name} does not match the {band} rule")
+    core_tags = {tag for rule in bell["rules"] for tag in rule["tags"].get("core", [])}
+    for room_name, tag in bell["room_defaults"].items():
+        if room_name not in rooms.values() or tag not in core_tags:
+            raise ValueError(f"invalid room default {room_name}: {tag}")
 
-    def matching_rules(kind: str, delivery: str, credits: float, course: str) -> list[dict[str, Any]]:
-        return [rule for rule in bell["rules"] if rule["type"] == kind
-                and rule.get("delivery", delivery) == delivery
-                and rule.get("credits", credits) == credits
-                and course in rule.get("courses", [course])]
-
-    def expected_minutes(kind: str, delivery: str, credits: float, course: str) -> set[float]:
-        rules = matching_rules(kind, delivery, credits, course)
-        results = {credits * rule["minutes_per_credit"] for rule in rules}
-        if kind in ("LEC", "SI"):
-            results.add(credits * 50)
-        return results
-
-    def eligibility(code: str, course: str, slot: Slot, kind: str, delivery: str, credits: float,
-                    context: str) -> tuple[list[str], list[str]]:
+    def eligibility(code: str, slot: Slot, rule: Pattern, context: str) -> tuple[list[str], list[str]]:
         override = overrides["section_tags"].get(code)
-        rules = matching_rules(kind, delivery, credits, course)
-        pattern = f"{kind}/{delivery}/{credits:g} credits/{slot.band}/{slot.weekly_minutes} min: {code} {slot.name} {context}"
         if override:
             if (override not in tags or slot.name not in tags[override]["slots"]
                     or any(slot_named(member).weekly_minutes != slot.weekly_minutes for member in tags[override]["slots"])):
                 raise ValueError(f"{code}: override tag {override} does not consistently cover {slot.name}")
             return [], [override]
-        if slot.band == "early":
-            return [slot.name], []
-        for rule in rules:
-            tag = rule["tags"].get(slot.band)
-            if tag and slot.name in tags[tag]["slots"] and slot.weekly_minutes == credits * rule["minutes_per_credit"]:
+        for tag in rule["tags"].get(slot.band, []):
+            if slot.name in tags[tag]["slots"]:
                 return [], [tag]
-        expected = expected_minutes(kind, delivery, credits, course)
-        reason = ("weekly minute mismatch" if expected and slot.weekly_minutes not in expected
-                  else "no covering tag" if rules else "no bell rule")
-        issues[reason].append(pattern)
+        expected = rule["minutes"]
+        if "course" in rule and not rule["tags"] and expected == slot.weekly_minutes:
+            return [slot.name], []
+        reason = ("weekly minute mismatch" if expected is not None and slot.weekly_minutes != expected
+                  else "no covering tag" if rule["tags"] else "no bell rule")
+        issues[reason].append(f"{code} {slot.name} {slot.band} {slot.weekly_minutes} min (expected {expected}) {context}")
         return [slot.name], []
 
+    si_rule = pattern_for(bell["rules"], "", "si", 1, 0, None)
+    observations: dict[str, dict[str, Any]] = {}
     inputs: dict[str, dict[str, Any]] = {}
     assignments: dict[str, Meeting] = {}
     cross_candidates: dict[tuple[str, str, str], list[str]] = defaultdict(list)
@@ -326,11 +335,23 @@ def plan() -> dict[str, Any]:
         hurricane = bool(re.fullmatch(r"[0-9]+H", first["Section"]))
         course = code.rsplit("-", 1)[0]
         department = prefixes[first["Subject"]]
-        credits = float(first["Credits"])
-        kind, delivery = first["LEC or Oth"], first["Crse Del Type"]
+        historical_credits = float(first["Credits"])
         if course not in catalog:
             issues["catalog fallback"].append(course)
             catalog[course] = dict(code=course, title=first["Title"], department=department)
+        baseline = catalog[course]
+        kind = schedule_types.get(first["LEC or Oth"])
+        delivery = delivery_methods.get(first["Crse Del Type"])
+        for field, value in (("LEC or Oth", kind), ("Crse Del Type", delivery)):
+            if first[field] and value is None:
+                issues["unmapped Argos code"].append(f"{code}: {field}={first[field]}")
+        contact = float(first["Contact Hrs"]) if first["Contact Hrs"] else None
+        workload = float(first["WLF"]) if first["WLF"] else None
+        fixed_hours = baseline.get("minimum_contact_hours") if baseline.get("minimum_contact_hours") == baseline.get("maximum_contact_hours") else None
+        hours = contact if contact is not None else fixed_hours
+        kind = kind or baseline.get("schedule_type") or ""
+        pattern = pattern_for(bell["rules"], course, kind, hours, historical_credits, baseline.get("enrollment_classification"))
+        credits = None if historical_credits == baseline.get("minimum_credits") == baseline.get("maximum_credits") else historical_credits
         grouped: dict[tuple[str, str, str, str, str], list[dict[str, str]]] = defaultdict(list)
         for row in rows:
             grouped[meeting(row)].append(row)
@@ -347,8 +368,10 @@ def plan() -> dict[str, Any]:
         if len(patterns) == 1:
             primary = next(iter(patterns))
         elif patterns:
-            expected = expected_minutes(kind, delivery, credits, course)
-            candidates = [key for key, slot in patterns.items() if slot and slot.weekly_minutes in expected]
+            expected = pattern["minutes"]
+            if section_block(code) and expected is not None:
+                expected *= 2
+            candidates = [key for key, slot in patterns.items() if slot and slot.weekly_minutes == expected]
             selection = overrides["meeting_primaries"].get(code)
             if selection:
                 candidates = [key for key, slot in patterns.items() if slot and slot.name == selection]
@@ -379,19 +402,31 @@ def plan() -> dict[str, Any]:
             eligible_tags: list[str] = []
             if slot:
                 slots[slot.name] = slot.record()
-                if hurricane:
+                current_rule = si_rule if index else pattern
+                current_kind = "si" if index else kind
+                current_hours = 1 if index else hours
+                observations[current] = dict(section=current, course=course, room=room, slot=slot.name, band=slot.band,
+                    classification=baseline.get("enrollment_classification"), credits=0 if index else historical_credits,
+                    schedule_type=current_kind, contact_hours=current_hours, weekly_minutes=slot.weekly_minutes,
+                    expected_minutes=(current_rule["minutes"] * (2 if section_block(code) else 1)
+                                      if current_rule["minutes"] is not None else None))
+                # A borrowed room was available only for the observed meeting.
+                if room in borrowed_rooms or hurricane or section_block(code) or (delivery or baseline.get("delivery_method")) == "online":
                     eligible_slots = [slot.name]
                 else:
                     eligible_slots, eligible_tags = eligibility(
-                        current, course, slot, "SI" if index else kind, delivery, 1 if index else credits,
-                        f"room={key[3]} {key[4]} session={first['Session']}" if key else "",
+                        current, slot, current_rule,
+                        f"{current_kind}/{current_hours} hours room={key[3]} {key[4]} session={first['Session']}" if key else "",
                     )
                 if not requires_room or room:
                     assignments[current] = dict(section=current, slot=slot.name, room=room)
             inputs[current] = dict(code=current, course=course, department=department,
                 faculty=[] if index else sorted(names[emp] for emp in instructor_ids(rows) if emp in names),
                 rooms=[room] if room else [], slots=eligible_slots, slot_tags=eligible_tags,
-                credit_hours=0 if index else credits, workload_credits=0 if index else (float(first["WLF"]) if first["WLF"] else None),
+                credit_hours=0 if index else credits, workload_credits=0 if index else None if workload == baseline.get("workload_credits") else workload,
+                contact_hours=1 if index else None if contact == fixed_hours else contact,
+                schedule_type=None if index or kind == baseline.get("schedule_type") else kind or None,
+                delivery_method=None if delivery == baseline.get("delivery_method") else delivery,
                 seats_capacity=int(first["Seats CAP"]), waitlist_capacity=int(first["Waitlist Capacity"] or 0),
                 campus=first["Campus"] or None, requires_room=requires_room,
                 unscheduled=slot is None, supplemental_for=code if index else None)
@@ -544,31 +579,11 @@ def plan() -> dict[str, Any]:
         for name, windows in sorted(windows_by_faculty.items())
     ]
 
-    formats = [
-        dict(name="Lecture", workload_multiplier=1, meeting_time_multiplier=1),
-        dict(name="Case-by-case lecture"),
-        dict(name="Organic chemistry lecture", workload_multiplier=1.25, meeting_time_multiplier=1.25),
-    ]
-    for code, rows in sections.items():
-        if code in inputs and rows[0]["LEC or Oth"] == "LEC":
-            catalog[inputs[code]["course"]]["format"] = "Lecture"
-    for course_code in ("CHEM 2310", "CHEM 2320"):
-        if course_code in catalog:
-            catalog[course_code]["format"] = "Organic chemistry lecture"
-    if "SE 4990-01" in inputs:
-        inputs["SE 4990-01"]["format"] = "Case-by-case lecture"
-    for lab in update_codes(read_json("lab-formats.json")):
-        for previous_code in lab.pop("courses"):
-            course_code = renumberings.get(previous_code, previous_code)
-            if course_code in catalog:
-                catalog[course_code]["format"] = lab["name"]
-        formats.append(lab)
-    records["course_format"] = formats
-    for code, patch in overrides["courses"].items():
-        catalog[code] = dict(catalog.get(code, {}), **patch, code=code)
     records.update(course=list(catalog.values()), faculty=list(faculty.values()), slot=list(slots.values()),
                    slot_tag=list(tags.values()), section=list(inputs.values()))
-    return dict(records=records, assignments=[value for code, value in assignments.items() if code not in disputed],
+    patterns_report = [dict(observations[code], tags=record["slot_tags"])
+                       for code, record in inputs.items() if not record["unscheduled"]]
+    return dict(records=records, patterns=patterns_report, assignments=[value for code, value in assignments.items() if code not in disputed],
                 issues={kind: sorted(set(details)) for kind, details in sorted(issues.items())})
 
 

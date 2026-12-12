@@ -1,45 +1,33 @@
-Fall 2027 scheduling decisions
-==============================
+Marmot roadmap
+==============
 
-This is the handoff for the first live scheduling round. The seed is the final Fall 2026 university schedule carried forward as the Fall 2027 pre-draft. The importer filters to the college's prefixes and excludes administrative and off-site listings according to the current suffix rules. See [the import notes](data/README.md) for sources, commands, and override formats.
-
-Regenerate the review from the current working tree:
-
-    data/seed-server --dry-run > /tmp/fall2027-plan.json
-
-The JSON contains `issues` grouped by finding, the proposed input records, and the seed assignments eligible to apply. Use `data/audit` against a bootstrapped test server to review the resulting prepared snapshot.
+This file tracks open project-wide work. Keep term-specific findings and decisions in the [Fall 2027 review](data/fall2027-review.md). Update both when priorities change or work closes.
 
 
-Meeting patterns and seed conflicts
------------------------------------
+First live scheduling round
+---------------------------
 
-Multi-pattern slots were deferred. Keep the current weekly slot and placement representation until there is agreement on how to model these cases:
-
-| Listing                         | Argos meeting rows                                                | Decision needed |
-|---------------------------------|-------------------------------------------------------------------|-----------------|
-| `BTEC 2050-01`, `BTEC 2050-02` | Both Tue 11:00–12:50 in SET 303. Other rows are Tue 09:00–09:50 and Tue 10:00–10:50 respectively, in the same room. | Confirm whether the common component is a single shared activity. |
-| `BTEC 4800-01`                  | Mon/Wed 16:00–18:50 and Fri 14:00–16:50 in SET 312                  | Verify both components and credit-to-minute expectations. |
-| `CHEM 3100-01`                  | Mon/Tue/Wed 10:00–10:50 in SET 420 and Tue 16:00–18:50 in SNOW 103   | Decide whether to model linked activities, rooms per meeting pattern, or an exact exception. |
-| `GEO 3550-01`                   | Mon/Wed 11:00–11:50 and Wed 12:00–14:45 in SET 527                   | Verify both components and review single-activity representation. |
-
-The current report identifies 15 overlapping seed pairs. None is an A-versus-B pair. In particular, `CHEM 2315-01` overlaps `CHEM 4800R-07B` during B, so block support does not resolve it. Review the source dates, rooms, instructor rosters and possible shared meetings before overriding an overlap.
-
-Four rooms are missing from the curated inventory: COE 118 (`SCI 4750-01`), GCB 320 and 322, and UHB 242 (six SI meetings). Confirm the room identities and capacities, then add them to the inventory or map them to existing room names.
+*   **Connect the UI.** Verify that users can inspect synchronized data, review lints, edit a draft and save a placement through the [client API](spec/api.md). Test permissions, stale edits and solver candidate review against the [development deployment](deploy/README.md).
+*   **Resolve seed placement gaps.** Reconcile overlapping assignments and instructor rosters. Separate intentional shared meetings from scheduling conflicts before accepting the [starting placement](data/fall2027-review.md#placement-omissions).
+*   **Track placement exceptions.** Let administrators mark exceptional placements such as Eric Pedersen’s overlapping sections. Retain the section, room, time and reason for human review. Flag exceptions in lints, exclude them from solver runs and include them in the finished placement exported to the university system. Keep this separate from ordinary solver and scoring rules.
+*   **Review catalog decisions.** Confirm unresolved Argos codes, review section overrides and fill missing values. Keep routine choices distinguishable from conflicts in the [section review](data/fall2027-review.md#courseleaf-and-argos-review).
+*   **Validate meeting rules.** Review [time slot exceptions and room hints](spec/time-slots.md#evidence-under-review), confirm half-term minutes and agree on room eligibility. Expose numbering and session exceptions to administrators. See [eligibility and numbering](data/fall2027-review.md#eligibility-and-numbering).
+*   **Reconcile curriculum and preferences.** Review carried-forward references to absent sections and confirm instructor identities before relying on conflict and workload reports. See [faculty and curriculum](data/fall2027-review.md#faculty-and-curriculum).
 
 
-Faculty and catalog
--------------------
+Accepted designs awaiting implementation
+----------------------------------------
 
--   Obtain a complete instructor source. This Argos export shows at most one distinct instructor per active CRN. The other campus report lists both instructors for `BIOL 5910-01` and `BIOL 6910-01`. Those two meetings stay separate. Confirm the instructor rosters before treating the placements and faculty conflicts as authoritative.
--   Resolve Patrick Schwab's affiliation tie between Engineering and Earth, Energy and Environmental Science. Resolve the conflicting Steven Sullivan identity shown on `MATH 1060-03`.
--   Review the Argos catalog fallback records for `MATH 900` and `MATH 980`.
--   Review the carried-forward curriculum and Computing preference references. One conflict group, four anti-conflict rules, and 15 preference requests reference sections absent from this term. Their original declarations remain in the curated input.
+No specification currently marks a section as **target**. When a design is accepted ahead of implementation, link its marked specification here.
 
 
-Eligibility and numbering
--------------------------
+Open design decisions
+---------------------
 
--   Verify contact minutes for A/B classes before applying a multiplier. Twice the weekly meeting time is a hypothesis. The conflict rules can use the blocks independently of credit-to-minute formulas.
--   Expand stable time patterns from the report by type, delivery, weekly minutes, course, and room. The current run has 43 entries without a bell rule, 105 without a covering tag, and 26 weekly-minute mismatches. Review lab, studio, and off-bell patterns first. Keep exact room eligibility until a room classification is agreed.
--   Confirm whether numbering `50–59` permits starts at 17:00 or 17:15. Twelve seed listings start then. Keep the evening bell-tag boundary at 18:00 unless the bell policy itself changes.
--   Expose the section-number checks for administrators. The seed report checks the online evidence for `40–49` and the meeting starts for `50–59`. The administration workflow should present mismatches for review and correction, including Argos session disagreement with an A/B suffix.
+*   **Consider a common placement overlay.** Could administrators handle both Eric Pedersen’s overlapping sections and one-off borrowed room and time allocations with the same mechanism? Run ordinary checks and solvers first, then overlay the marked placements for human review and university export. Preserve the reason and flag each exception in lints. Decide how to show collisions with the solved schedule and what to do when a solver finds a regular placement for the same section. Test whether this also handles other unusual cases while keeping exception logic out of individual constraints.
+*   **Borrowed rooms.** Preserve [late allocations](data/fall2027-review.md#borrowed-rooms) without treating them as general availability. Explore these and other options before choosing a design.
+    *   The leading option is a placement override outside normal eligibility. Depending on run scope, give the solver only the locked pair (keep it or displace the section entirely), or only the regular choices (move the section and keep its historical placement as a reference). Avoid steering future schedules toward borrowed space.
+    *   Alternatively, allow multiple sets of room and time combinations per section. SCI 4750-01 could use COE 118 only at MWF 11:00 or a selection of SET rooms at a wider range of times. Compare the cost of changing the current room × time model across preparation, scoring, editing and both solvers.
+*   **Meetings with multiple patterns.** Decide how to represent shared components and meetings that change rooms during the week. Use the [five unresolved listings](data/fall2027-review.md#meeting-patterns-and-seed-conflicts) to evaluate options.
+*   **Curriculum scoring.** Evaluate the [curriculum proposal](doc/curriculum-design.md) against the [current scoring contract](spec/scoring.md). The proposal remains provisional.
+*   **Deployment coordination.** Revisit how to coordinate server, protocol and browser releases when the UI connects. See [development deployment](AGENTS.md#development-deployment).

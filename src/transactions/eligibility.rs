@@ -1,5 +1,5 @@
 //! The optional reviewed eligibility precondition for placement edits.
-use super::{CommitError, Published, Records, decode, invalid};
+use super::{CommitError, Published, Records, decode, input_path, invalid};
 use crate::merkle::Tree;
 use crate::prepared_input::SolverSnapshot;
 use crate::score::{Criterion, CriterionDomain};
@@ -85,7 +85,7 @@ pub(super) fn digest(records: &Records, prepared: &Published, moved: &BTreeSet<&
     let mut leaves = Vec::new();
     for leaf in &prepared.snapshot().leaves {
         let Some(path) = &leaf.path else { continue };
-        if path.keys.first().is_some_and(|key| key == b"prepared")
+        if path.keys.first().is_some_and(|key| key == b"prepared_section")
             && let Value::Section(section) = decode(&leaf.value)?
             && related.contains(section.code.as_str())
         {
@@ -95,7 +95,10 @@ pub(super) fn digest(records: &Records, prepared: &Published, moved: &BTreeSet<&
     }
     for leaf in &prepared.snapshot().leaves {
         let Some(path) = &leaf.path else { continue };
-        if !path.keys.first().is_some_and(|key| key == b"prepared") {
+        if !matches!(
+            path.keys.first().map(Vec::as_slice),
+            Some(b"prepared_section_conflict" | b"prepared_anti_conflict" | b"prepared_preferences")
+        ) {
             continue;
         }
         let incident = match decode(&leaf.value)? {
@@ -116,7 +119,7 @@ pub(super) fn digest(records: &Records, prepared: &Published, moved: &BTreeSet<&
     keys.extend(related.iter().map(|section| format!("assignment/{section}").into_bytes()));
     for key in keys {
         if let Some(value) = records.get(&key) {
-            leaves.push((vec![b"input".to_vec(), key], value.clone()));
+            leaves.push((input_path(&key), value.clone()));
         }
     }
     Ok(Tree::build(leaves).map_err(invalid)?.root().to_vec())

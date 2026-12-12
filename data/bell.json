@@ -47,7 +47,11 @@
       "MTWR0900+50",
       "MTWR1000+50",
       "MTWR1100+50",
-      "MTWR1200+50"
+      "MTWR1200+50",
+      "MTWR1300+50",
+      "MTWR1400+50",
+      "MW1300+100",
+      "TR1300+100"
     ],
     "110 minute lab core even-hour starts": [
       "M1000+110",
@@ -107,103 +111,445 @@
       "TR1000+110",
       "TR1200+110",
       "TR1400+110"
+    ],
+    "2 credit 2×50 bell schedule": [
+      "MW0900+50",
+      "MW1000+50",
+      "MW1030+50",
+      "MW1100+50",
+      "MW1200+50",
+      "MW1330+50",
+      "MW1500+50",
+      "TR0900+50",
+      "TR1000+50",
+      "TR1030+50",
+      "TR1100+50",
+      "TR1200+50",
+      "TR1330+50",
+      "TR1500+50"
+    ],
+    "5 credit 5×50 bell schedule": [
+      "MTWRF0900+50",
+      "MTWRF1000+50",
+      "MTWRF1100+50"
+    ],
+    "150 minute lecture late 16:30": [
+      "M1630+150",
+      "T1630+150",
+      "W1630+150",
+      "R1630+150"
+    ],
+    "4 credit bell schedule late 15:00": [
+      "MW1500+100",
+      "TR1500+100"
+    ],
+    "4 credit bell schedule late 16:30": [
+      "MW1630+100",
+      "TR1630+100"
+    ],
+    "4 credit bell schedule evening": [
+      "MW1800+100",
+      "TR1800+100"
+    ],
+    "50 minute lab early 08:00": [
+      "M0800+50",
+      "T0800+50",
+      "W0800+50",
+      "R0800+50",
+      "F0800+50"
+    ],
+    "50 minute lab late 16:30": [
+      "M1630+50",
+      "T1630+50",
+      "W1630+50",
+      "R1630+50"
+    ],
+    "110 minute lab early 08:00": [
+      "M0800+110",
+      "T0800+110",
+      "W0800+110",
+      "R0800+110",
+      "F0800+110"
+    ],
+    "110 minute lab late 15:00": [
+      "M1500+110",
+      "T1500+110",
+      "W1500+110",
+      "R1500+110"
+    ],
+    "110 minute lab late 16:00": [
+      "M1600+110",
+      "T1600+110",
+      "W1600+110",
+      "R1600+110"
+    ],
+    "110 minute lab late 17:00": [
+      "M1700+110",
+      "T1700+110",
+      "W1700+110",
+      "R1700+110"
+    ],
+    "110 minute lab evening 18:00": [
+      "M1800+110",
+      "T1800+110",
+      "W1800+110",
+      "R1800+110"
+    ],
+    "2×90 minute lab core 14:00": [
+      "MW1400+90",
+      "TR1400+90"
+    ],
+    "2×90 minute lab late 16:00": [
+      "MW1600+90",
+      "TR1600+90"
+    ],
+    "2×90 minute lab late 16:30": [
+      "MW1630+90",
+      "TR1630+90"
+    ],
+    "170 minute lab core 11:00": [
+      "M1100+170",
+      "T1100+170",
+      "W1100+170",
+      "R1100+170"
+    ],
+    "170 minute lab early 07:00": [
+      "M0700+170",
+      "T0700+170",
+      "W0700+170",
+      "R0700+170"
+    ],
+    "170 minute lab early 08:00": [
+      "M0800+170",
+      "T0800+170",
+      "W0800+170",
+      "R0800+170"
+    ],
+    "170 minute lab late 14:00": [
+      "M1400+170",
+      "T1400+170",
+      "W1400+170",
+      "R1400+170"
+    ],
+    "170 minute lab late 15:00": [
+      "M1500+170",
+      "T1500+170",
+      "W1500+170",
+      "R1500+170"
+    ],
+    "170 minute lab late 16:00": [
+      "M1600+170",
+      "T1600+170",
+      "W1600+170",
+      "R1600+170"
+    ],
+    "170 minute lab late 17:00": [
+      "M1700+170",
+      "T1700+170",
+      "W1700+170",
+      "R1700+170"
+    ],
+    "170 minute lab evening 18:00": [
+      "M1800+170",
+      "T1800+170",
+      "W1800+170",
+      "R1800+170"
+    ],
+    "170 minute lab evening 19:00": [
+      "M1900+170",
+      "T1900+170",
+      "W1900+170",
+      "R1900+170"
+    ],
+    "170 minute lab evening 19:30": [
+      "M1930+170",
+      "T1930+170",
+      "W1930+170",
+      "R1930+170"
+    ],
+    "220 minute lab early 06:00": [
+      "MW0600+110",
+      "TR0600+110"
+    ],
+    "220 minute lab early 08:00": [
+      "MW0800+110",
+      "TR0800+110"
+    ],
+    "220 minute lab late 16:00": [
+      "MW1600+110",
+      "TR1600+110"
+    ],
+    "220 minute lab evening 18:00": [
+      "MW1800+110",
+      "TR1800+110"
+    ],
+    "3 credit bell schedule early 2×75": [
+      "MW0730+75",
+      "TR0730+75"
+    ],
+    "3 credit MW morning 2×75": [
+      "MW0900+75",
+      "MW1030+75"
+    ],
+    "4 credit four mornings including Friday": [
+      "MTWF0900+50",
+      "MTWF1000+50",
+      "MTWF1100+50",
+      "MWRF0900+50",
+      "MWRF1000+50",
+      "MWRF1100+50"
     ]
   },
   "exact": [
-    "MWF0800+50",
-    "TR0730+75"
+    "MWF0800+50"
   ],
   "rules": [
     {
-      "type": "LEC",
-      "delivery": "P",
-      "minutes_per_credit": 50,
-      "credits": 1,
+      "schedule_type": "lab_with_credit",
+      "contact_hours": 4,
+      "course": "GEO 1115",
+      "minutes": 170,
+      "tags": {}
+    },
+    {
+      "schedule_type": "internship",
+      "contact_hours": 3,
+      "course": "SE 4930R",
+      "minutes": 120,
+      "tags": {}
+    },
+    {
+      "schedule_type": "lecture",
+      "contact_hours": 0.5,
+      "course": "CS 4991R",
+      "minutes": 50,
+      "tags": {}
+    },
+    {
+      "schedule_type": "lecture",
+      "contact_hours": 1,
+      "minutes": 50,
       "tags": {
-        "core": "1 credit bell schedule"
+        "core": [
+          "1 credit bell schedule"
+        ]
       }
     },
     {
-      "type": "LEC",
-      "delivery": "P",
-      "minutes_per_credit": 50,
-      "credits": 4,
+      "schedule_type": "lecture",
+      "contact_hours": 2,
+      "minutes": 100,
       "tags": {
-        "core": "4 credit bell schedule"
+        "core": [
+          "2 credit 2×50 bell schedule"
+        ]
       }
     },
     {
-      "type": "LEC",
-      "delivery": "P",
-      "minutes_per_credit": 50,
-      "credits": 3,
+      "schedule_type": "lecture",
+      "contact_hours": 3,
+      "minutes": 150,
       "tags": {
-        "core": "3 credit bell schedule",
-        "late": "3 credit bell schedule late",
-        "evening": "3 credit bell schedule evening"
+        "early": [
+          "3 credit bell schedule early 2×75"
+        ],
+        "core": [
+          "3 credit bell schedule",
+          "3 credit MW morning 2×75"
+        ],
+        "late": [
+          "3 credit bell schedule late",
+          "150 minute lecture late 16:30"
+        ],
+        "evening": [
+          "3 credit bell schedule evening"
+        ]
+      },
+      "default_core": "3 credit bell schedule"
+    },
+    {
+      "schedule_type": "lecture",
+      "contact_hours": 4,
+      "minutes": 200,
+      "tags": {
+        "core": [
+          "4 credit bell schedule",
+          "4 credit four mornings including Friday"
+        ],
+        "late": [
+          "4 credit bell schedule late 15:00",
+          "4 credit bell schedule late 16:30"
+        ],
+        "evening": [
+          "4 credit bell schedule evening"
+        ]
+      },
+      "default_core": "4 credit bell schedule"
+    },
+    {
+      "schedule_type": "lecture",
+      "contact_hours": 5,
+      "minutes": 250,
+      "tags": {
+        "core": [
+          "5 credit 5×50 bell schedule"
+        ]
       }
     },
     {
-      "type": "SI",
-      "minutes_per_credit": 50,
-      "credits": 1,
+      "schedule_type": "combined_lecture_lab",
+      "contact_hours": 4,
+      "classification": "C-1",
+      "minutes": 200,
       "tags": {
-        "core": "1 credit bell schedule"
+        "core": [
+          "4 credit bell schedule"
+        ],
+        "late": [
+          "4 credit bell schedule late 15:00",
+          "4 credit bell schedule late 16:30"
+        ],
+        "evening": [
+          "4 credit bell schedule evening"
+        ]
       }
     },
     {
-      "type": "LBC",
-      "delivery": "P",
-      "credits": 1,
-      "minutes_per_credit": 110,
+      "schedule_type": "si",
+      "contact_hours": 1,
+      "minutes": 50,
       "tags": {
-        "core": "110 minute lab core even-hour starts"
+        "core": [
+          "1 credit bell schedule"
+        ]
       }
     },
     {
-      "type": "LBC",
-      "delivery": "P",
+      "schedule_type": "lab_no_credit",
+      "contact_hours": 1,
+      "minutes": 50,
+      "tags": {
+        "early": [
+          "50 minute lab early 08:00"
+        ],
+        "late": [
+          "50 minute lab late 16:30"
+        ]
+      }
+    },
+    {
+      "schedule_type": "lab_with_credit",
+      "contact_hours": 1,
+      "classification": "C-11",
       "credits": 0.5,
-      "minutes_per_credit": 220,
+      "minutes": 110,
       "tags": {
-        "core": "110 minute lab core even-hour starts"
+        "early": [
+          "110 minute lab early 08:00"
+        ],
+        "core": [
+          "110 minute lab core even-hour starts"
+        ]
       }
     },
     {
-      "type": "LBC",
-      "delivery": "P",
-      "credits": 1,
-      "minutes_per_credit": 110,
+      "schedule_type": "lab_with_credit",
+      "contact_hours": 2,
+      "minutes": 110,
       "tags": {
-        "core": "110 minute lab core odd-hour starts"
+        "early": [
+          "110 minute lab early 08:00"
+        ],
+        "core": [
+          "110 minute lab core even-hour starts",
+          "110 minute lab core odd-hour starts"
+        ],
+        "late": [
+          "110 minute lab late 15:00",
+          "110 minute lab late 16:00",
+          "110 minute lab late 17:00"
+        ],
+        "evening": [
+          "110 minute lab evening 18:00"
+        ]
       }
     },
     {
-      "type": "LBC",
-      "delivery": "P",
-      "credits": 1,
-      "minutes_per_credit": 170,
+      "schedule_type": "lab_with_credit",
+      "contact_hours": 3,
+      "course": "BIOL 2065",
+      "minutes": 180,
       "tags": {
-        "core": "170 minute lab core 9 and noon starts"
+        "core": [
+          "2×90 minute lab core 14:00"
+        ],
+        "late": [
+          "2×90 minute lab late 16:00",
+          "2×90 minute lab late 16:30"
+        ]
       }
     },
     {
-      "type": "LBC",
-      "delivery": "P",
-      "credits": 1,
-      "minutes_per_credit": 170,
+      "schedule_type": "lab_with_credit",
+      "contact_hours": 3,
+      "minutes": 170,
       "tags": {
-        "core": "170 minute lab core 10 and 1 starts"
+        "early": [
+          "170 minute lab early 07:00",
+          "170 minute lab early 08:00"
+        ],
+        "core": [
+          "170 minute lab core 9 and noon starts",
+          "170 minute lab core 10 and 1 starts",
+          "170 minute lab core 11:00"
+        ],
+        "late": [
+          "170 minute lab late 14:00",
+          "170 minute lab late 15:00",
+          "170 minute lab late 16:00",
+          "170 minute lab late 17:00"
+        ],
+        "evening": [
+          "170 minute lab evening 18:00",
+          "170 minute lab evening 19:00",
+          "170 minute lab evening 19:30"
+        ]
       }
     },
     {
-      "type": "LBC",
-      "delivery": "P",
-      "credits": 2,
-      "minutes_per_credit": 110,
+      "schedule_type": "lab_with_credit",
+      "contact_hours": 4,
+      "minutes": 220,
       "tags": {
-        "core": "220 minute lab core even-hour starts"
+        "early": [
+          "220 minute lab early 06:00",
+          "220 minute lab early 08:00"
+        ],
+        "core": [
+          "220 minute lab core even-hour starts"
+        ],
+        "late": [
+          "220 minute lab late 16:00"
+        ],
+        "evening": [
+          "220 minute lab evening 18:00"
+        ]
       }
+    },
+    {
+      "schedule_type": "lab_with_credit",
+      "contact_hours": 6,
+      "minutes": 340,
+      "tags": {}
     }
-  ]
+  ],
+  "room_defaults": {
+    "SET 101": "110 minute lab core even-hour starts",
+    "SET 214": "110 minute lab core odd-hour starts",
+    "SET 412": "110 minute lab core even-hour starts",
+    "SET 309": "170 minute lab core 11:00",
+    "SET 407": "170 minute lab core 10 and 1 starts",
+    "SET 409": "170 minute lab core 10 and 1 starts",
+    "SET 308": "170 minute lab core 9 and noon starts"
+  }
 }

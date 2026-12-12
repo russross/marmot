@@ -16,23 +16,57 @@ function status(code: string | null, message: string | null): void {
     throw new RpcError(code === null ? 2 : Number(code), description);
 }
 
-type Unary = "BulkLoad" | "GetRoot" | "GetNodes" | "ReportReconciliation" | "Commit" | "Login" | "WhoAmI" | "Apply" | "Preview" | "SetPassword" | "Start" | "Cancel";
+type Unary = "BulkLoad" | "GetRoot" | "GetNodes" | "ReportReconciliation" | "Commit" | "Login" | "Logout" | "WhoAmI" | "Apply" | "Preview" | "SetPassword" | "Start" | "Cancel";
 type Method = Unary | "WatchRoot" | "Workers" | "Watch";
+export type LoginStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export class Transport {
     private readonly endpoint: string;
-    private session?: { token: string; actingRole?: "college-admin" };
+    private session?: { token: Uint8Array; encoded: string; actingRole?: "college-admin" };
+    private readonly storageKey: string;
 
-    constructor(endpoint: string, private readonly signal: AbortSignal) {
+    constructor(endpoint: string, private readonly signal: AbortSignal, private readonly storage?: LoginStorage) {
         const url = new URL(endpoint, globalThis.location?.href);
-        if (!["https:", "http:"].includes(url.protocol) || url.search || url.hash) {
+        if (!["https:", "http:"].includes(url.protocol) || url.search || url.hash || url.username || url.password) {
             throw new Error("Use an HTTP or HTTPS scheduling server URL.");
         }
+        if (storage && url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+            throw new Error("Remembered sign-in requires HTTPS or localhost.");
+        }
         this.endpoint = url.href.replace(/\/$/, "");
+        this.storageKey = `marmot.login:${this.endpoint}`;
     }
 
+    get identity() { return this.session; }
+
     authorize(token: Uint8Array, actingRole?: "college-admin"): void {
-        this.session = { token: btoa(String.fromCharCode(...token)), actingRole };
+        this.session = { token, encoded: btoa(String.fromCharCode(...token)), actingRole };
+    }
+
+    restore(): void {
+        const saved = this.storage?.getItem(this.storageKey);
+        if (saved == null) return;
+        const match = /^([A-Za-z0-9+/]{43}=)(:college-admin)?$/.exec(saved);
+        if (!match) {
+            this.storage?.removeItem(this.storageKey);
+            return;
+        }
+        this.authorize(Uint8Array.from(atob(match[1]), c => c.charCodeAt(0)), match[2] ? "college-admin" : undefined);
+    }
+
+    private get savedLogin(): string | undefined {
+        if (this.session) return this.session.encoded + (this.session.actingRole ? ":college-admin" : "");
+    }
+
+    remember(): void {
+        const value = this.savedLogin;
+        if (value) this.storage?.setItem(this.storageKey, value);
+    }
+
+    forget(): void {
+        // A different tab may have saved a newer login for this endpoint.
+        const value = this.savedLogin;
+        if (value && this.storage?.getItem(this.storageKey) === value) this.storage.removeItem(this.storageKey);
     }
 
     async call(method: Unary, bytes: Uint8Array = empty): Promise<Uint8Array> {
@@ -59,19 +93,20 @@ export class Transport {
         new DataView(request.buffer).setUint32(1, bytes.length);
         request.set(bytes, 5);
         const solving = method === "Workers" || method === "Watch" || method === "Start" || method === "Cancel";
-        const service = solving ? "SolverRuns" : (method === "Commit") ? "Scheduling" : (method === "Login" || method === "SetPassword" || method === "WhoAmI") ? "Accounts"
+        const service = solving ? "SolverRuns" : (method === "Commit") ? "Scheduling" : (method === "Login" || method === "Logout" || method === "SetPassword" || method === "WhoAmI") ? "Accounts"
             : (method === "Apply" || method === "Preview") ? "PolicyAdministration" : "SnapshotSync";
         const headers = new Headers({
             "content-type": "application/grpc-web+proto",
             accept: "application/grpc-web+proto",
             "x-grpc-web": "1",
         });
-        if ((solving || method === "Commit" || method === "Apply" || method === "Preview" || method === "WhoAmI") && this.session) {
-            headers.set("marmot-session-bin", this.session.token);
+        if ((solving || method === "Commit" || method === "Apply" || method === "Preview" || method === "WhoAmI" || method === "Logout") && this.session) {
+            headers.set("marmot-session-bin", this.session.encoded);
             if (this.session.actingRole) headers.set("marmot-acting-role", this.session.actingRole);
         }
         const response = await fetch(`${this.endpoint}/marmot.sync.v1.${service}/${method}`, {
             method: "POST",
+            redirect: "error",
             headers,
             body: request,
             signal,
@@ -126,6 +161,12 @@ export class Transport {
             }
             if (filled || payload) throw new Error("Truncated gRPC response.");
             if (!trailer) status(response.headers.get("grpc-status"), response.headers.get("grpc-message"));
+        } catch (error) {
+            if (error instanceof RpcError && error.code === 16 && this.session) {
+                this.forget();
+                this.session = undefined;
+            }
+            throw error;
         } finally {
             await reader.cancel().catch(() => {});
             reader.releaseLock();

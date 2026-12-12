@@ -228,15 +228,22 @@ pub(crate) fn generate_observed_schedule<'filter>(
     let mut max_violations = Score::new();
 
     // the best schedule so far
-    let mut best = None;
+    let mut best: Option<Schedule> = None;
 
     // Process each priority level in order
     let max_priority = sat_criteria.max_priority().min(config.stop_after_priority.unwrap_or(MAX_PRIORITY));
     let mut certified = 0;
     let mut certification_open = true;
     for priority in 0..=max_priority {
-        let constraints = sat_criteria.criteria_at_priority(priority);
-        if constraints.is_empty() && priority > 0 {
+        if priority > 0 && run.prepared.hallpass_count(priority) == 0 {
+            // A vacuous level cannot improve on the last model.
+            if certification_open && let Some(schedule) = &mut best {
+                certified = priority as usize + 1;
+                schedule.optimum_score_prefix = schedule.score.levels[..certified].to_vec();
+                if priority == max_priority {
+                    save(schedule, &format!("SAT generated: up to priority level {priority}"))?;
+                }
+            }
             continue;
         }
 

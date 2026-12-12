@@ -1,7 +1,7 @@
 //! Admission and routing for externally hosted solver runs.
 use super::{SchedulingService, policy, status};
 use crate::authorization::{Action, GrantScope, scope_resource};
-use crate::prepared_input::SolverSnapshot;
+use crate::prepared_input::{SolverSnapshot, objective_kind};
 use crate::store::{CommitError, accounts};
 use crate::transactions::{
     CommitAuthority, SchedulingTransaction, apply_changes, decode, invalid, preview_commit, snapshot_records,
@@ -239,17 +239,11 @@ impl SchedulingService {
             .iter()
             .filter(|leaf| {
                 let kind = leaf.path.as_ref().and_then(|path| path.keys.first()).map(Vec::as_slice);
-                matches!(kind, Some(b"term" | b"rooms" | b"slots" | b"placement_present"))
-                    || matches!(decode(&leaf.value), Ok(Value::Assignment(assignment))
-                        if !source.invalid_assignments.contains(&assignment.section))
-                    || (kind == Some(b"prepared")
-                        && matches!(
-                            decode(&leaf.value),
-                            Ok(Value::Section(_)
-                                | Value::SectionConflict(_)
-                                | Value::AntiConflict(_)
-                                | Value::Preferences(_))
-                        ))
+                kind.is_some_and(objective_kind)
+                    || kind == Some(b"placement")
+                    || (kind == Some(b"assignment")
+                        && matches!(decode(&leaf.value), Ok(Value::Assignment(assignment))
+                        if !source.invalid_assignments.contains(&assignment.section)))
             })
             .cloned()
             .collect();

@@ -101,7 +101,7 @@ impl Cache {
         let mut state = None;
         let mut term = None;
         for (path, bytes) in &self.leaves {
-            if path.first().is_some_and(|head| head == b"prepared") {
+            if path.first().is_some_and(|head| head.starts_with(b"prepared_")) {
                 continue;
             }
             let value = SharedRecord::decode(bytes.as_slice()).map_err(display)?.value.ok_or("missing record")?;

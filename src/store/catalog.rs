@@ -1,20 +1,11 @@
-//! Relational course catalog and course formats.
+//! Relational course catalog.
 use super::insert_record;
 use crate::transactions::{CommitError, Records, Rename, decode, invalid};
+use crate::wire::Course;
 use crate::wire::record::Value;
-use crate::wire::{Course, CourseFormat};
 use sqlite::{Connection, State};
 
 pub(super) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS course_format (
-    name TEXT PRIMARY KEY CHECK(length(trim(name)) > 0),
-    workload_multiplier REAL CHECK(workload_multiplier >= 0),
-    meeting_time_multiplier REAL CHECK(meeting_time_multiplier >= 0),
-    has_scheduled_meetings INTEGER CHECK(has_scheduled_meetings IN (0, 1)),
-    default_credits REAL CHECK(default_credits >= 0),
-    default_workload_credits REAL CHECK(default_workload_credits >= 0),
-    weekly_minutes REAL CHECK(weekly_minutes >= 0)
-) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS course (
     code TEXT PRIMARY KEY CHECK(length(trim(code)) > 0),
     department TEXT NOT NULL REFERENCES department(name) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
@@ -22,7 +13,6 @@ CREATE TABLE IF NOT EXISTS course (
     section_count_override INTEGER CHECK(section_count_override BETWEEN 0 AND 4294967295),
     minimum_credits REAL CHECK(minimum_credits >= 0),
     maximum_credits REAL CHECK(maximum_credits >= 0),
-    format TEXT REFERENCES course_format(name) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
     short_title TEXT, description TEXT, workload_credits REAL CHECK(workload_credits >= 0),
     minimum_contact_hours REAL CHECK(minimum_contact_hours >= 0), maximum_contact_hours REAL CHECK(maximum_contact_hours >= 0),
     schedule_type TEXT, enrollment_classification TEXT, delivery_method TEXT,
@@ -49,27 +39,12 @@ CREATE TABLE IF NOT EXISTS course_rotation (
 ";
 
 pub(super) fn handles(key: &[u8]) -> bool {
-    key.starts_with(b"course/") || key.starts_with(b"course_format/")
+    key.starts_with(b"course/")
 }
 
 pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitError> {
-    let mut formats = db.prepare(
-        "SELECT name, workload_multiplier, meeting_time_multiplier, has_scheduled_meetings, default_credits, default_workload_credits, weekly_minutes FROM course_format",
-    )?;
-    while formats.next()? == State::Row {
-        let format = CourseFormat {
-            name: formats.read(0)?,
-            default_credits: formats.read(4)?,
-            default_workload_credits: formats.read(5)?,
-            weekly_minutes: formats.read(6)?,
-            workload_multiplier: formats.read(1)?,
-            meeting_time_multiplier: formats.read(2)?,
-            has_scheduled_meetings: formats.read::<Option<i64>, _>(3)?.map(|flag| flag != 0),
-        };
-        insert_record(records, format!("course_format/{}", format.name).into_bytes(), Value::CourseFormat(format))?;
-    }
     let mut courses = db.prepare(
-        "SELECT code, department, title, section_count_override, minimum_credits, maximum_credits, format, short_title, description, workload_credits, minimum_contact_hours, maximum_contact_hours, schedule_type, enrollment_classification, delivery_method, required_course, rotation_hiatus FROM course",
+        "SELECT code, department, title, section_count_override, minimum_credits, maximum_credits, short_title, description, workload_credits, minimum_contact_hours, maximum_contact_hours, schedule_type, enrollment_classification, delivery_method, required_course, rotation_hiatus FROM course",
     )?;
     let mut requisites = db.prepare(
         "SELECT requisite, is_corequisite FROM course_requisite WHERE course = ?1 ORDER BY is_corequisite, requisite",
@@ -84,17 +59,16 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
             section_count_override: courses.read::<Option<i64>, _>(3)?.map(|count| count as u32),
             minimum_credits: courses.read(4)?,
             maximum_credits: courses.read(5)?,
-            format: courses.read(6)?,
-            short_title: courses.read(7)?,
-            description: courses.read(8)?,
-            workload_credits: courses.read(9)?,
-            minimum_contact_hours: courses.read(10)?,
-            maximum_contact_hours: courses.read(11)?,
-            schedule_type: courses.read(12)?,
-            enrollment_classification: courses.read(13)?,
-            delivery_method: courses.read(14)?,
-            required_course: courses.read::<Option<i64>, _>(15)?.map(|flag| flag != 0),
-            rotation_hiatus: courses.read::<Option<i64>, _>(16)?.map(|flag| flag != 0),
+            short_title: courses.read(6)?,
+            description: courses.read(7)?,
+            workload_credits: courses.read(8)?,
+            minimum_contact_hours: courses.read(9)?,
+            maximum_contact_hours: courses.read(10)?,
+            schedule_type: courses.read(11)?,
+            enrollment_classification: courses.read(12)?,
+            delivery_method: courses.read(13)?,
+            required_course: courses.read::<Option<i64>, _>(14)?.map(|flag| flag != 0),
+            rotation_hiatus: courses.read::<Option<i64>, _>(15)?.map(|flag| flag != 0),
             ..Default::default()
         };
         requisites.reset()?;
@@ -131,7 +105,6 @@ pub(super) fn delete(db: &Connection, key: &[u8]) -> Result<(), CommitError> {
         db,
         match kind {
             "course" => "DELETE FROM course WHERE code = ?1",
-            "course_format" => "DELETE FROM course_format WHERE name = ?1",
             _ => return Err(invalid("invalid catalog key")),
         },
         name,
@@ -147,22 +120,6 @@ fn execute_key(db: &Connection, sql: &str, key: &str) -> Result<(), CommitError>
 
 pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
     match decode(encoded)? {
-        Value::CourseFormat(format) => {
-            let mut statement = db.prepare(
-                "INSERT INTO course_format VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(name) DO UPDATE SET workload_multiplier = excluded.workload_multiplier,
-                 meeting_time_multiplier = excluded.meeting_time_multiplier,
-                 has_scheduled_meetings = excluded.has_scheduled_meetings, default_credits = excluded.default_credits, default_workload_credits = excluded.default_workload_credits, weekly_minutes = excluded.weekly_minutes",
-            )?;
-            statement.bind((1, format.name.as_str()))?;
-            statement.bind((5, format.default_credits))?;
-            statement.bind((6, format.default_workload_credits))?;
-            statement.bind((7, format.weekly_minutes))?;
-            statement.bind((2, format.workload_multiplier))?;
-            statement.bind((3, format.meeting_time_multiplier))?;
-            statement.bind((4, format.has_scheduled_meetings.map(i64::from)))?;
-            statement.next()?;
-        }
         Value::Course(course) => save_course(db, course)?,
         _ => return Err(invalid("invalid catalog record")),
     }
@@ -172,10 +129,10 @@ pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
 fn save_course(db: &Connection, course: Course) -> Result<(), CommitError> {
     let code = course.code.as_str();
     let mut statement = db.prepare(
-        "INSERT INTO course VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+        "INSERT INTO course VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(code) DO UPDATE SET department = excluded.department, title = excluded.title,
          section_count_override = excluded.section_count_override, minimum_credits = excluded.minimum_credits,
-         maximum_credits = excluded.maximum_credits, format = excluded.format,
+         maximum_credits = excluded.maximum_credits,
          short_title = excluded.short_title, description = excluded.description, workload_credits = excluded.workload_credits,
          minimum_contact_hours = excluded.minimum_contact_hours, maximum_contact_hours = excluded.maximum_contact_hours,
          schedule_type = excluded.schedule_type, enrollment_classification = excluded.enrollment_classification,
@@ -187,17 +144,16 @@ fn save_course(db: &Connection, course: Course) -> Result<(), CommitError> {
     statement.bind((4, course.section_count_override.map(i64::from)))?;
     statement.bind((5, course.minimum_credits))?;
     statement.bind((6, course.maximum_credits))?;
-    statement.bind((7, course.format.as_deref()))?;
-    statement.bind((8, course.short_title.as_deref()))?;
-    statement.bind((9, course.description.as_deref()))?;
-    statement.bind((10, course.workload_credits))?;
-    statement.bind((11, course.minimum_contact_hours))?;
-    statement.bind((12, course.maximum_contact_hours))?;
-    statement.bind((13, course.schedule_type.as_deref()))?;
-    statement.bind((14, course.enrollment_classification.as_deref()))?;
-    statement.bind((15, course.delivery_method.as_deref()))?;
-    statement.bind((16, course.required_course.map(i64::from)))?;
-    statement.bind((17, course.rotation_hiatus.map(i64::from)))?;
+    statement.bind((7, course.short_title.as_deref()))?;
+    statement.bind((8, course.description.as_deref()))?;
+    statement.bind((9, course.workload_credits))?;
+    statement.bind((10, course.minimum_contact_hours))?;
+    statement.bind((11, course.maximum_contact_hours))?;
+    statement.bind((12, course.schedule_type.as_deref()))?;
+    statement.bind((13, course.enrollment_classification.as_deref()))?;
+    statement.bind((14, course.delivery_method.as_deref()))?;
+    statement.bind((15, course.required_course.map(i64::from)))?;
+    statement.bind((16, course.rotation_hiatus.map(i64::from)))?;
     statement.next()?;
     execute_key(db, "DELETE FROM course_requisite WHERE course = ?1", code)?;
     let mut requisite = db.prepare("INSERT INTO course_requisite VALUES (?1, ?2, ?3)")?;
@@ -232,7 +188,6 @@ fn save_course(db: &Connection, course: Course) -> Result<(), CommitError> {
 pub(crate) fn rename(db: &Connection, rename: &Rename) -> Result<(), CommitError> {
     let (sql, old, new) = match rename {
         Rename::Course(old, new) => ("UPDATE course SET code = ?2 WHERE code = ?1", old, new),
-        Rename::CourseFormat(old, new) => ("UPDATE course_format SET name = ?2 WHERE name = ?1", old, new),
         _ => return Ok(()),
     };
     let mut statement = db.prepare(sql)?;
@@ -265,7 +220,6 @@ mod tests {
             section_count_override: Some(0),
             minimum_credits: Some(-0.0),
             maximum_credits: Some(4.5),
-            format: Some("Lab".into()),
             rotations: vec!["Fall".into(), "Spring".into()],
             short_title: Some("Sys".into()),
             description: Some("Course description".into()),
@@ -279,35 +233,25 @@ mod tests {
             rotation_details: vec!["fall_odd".into()],
             rotation_hiatus: Some(false),
         };
-        let mut format = CourseFormat {
-            name: "Lab".into(),
-            workload_multiplier: Some(1.5),
-            has_scheduled_meetings: Some(false),
-            ..Default::default()
-        };
         for value in [
             Value::Course(course.clone()),
             Value::Course(Course { code: "CS 1000".into(), department: "Computing".into(), ..Default::default() }),
-            Value::CourseFormat(format.clone()),
         ] {
             let (_, bytes) = canonical(Record { value: Some(value) }).unwrap();
             save(&db, &bytes).unwrap();
         }
         db.execute("COMMIT").unwrap();
         rename(&db, &Rename::Course("CS 1000".into(), "CS 1010".into())).unwrap();
-        rename(&db, &Rename::CourseFormat("Lab".into(), "Laboratory".into())).unwrap();
         let mut records = Records::new();
         load(&db, &mut records).unwrap();
         course.prerequisites = vec!["CS 1010".into()];
         course.corequisites = vec!["CS 1010".into()];
-        course.format = Some("Laboratory".into());
         course.minimum_credits = Some(0.0);
-        format.name = "Laboratory".into();
-        for value in [Value::Course(course), Value::CourseFormat(format)] {
+        {
+            let value = Value::Course(course);
             let (key, bytes) = canonical(Record { value: Some(value) }).unwrap();
             assert_eq!(records[&key], bytes);
         }
         assert!(db.execute("DELETE FROM course WHERE code = 'CS 1010'").is_err());
-        assert!(db.execute("DELETE FROM course_format WHERE name = 'Laboratory'").is_err());
     }
 }

@@ -10,7 +10,9 @@ Import the public API from `client/index.ts`, or import `connect` from the deplo
 
 | API                                | Behavior                                                                                                                                             |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `connect(endpoint, { signal?, credentials? })`   | Loads WASM, bulk-loads and verifies one snapshot, and starts following updates. Rejects on initial load failure. The optional signal closes the session. Credentials supply the account, password, and optional college-admin acting role. |
+| `connect(endpoint, { signal?, credentials?, remember? })`   | Loads WASM, bulk-loads and verifies one snapshot, and starts following updates. Rejects on initial load failure. The optional signal closes the session. Credentials supply the account, password, and optional college-admin acting role. |
+| `session.account`                  | Account verified against the current root, or null while unavailable, anonymous or closed. |
+| `session.actingRole`               | Selected `"college-admin"` role or undefined. Authorization also requires the corresponding live grant. |
 | `session.summary()`                | Returns term identity, root, total counts, and placement state. `term` and `unplaced` can be null. This summary covers the full term.                  |
 | `session.connection`               | Reports `ready`, `reconnecting` with a message, or `closed`. Reads during reconnection and after close use the last verified snapshot.                 |
 | `session.scopes()`                 | Lists valid scope descriptors for the current term. Faculty accounts start in personal scope. College-admin and other sessions start in college scope.                                                              |
@@ -19,7 +21,14 @@ Import the public API from `client/index.ts`, or import `connect` from the deplo
 | `session.inspect({ kind, terms? })` | Returns a synchronous scoped inspection of the current snapshot. An empty term list matches all rows of that kind.                                    |
 | `session.watchInspection(query, listener)` | Calls the listener immediately and when the visible result changes after synchronization or a scope switch. Returns an unsubscribe function.     |
 | `session.subscribe(listener)`      | Observes later `connection`, `scope`, `update`, `draft`, and `stale` events. Read getters or call `summary()` for initial values. Returns an unsubscribe function.      |
+| `await session.logout()`           | Clears the matching saved sign-in, revokes this login on the server and closes. Other independent logins remain valid. |
 | `session.close()`                  | Aborts the watcher and pending network work, sends a closed event, releases WASM cache memory, and ends subscriptions. Repeated calls are safe.        |
+
+Sign-in lasts 90 days from login. Pass `remember: localStorage` with credentials to persist the opaque bearer token and selected role for the normalized server endpoint. The client accepts a storage object with `getItem`, `setItem` and `removeItem`. Use HTTPS or a loopback endpoint. The password stays out of storage. Any script on the UI origin can read local storage, so use a trusted, dedicated origin. Omit `remember` for an in-memory session.
+
+On startup pass the same storage without credentials. The server checks the remembered session through WhoAmI. Missing, malformed, expired or revoked logins leave the client anonymous. A rejected token is removed. Connection failures retain the saved login. Omit both options to browse anonymously even with a saved login.
+
+Use `close()` or abort for normal page teardown. Both preserve sign-in. Call `logout()` on the open session for explicit sign-out. It closes even if revocation fails. A rejected promise means the server may still accept the token. Logging out in an older tab leaves a newer saved login intact.
 
 `kinds` lists the supported query kinds. `scopeLabel(scope)` returns a display label. Use the complete scope descriptor as selection state because labels can coincide.
 
@@ -50,7 +59,7 @@ Inspection scopes
 *   **Department** includes its courses, sections, faculty, programs, and their owned conflict sets.
 *   **Program** includes its conflict sets and the courses and sections those sets name, including referenced records in other departments. A course selector includes all its sections. A section selector includes that section and its course. Faculty teaching the resulting sections are available in this view.
 *   **Faculty** includes that person, their assigned sections and the courses of those sections. Shared cross-listed and supplemental meetings follow their teaching relationships.
-*   All scopes include term metadata and the shared rooms, times, tags, buildings, and course formats directly used by visible records. Related summaries use the same scope as top-level rows. Prepared pair conflicts are visible within a scope when both sections are present.
+*   All scopes include term metadata and the shared rooms, times, tags, and buildings directly used by visible records. Related summaries use the same scope as top-level rows. Prepared pair conflicts are visible within a scope when both sections are present.
 
 All scope descriptors are selectable, and the session holds the complete dataset. The selected view does not authorize edits.
 
@@ -116,7 +125,13 @@ Term lints
 
 Use `session.lints()` for a synchronous list or `session.watchLints(listener)` for an immediate result and subsequent changes after synchronization or scope selection. Each finding carries a stable row key, rule kind, integer priority (higher first), message, primary subject, and related natural-key references shaped as `{kind, key}`. Group by kind and link using the typed references. Scope membership uses the subject, including cross-listed aliases of a shared section. Workload totals include all assignments even in narrow views. Lints are advisory and do not affect edits, placements or solver scoring.
 
-For section entry, use the section format override or the course format. Fixed format defaults supply suggested credits, workload credits and full-term weekly minutes. Otherwise use fixed catalog credits and the format multipliers when available. Keep missing workload nullable until a user records it. A case-by-case format supplies no formula.
+Section inputs expose nullable `credit_hours`, `workload_credits`, `contact_hours`, `schedule_type`, `enrollment_classification` and `delivery_method`. Use null for inheritance. Inspection shows effective values. Read the input for explicit decisions. When adding a scheduled primary section, omit both `slots` and `slot_tags` to request the recommended core tag when available. The client uses the unique core option, a compatible hint for a single named room without room tags, or the rule’s explicit core default. No automatic selection applies to aliases, online sections, half terms or Hurricane listings. Explicit arrays, including empty ones, preserve the caller’s selection.
+
+Review `section.override` for conflicts with catalog values and `section.clarification` for selections within ranges or choices and values filling catalog gaps. Unresolved values emit `section.unknown_` followed by `credits`, `workload`, `contact_hours`, `schedule_type`, `enrollment_classification` or `delivery_method`. Use the exported `sectionDetails(section, course)` with the input values from `readInput`. It returns effective `credits`, `hours`, `workload`, `schedule`, `classification`, `delivery`, expected weekly `minutes`, `tags` and `defaultCore`. Each optional `tags.early`, `tags.core`, `tags.late` and `tags.evening` lists alternative tag names. Check that the desired tag exists in the term before offering it. An absent `defaultCore` leaves the choice to the caller.
+
+Review `section.contact_time` for weekly minute mismatches and `section.mixed_contact_times` for different weekly totals in the prepared domain. Authored selectors can trigger `section.narrow_slot_tag` for a strict subset of a standard tag, `section.mixed_slot_patterns` for incompatible alternatives and `section.nonstandard_slot_tag` for other nonstandard selections. These findings are advisory.
+
+An authored preference remains editable when it cannot apply to the current timetable. Inspection marks requests with no effective priority as inactive. Show `preference.inactive` with the faculty member, request position and description. A target with no eligible members uses the more specific `preference.unmatched_target`. When balancing is deferred, show the faculty diagnostic instead of one inactive finding per request.
 
 
 Course catalog metadata

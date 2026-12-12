@@ -5,6 +5,8 @@ Marmot builds a university timetable for one term. Users describe offerings, tea
 
 Marmot evolves forward. Add backward compatibility or migration shims only with explicit direction or approval from the project owner.
 
+Use [the roadmap](TODO.md) for project-wide TODOs and [the Fall 2027 review](data/fall2027-review.md) for seed findings. Keep both current as work closes or decisions change.
+
 Binding specifications
 ----------------------
 
@@ -13,6 +15,7 @@ Preserve the semantics below across implementations. Change the applicable speci
 | Specification                           | Responsibility |
 |-----------------------------------------|----------------|
 | [Input data graph](spec/input.md)       | Authored objects, identities, relationships and wire layouts |
+| [Time slots](spec/time-slots.md)        | Semantic tags, defaults, historical evidence, exceptions and lints |
 | [Processed data](spec/processed.md)     | Preparation, activity resolution, diagnostics and projection |
 | [Scoring](spec/scoring.md)              | Violations, domains, balancing and incremental evaluation |
 | [Authorization](spec/authorization.md)   | Cedar requests, policies and delegation |

@@ -36,7 +36,7 @@ Use the semantic difference between the committed and proposed records to constr
 | Section edit | Registration, delivery/workload, teaching roster, room options, time options, or listing relationships for the affected section. Adding, removing, or retargeting a listing link checks authority over the affected primary activities as well as the edited listing. Department closures apply at each endpoint. |
 | Assignment change | Placement of each affected activity, including an explicitly displaced activity. |
 | Course or program edit | Catalog, ownership or offering-plan facet, program profile, or named curriculum rule. |
-| Shared or administrative edit | The specific calendar, building, room, slot, group, format, department, role grant, delegation or control being changed. |
+| Shared or administrative edit | The specific calendar, building, room, slot, group, department, role grant, delegation or control being changed. |
 
 Creation checks the containing scope and initial facets. Deletion checks removal of the object. A transfer requires authority in both the source and destination scope. A rename authorizes changing the identity and any independently requested facet edits. Server-maintained reference rewrites preserve their other contents. Resolve dependent references in the final graph and use their pre-rename identities to evaluate committed policy. Administrative macro parameters bind the department, actors, allowed operations and resource types. Validate each generated policy against the supported schema before inserting it. The shared policy schema defines one Cedar action per mutation facet and uses typed natural-key entities. Named macros expand to relational bindings for validated permit and forbid templates.
 

@@ -1,9 +1,10 @@
-import { collectLints, type Lint } from "./lints";
+import { sectionDetails } from "./section";
+import { collectLints, preferenceNames, type Lint } from "./lints";
 import { Dataset, type Records } from "./records";
 
 export const kinds = [
     "term", "departments", "programs", "courses", "sections", "faculty", "rooms", "timeslots",
-    "buildings", "formats", "roomtags", "slottags", "conflicts", "anticonflicts",
+    "buildings", "roomtags", "slottags", "conflicts", "anticonflicts",
     "sectionconflicts", "placements", "diagnostics",
 ] as const;
 
@@ -46,14 +47,6 @@ const detail = (label: string, ...values: (string | number | boolean | null | un
     label, values: values.filter((value) => value != null && value !== "").map(String),
 });
 const priority = (level: number) => level === 0 ? "hard" : `priority ${level}`;
-const preferenceNames = [
-    "Unknown preference", "Want a day off", "Do not want a day off", "Want the same day off as",
-    "Spread classes evenly across days", "Keep back-to-back classes in the same room",
-    "Pack classes into as few rooms as possible", "Avoid time slot", "Avoid section in rooms",
-    "Avoid section in time slots", "Use the same time pattern", "Avoid gaps shorter than",
-    "Avoid gaps longer than", "Avoid class clusters shorter than", "Avoid class clusters longer than",
-];
-
 export class InspectionIndex {
     private readonly rows = new Map<string, Row>();
     private readonly owned = new Map<string, Set<string>>();
@@ -92,14 +85,6 @@ export class InspectionIndex {
             this.own(key("departments", item.department), row);
         }
         for (const item of data.values("building")) this.add("buildings", [item.name], item.name);
-        for (const item of data.values("course_format")) {
-            this.add("formats", [item.name], item.name, [
-                detail("Default credits", item.default_credits), detail("Default workload credits", item.default_workload_credits),
-                detail("Full-term weekly minutes", item.weekly_minutes), detail("Workload multiplier", item.workload_multiplier),
-                detail("Meeting time multiplier", item.meeting_time_multiplier),
-                detail("Scheduled meetings", item.has_scheduled_meetings),
-            ]);
-        }
 
         for (const item of data.values("room")) {
             const row = this.add("rooms", [item.name], `${item.name} · ${item.capacity} seats`);
@@ -121,6 +106,7 @@ export class InspectionIndex {
         }
 
         const courses = data.values("course");
+        const catalog = new Map(courses.map(c => [c.code, c]));
         for (const item of courses) {
             const row = this.add("courses", [item.code], `${item.code} · ${item.title} (${item.department})`, [
                 detail("Credits, minimum and maximum", item.minimum_credits, item.maximum_credits),
@@ -133,7 +119,6 @@ export class InspectionIndex {
             ]);
             this.link(row, "Prerequisites", ...item.prerequisites.map((id) => key("courses", id)));
             this.link(row, "Corequisites", ...item.corequisites.map((id) => key("courses", id)));
-            if (item.format) this.link(row, "Format", key("formats", item.format));
             this.own(key("departments", item.department), row);
         }
 
@@ -155,7 +140,7 @@ export class InspectionIndex {
                     return [`${index + 1}. ${preferenceNames[request.kind] ?? "Unknown preference"}`,
                         request.section, request.slot, request.other_faculty,
                         request.minutes === null ? null : `${request.minutes} min`, request.targets.join(", "),
-                        level == null ? null : `(effective priority ${level})`].filter(Boolean).join(" ");
+                        level == null ? "(inactive)" : `(effective priority ${level})`].filter(Boolean).join(" ");
                 }) ?? [])),
             ]);
             this.own(key("departments", item.department), row);
@@ -167,13 +152,16 @@ export class InspectionIndex {
         const unplaced = new Set(score?.unplaced);
         const assignments = new Map(data.values("assignment").map((item) => [item.section, item]));
         for (const item of sections) {
+            const effective = sectionDetails(item, catalog.get(item.course));
             const activity = item.primary_section ?? item.code;
             const domain = prepared.get(activity);
             const assignment = assignments.get(activity);
             const meeting = unplaced.has(activity) ? "Unplaced" : assignment ? `${assignment.slot}${assignment.room ? ` in ${assignment.room}` : ""}`
                 : domain ? (placed ? "Unplaced" : "No placement yet") : "Unscheduled";
             const row = this.add("sections", [item.code], `${item.code} (${item.department}) · ${meeting}`, [
-                detail("Credits", item.credit_hours), detail("Workload credits", item.workload_credits),
+                detail("Credits", effective.credits), detail("Workload credits", effective.workload),
+                detail("Contact hours", effective.hours), detail("Schedule type", effective.schedule),
+                detail("Enrollment classification", effective.classification), detail("Delivery method", effective.delivery),
                 detail("Seats", item.seats_capacity), detail("Waitlist capacity", item.waitlist_capacity),
                 detail("Campus", item.campus), detail("Requires room", domain?.requires_room ?? item.requires_room),
                 detail("Penalized rooms", ...(domain?.room_penalties.map((item) => `${item.room} (${priority(item.priority)})`) ?? [])),
@@ -182,7 +170,6 @@ export class InspectionIndex {
             const course = key("courses", item.course);
             this.link(course, "Sections", row);
             this.link(row, "Course", course);
-            if (item.format) this.link(row, "Format", key("formats", item.format));
             if (item.primary_section) {
                 const primary = key("sections", item.primary_section);
                 this.link(row, "Primary section", primary);
@@ -346,7 +333,7 @@ export class InspectionIndex {
             const row = this.rows.get(id);
             if (row?.kind !== "sections" && row?.kind !== "faculty" && row?.kind !== "courses") continue;
             for (const [label, targets] of row.links) {
-                if (["Course", "Format", "Placement", "Diagnostics", "Room tags", "Time tags",
+                if (["Course", "Placement", "Diagnostics", "Room tags", "Time tags",
                     "Explicit rooms", "Explicit times", "Eligible rooms", "Eligible times", "Anti-conflict"].includes(label)
                     || (scope.level === "program" && label === "Faculty")) {
                     for (const target of targets) visible.add(target);
@@ -356,7 +343,7 @@ export class InspectionIndex {
         for (const id of [...visible]) {
             const row = this.rows.get(id);
             const labels = row?.kind === "placements" ? ["Time", "Room"] :
-                row?.kind === "courses" ? ["Format"] : row?.kind === "faculty" ? ["Diagnostics"] : [];
+                row?.kind === "faculty" ? ["Diagnostics"] : [];
             for (const label of labels) {
                 for (const target of row?.links.get(label) ?? []) visible.add(target);
             }

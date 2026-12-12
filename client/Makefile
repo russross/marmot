@@ -9,7 +9,7 @@ wasm:
 browser: wasm
 	bun build index.ts --target=browser --format=esm --outfile=generated/browser/marmot.js
 	cp generated/marmot_browser_bg.wasm generated/browser/
-	bun run tsc --declaration --emitDeclarationOnly --outDir generated/browser index.ts --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022,DOM,DOM.Iterable --strict --skipLibCheck --types bun
+	bun run tsc --declaration --emitDeclarationOnly --rootDir . --outDir generated/browser index.ts --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022,DOM,DOM.Iterable --strict --skipLibCheck --types bun
 	mv generated/browser/index.d.ts generated/browser/marmot.d.ts
 
 server:

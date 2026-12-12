@@ -204,6 +204,11 @@
       "capacity": 65
     },
     {
+      "name": "COE 118",
+      "building": "COE",
+      "capacity": 20
+    },
+    {
       "name": "COE 121",
       "building": "COE",
       "capacity": 60
@@ -235,6 +240,16 @@
     },
     {
       "name": "GCB 319",
+      "building": "GCB",
+      "capacity": 40
+    },
+    {
+      "name": "GCB 320",
+      "building": "GCB",
+      "capacity": 40
+    },
+    {
+      "name": "GCB 322",
       "building": "GCB",
       "capacity": 40
     },
@@ -557,6 +572,11 @@
       "name": "UHB 230",
       "building": "UHB",
       "capacity": 30
+    },
+    {
+      "name": "UHB 242",
+      "building": "UHB",
+      "capacity": 40
     }
   ],
   "slot": [
@@ -2063,6 +2083,12 @@
       ]
     },
     {
+      "name": "COE 118",
+      "rooms": [
+        "COE 118"
+      ]
+    },
+    {
       "name": "COE 121",
       "rooms": [
         "COE 121"
@@ -2102,6 +2128,18 @@
       "name": "GCB 319",
       "rooms": [
         "GCB 319"
+      ]
+    },
+    {
+      "name": "GCB 320",
+      "rooms": [
+        "GCB 320"
+      ]
+    },
+    {
+      "name": "GCB 322",
+      "rooms": [
+        "GCB 322"
       ]
     },
     {
@@ -2486,6 +2524,12 @@
       "name": "UHB 230",
       "rooms": [
         "UHB 230"
+      ]
+    },
+    {
+      "name": "UHB 242",
+      "rooms": [
+        "UHB 242"
       ]
     },
     {

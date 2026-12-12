@@ -39,7 +39,6 @@ actions!(
     Slot,
     RoomGroup,
     SlotGroup,
-    CourseFormat,
     CourseCatalog,
     CourseOwnership,
     CourseOfferingPlan,

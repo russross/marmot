@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS section (
     seats_capacity INTEGER CHECK(seats_capacity BETWEEN 0 AND 4294967295),
     waitlist_capacity INTEGER CHECK(waitlist_capacity BETWEEN 0 AND 4294967295),
     campus TEXT,
-    format TEXT REFERENCES course_format(name) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    contact_hours REAL CHECK(contact_hours >= 0), schedule_type TEXT, enrollment_classification TEXT, delivery_method TEXT,
     CHECK(primary_section <> code),
     CHECK(supplemental_for <> code),
     CHECK(primary_section IS NULL OR supplemental_for IS NULL)
@@ -65,7 +65,7 @@ pub(super) fn handles(key: &[u8]) -> bool {
 pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitError> {
     let mut listings = db.prepare(
         "SELECT code, department, course, requires_room, primary_section, supplemental_for, unscheduled,
-         credit_hours, workload_credits, seats_capacity, waitlist_capacity, campus, format FROM section",
+         credit_hours, workload_credits, seats_capacity, waitlist_capacity, campus, contact_hours, schedule_type, enrollment_classification, delivery_method FROM section",
     )?;
     let mut memberships = MEMBERSHIP_TABLES
         .map(|table| db.prepare(format!("SELECT target FROM {table} WHERE section = ?1 ORDER BY target")))
@@ -85,7 +85,10 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
             seats_capacity: listings.read::<Option<i64>, _>(9)?.map(|count| count as u32),
             waitlist_capacity: listings.read::<Option<i64>, _>(10)?.map(|count| count as u32),
             campus: listings.read(11)?,
-            format: listings.read(12)?,
+            contact_hours: listings.read(12)?,
+            schedule_type: listings.read(13)?,
+            enrollment_classification: listings.read(14)?,
+            delivery_method: listings.read(15)?,
             ..Default::default()
         };
         let code = section.code.clone();
@@ -117,13 +120,13 @@ pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
         return Err(invalid("invalid section record"));
     };
     let mut statement = db.prepare(
-        "INSERT INTO section VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+        "INSERT INTO section VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(code) DO UPDATE SET department = excluded.department, course = excluded.course,
          requires_room = excluded.requires_room, primary_section = excluded.primary_section,
          supplemental_for = excluded.supplemental_for, unscheduled = excluded.unscheduled,
          credit_hours = excluded.credit_hours, workload_credits = excluded.workload_credits,
          seats_capacity = excluded.seats_capacity, waitlist_capacity = excluded.waitlist_capacity,
-         campus = excluded.campus, format = excluded.format",
+         campus = excluded.campus, contact_hours = excluded.contact_hours, schedule_type = excluded.schedule_type, enrollment_classification = excluded.enrollment_classification, delivery_method = excluded.delivery_method",
     )?;
     let code = section.code.clone();
     statement.bind((1, code.as_str()))?;
@@ -138,7 +141,10 @@ pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
     statement.bind((10, section.seats_capacity.map(i64::from)))?;
     statement.bind((11, section.waitlist_capacity.map(i64::from)))?;
     statement.bind((12, section.campus.as_deref()))?;
-    statement.bind((13, section.format.as_deref()))?;
+    statement.bind((13, section.contact_hours))?;
+    statement.bind((14, section.schedule_type.as_deref()))?;
+    statement.bind((15, section.enrollment_classification.as_deref()))?;
+    statement.bind((16, section.delivery_method.as_deref()))?;
     statement.next()?;
     for (table, names) in MEMBERSHIP_TABLES.into_iter().zip(members(&mut section)) {
         let mut delete = db.prepare(format!("DELETE FROM {table} WHERE section = ?1"))?;

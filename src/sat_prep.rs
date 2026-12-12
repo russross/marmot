@@ -3,7 +3,7 @@ use crate::error::Result;
 use crate::input::Input;
 use crate::options::{RoomConflictEncoding, SatOpts};
 use crate::sat_criteria::{SatCriteria, SatCriterion};
-use crate::sat_encoders::{encode_block_preference, encode_criterion};
+use crate::sat_encoders::encode_with_pins;
 use crate::sat_solver::{
     PlacementPins, RestrictedRooms, create_basic_variables, encode_basic_constraints, encode_room_conflicts,
     encode_room_occupancy,
@@ -88,12 +88,7 @@ impl PreparedCnf {
             let mut groups = Vec::new();
             for criterion in constraints {
                 let start = template.hallpass_order.len();
-                match criterion {
-                    SatCriterion::BlockPreference { criterion, priority } => {
-                        encode_block_preference(input, &mut template, *criterion, *priority, pins)
-                    }
-                    _ => encode_criterion(input, &mut template, criterion)?,
-                }
+                encode_with_pins(input, &mut template, criterion, pins)?;
                 groups.push(template.hallpass_order[start..].to_vec());
             }
 
@@ -479,7 +474,7 @@ mod tests {
             let pins = PlacementPins::from([(0, (a, None)), (1, (b, None)), (2, (Some(0), None)), (3, (None, None))]);
             let prepared =
                 PreparedCnf::new(&input, &criteria, &SatOpts::default(), &pins, &RestrictedRooms::new()).unwrap();
-            assert_eq!(prepared.hallpass_count(10), 1);
+            assert_eq!(prepared.hallpass_count(10), expected);
             for limit in 0..=1 {
                 let mut budget = Score::new();
                 budget.levels[10] = limit;

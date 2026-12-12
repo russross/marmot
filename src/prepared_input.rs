@@ -10,6 +10,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) type Error = Box<dyn std::error::Error + Send + Sync>;
 
+// The worker and objective hash use exactly the same scheduling inputs.
+pub(crate) fn objective_kind(kind: &[u8]) -> bool {
+    matches!(
+        kind,
+        b"term"
+            | b"room"
+            | b"slot"
+            | b"prepared_section"
+            | b"prepared_preferences"
+            | b"prepared_section_conflict"
+            | b"prepared_anti_conflict"
+    )
+}
+
 enum PreferenceSource {
     Effective,
     #[cfg(feature = "authorization")]
@@ -53,15 +67,10 @@ impl SolverSnapshot {
         // Read the prepared domains from the same snapshot as the placement.
         for leaf in snapshot.leaves {
             let path = leaf.path.ok_or("missing snapshot path")?;
-            let parts: Vec<_> = path.keys.iter().map(Vec::as_slice).collect();
-            if !matches!(
-                parts.as_slice(),
-                [b"term"]
-                    | [b"placement_present"]
-                    | [b"rooms" | b"slots", _]
-                    | [b"prepared" | b"diagnostics", ..]
-                    | [b"departments", _, b"courses", _, b"sections", _, b"placement"]
-            ) {
+            let kind = path.keys.first().ok_or("empty snapshot path")?.as_slice();
+            if !objective_kind(kind)
+                && !matches!(kind, b"placement" | b"assignment" | b"diagnostic" | b"prepared_solve_metadata")
+            {
                 continue;
             }
             match Record::decode(leaf.value.as_slice())?.value.ok_or("missing snapshot value")? {
@@ -85,8 +94,7 @@ impl SolverSnapshot {
                 | Value::Course(_)
                 | Value::Department(_)
                 | Value::Program(_)
-                | Value::Building(_)
-                | Value::CourseFormat(_) => {}
+                | Value::Building(_) => {}
                 Value::Diagnostic(issue) => {
                     if matches!(issue.code.as_str(), "invalid_assignment" | "placement_conflict" | "hard_anti_conflict")
                     {
@@ -318,7 +326,7 @@ pub(crate) fn write_viewer(
     for leaf in snapshot
         .leaves
         .iter()
-        .filter(|leaf| leaf.path.as_ref().is_some_and(|path| path.keys.last().is_some_and(|key| key == b"input")))
+        .filter(|leaf| leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|key| key == b"section")))
     {
         if let Some(Value::Section(section)) = Record::decode(leaf.value.as_slice())?.value
             && let Some(primary) = section.primary_section

@@ -38,9 +38,23 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             {
                 actions.push(SectionRegistration);
             }
-            if (a.unscheduled, a.credit_hours, a.workload_credits, &a.format)
-                != (b.unscheduled, b.credit_hours, b.workload_credits, &b.format)
-            {
+            if (
+                a.unscheduled,
+                a.credit_hours,
+                a.workload_credits,
+                a.contact_hours,
+                &a.schedule_type,
+                &a.enrollment_classification,
+                &a.delivery_method,
+            ) != (
+                b.unscheduled,
+                b.credit_hours,
+                b.workload_credits,
+                b.contact_hours,
+                &b.schedule_type,
+                &b.enrollment_classification,
+                &b.delivery_method,
+            ) {
                 actions.push(SectionDelivery);
             }
             if a.faculty != b.faculty {
@@ -57,16 +71,8 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             }
         }
         (Some(Value::Course(a)), Some(Value::Course(b))) => {
-            if (&a.code, &a.title, &a.prerequisites, &a.corequisites, a.minimum_credits, a.maximum_credits, &a.format)
-                != (
-                    &b.code,
-                    &b.title,
-                    &b.prerequisites,
-                    &b.corequisites,
-                    b.minimum_credits,
-                    b.maximum_credits,
-                    &b.format,
-                )
+            if (&a.code, &a.title, &a.prerequisites, &a.corequisites, a.minimum_credits, a.maximum_credits)
+                != (&b.code, &b.title, &b.prerequisites, &b.corequisites, b.minimum_credits, b.maximum_credits)
             {
                 actions.push(CourseCatalog);
             }
@@ -124,7 +130,6 @@ fn facets(value: &Value) -> &'static [Action] {
         Value::Slot(_) => &[Slot],
         Value::RoomTag(_) => &[RoomGroup],
         Value::SlotTag(_) => &[SlotGroup],
-        Value::CourseFormat(_) => &[CourseFormat],
         Value::Course(_) => &[CourseCatalog, CourseOwnership, CourseOfferingPlan],
         Value::Faculty(_) => &[FacultyProfile, FacultyIdentity, FacultyAffiliation, FacultyWorkload],
         Value::Availability(_) => &[FacultyAvailability, FacultyHardExclusions],

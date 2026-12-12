@@ -146,6 +146,7 @@ message SolveJob {
 
 service Accounts {
   rpc Login(LoginRequest) returns (LoginSession);
+  rpc Logout(Empty) returns (Empty);
   rpc WhoAmI(Empty) returns (SessionIdentity);
   rpc SetPassword(SetPasswordRequest) returns (Empty);
 }
@@ -290,7 +291,10 @@ message Section {
   optional uint32 seats_capacity = 16;
   optional uint32 waitlist_capacity = 17;
   optional string campus = 18;
-  optional string format = 19;
+  optional double contact_hours = 19;
+  optional string schedule_type = 20;
+  optional string enrollment_classification = 21;
+  optional string delivery_method = 22;
 }
 message RoomPenalty { string room = 1; uint32 priority = 2; }
 message RoomTag {
@@ -322,15 +326,6 @@ message FacultyAvailability {
 message Department { string name = 1; }
 message Program { string name = 1; string department = 2; }
 message Building { string name = 1; }
-message CourseFormat {
-  string name = 1;
-  optional double workload_multiplier = 2;
-  optional double meeting_time_multiplier = 3;
-  optional bool has_scheduled_meetings = 4;
-  optional double default_credits = 5;
-  optional double default_workload_credits = 6;
-  optional double weekly_minutes = 7;
-}
 message Course {
   string code = 1;
   string department = 2;
@@ -340,7 +335,6 @@ message Course {
   optional uint32 section_count_override = 6;
   optional double minimum_credits = 7;
   optional double maximum_credits = 8;
-  optional string format = 9;
   repeated string rotations = 10;
   optional string short_title = 11;
   optional string description = 12;
@@ -451,7 +445,6 @@ message Record {
     Department department = 18;
     Program program = 19;
     Building building = 20;
-    CourseFormat course_format = 21;
     SolveMetadata solve_metadata = 22;
     PreferenceReport preference_report = 23;
     AuthorizationState authorization = 24;

@@ -26,6 +26,15 @@ Preferences and RPC results
 
 Preserve request order in input. Prepare concrete room or slot targets from named groups. For section-specific room avoidance, annotate eligible rooms with the strongest applicable stated penalty for use when deriving common preferred rooms. Apply the last scalar setting for conflicting scalar requests. A faculty-wide avoided slot expands into individual rules for applicable sections. Activate matching shared day-off requests only when reciprocal and using the same representative days. Keep incomplete requests and explain missing counterparts. Balance active tiers as specified in [Scoring](scoring.md). Retain an infeasible local timetable for correction and emit a balancing diagnostic.
 
+Keep inactive requests at their original authored positions with no effective priority. Reevaluate them against the current roster and domains before balancing. Never remove a request merely because higher-ranked preferences have already excluded its violating cases. An unavoidable penalty still counts.
+
+*   Even spread requires at least three nonoverlapping classes on a checked day in one half of the term. At least two of those classes must be absent on another potentially occupied checked day. A three-to-one split matters. A two-to-one split is always acceptable.
+*   Check room switches for a possible adjacent pair with a common unpenalized room and a choice of different rooms. Omit room packing when the minimum cover already reaches the upper bound on distinct rooms.
+*   Check gap bounds against possible pairs on a checked day in overlapping term blocks. A minimum cluster length needs two short clusters because the first is waived. A single long meeting can violate a maximum. Retain possible longer chains when another meeting might bridge the gap.
+*   A matching-pattern request needs two sections in overlapping blocks with distinct possible combinations of days per week and duration. Day-off requests can apply even to a single section.
+
+These checks use local eligibility. They do not attempt to decide feasibility of the entire timetable. A solve can further simplify its own encoding after fixing excluded activities without changing the published ranks.
+
 | Wire result | Meaning |
 |-------------|---------|
 | Section | Primary activity with concrete rooms, slots, roster and room_penalties (room, priority). |

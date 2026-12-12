@@ -6,7 +6,8 @@ use crate::published::Published;
 use crate::solver::{Schedule, move_section};
 use crate::wire::record::Value;
 use crate::wire::{
-    AuthorizationState, CommitRequest, Leaf, Path, ProposedPlacement, Record, ScoreReview, Snapshot, SolveMetadata,
+    AuthorizationState, CommitRequest, Leaf, Path, PreferenceKind, ProposedPlacement, Record, ScoreReview, Snapshot,
+    SolveMetadata,
 };
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
@@ -185,8 +186,8 @@ pub(crate) fn snapshot_records(snapshot: &Snapshot) -> Result<(Records, Option<A
     let mut state = None;
     for leaf in &snapshot.leaves {
         let path = leaf.path.as_ref().ok_or_else(|| invalid("missing snapshot path"))?;
-        if path.keys.first().is_some_and(|branch| branch == b"prepared") {
-            if path.keys.get(1).is_some_and(|key| key == b"solve_metadata") {
+        if path.keys.first().is_some_and(|kind| kind.starts_with(b"prepared_")) {
+            if path.keys[0] == b"prepared_solve_metadata" {
                 base.insert(b"solve_metadata".to_vec(), leaf.value.clone());
             }
             continue;
@@ -381,13 +382,11 @@ impl SchedulingTransaction {
             };
         // Store the validated form so a reverted input edit
         // cannot revive a certificate that was invalidated.
-        if let Some(leaf) = next.snapshot().leaves.iter().find(|leaf| {
-            leaf.path.as_ref().is_some_and(|path| {
-                path.keys.iter().any(|key| key == b"solve_metadata")
-                    && path.keys.len() == 2
-                    && path.keys[0] == b"prepared"
+        if let Some(leaf) =
+            next.snapshot().leaves.iter().find(|leaf| {
+                leaf.path.as_ref().is_some_and(|path| path.keys == [b"prepared_solve_metadata".as_slice()])
             })
-        }) {
+        {
             records.insert(b"solve_metadata".to_vec(), leaf.value.clone());
         }
         Ok(EvaluatedTransaction {
@@ -426,7 +425,6 @@ pub(crate) enum Rename {
     Department(String, String),
     Program(String, String),
     Building(String, String),
-    CourseFormat(String, String),
 }
 
 fn rename(edit: crate::wire::Change) -> Result<(Change, Change, Rename), CommitError> {
@@ -446,9 +444,6 @@ fn rename(edit: crate::wire::Change) -> Result<(Change, Change, Rename), CommitE
         (Some(Value::Program(old)), Some(Value::Program(new))) => Rename::Program(old.name.clone(), new.name.clone()),
         (Some(Value::Building(old)), Some(Value::Building(new))) => {
             Rename::Building(old.name.clone(), new.name.clone())
-        }
-        (Some(Value::CourseFormat(old)), Some(Value::CourseFormat(new))) => {
-            Rename::CourseFormat(old.name.clone(), new.name.clone())
         }
         _ => return Err(invalid("rename requires matching supported record types")),
     };
@@ -557,16 +552,6 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
                 (Rename::Department(old, new), Value::ConflictGroup(item)) => replace(&mut item.department, old, new),
                 (Rename::Program(old, new), Value::ConflictGroup(item)) => replace(&mut item.program, old, new),
                 (Rename::Building(old, new), Value::Room(item)) => replace(&mut item.building, old, new),
-                (Rename::CourseFormat(old, new), Value::Section(item)) => {
-                    if let Some(format) = &mut item.format {
-                        replace(format, old, new);
-                    }
-                }
-                (Rename::CourseFormat(old, new), Value::Course(item)) => {
-                    if let Some(format) = &mut item.format {
-                        replace(format, old, new);
-                    }
-                }
                 _ => {}
             }
         }
@@ -586,7 +571,6 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
 }
 
 fn rename_preferences(rename: &Rename, list: &mut crate::wire::FacultyPreferenceList) {
-    use crate::wire::PreferenceKind;
     if let Rename::Faculty(old, new) = rename {
         replace(&mut list.faculty, old, new);
     }
@@ -663,16 +647,6 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
         Value::Department(item) => item.name.as_str(),
         Value::Program(item) => item.name.as_str(),
         Value::Building(item) => item.name.as_str(),
-        Value::CourseFormat(item) => {
-            canonicalize_relational_numbers([
-                &mut item.workload_multiplier,
-                &mut item.meeting_time_multiplier,
-                &mut item.default_credits,
-                &mut item.default_workload_credits,
-                &mut item.weekly_minutes,
-            ])?;
-            item.name.as_str()
-        }
         Value::Course(course) => {
             canonicalize_relational_numbers([
                 &mut course.minimum_credits,
@@ -702,7 +676,11 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
         Value::Room(room) => room.name.as_str(),
         Value::Slot(slot) => slot.name.as_str(),
         Value::Section(section) => {
-            canonicalize_relational_numbers([&mut section.credit_hours, &mut section.workload_credits])?;
+            canonicalize_relational_numbers([
+                &mut section.credit_hours,
+                &mut section.workload_credits,
+                &mut section.contact_hours,
+            ])?;
             section.room_penalties.clear();
             for set in [
                 &mut section.rooms,
@@ -839,9 +817,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Value, CommitError> {
 
 pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -> Result<Published, CommitError> {
     let mut values = Vec::with_capacity(records.len());
+    let mut leaves = Vec::with_capacity(records.len());
     for (key, bytes) in records {
         if key != b"solve_metadata" {
-            values.push((decode(bytes)?, bytes));
+            values.push(decode(bytes)?);
+            leaves.push(Leaf { path: Some(Path { keys: input_path(key) }), value: bytes.clone() });
         }
     }
     let mut sections = BTreeMap::new();
@@ -849,17 +829,12 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
     let mut rooms = BTreeSet::new();
     let mut room_tags = BTreeMap::new();
     let mut slot_tags = BTreeMap::new();
-    let mut faculty = BTreeMap::new();
+    let mut faculty = BTreeSet::new();
     let mut availability = BTreeMap::new();
     let mut preference_lists = BTreeMap::new();
-    for (value, _) in &values {
+    for value in &values {
         match value {
             Value::Section(section) => {
-                if let Some(format) = &section.format
-                    && !records.contains_key(format!("course_format/{format}").as_bytes())
-                {
-                    return Err(invalid(format!("unknown format {format} for section {}", section.code)));
-                }
                 sections.insert(section.code.as_str(), section.clone());
             }
             Value::Room(room) => {
@@ -892,7 +867,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                         record.department, record.name
                     )));
                 }
-                faculty.insert(record.name.as_str(), record.department.as_str());
+                faculty.insert(record.name.as_str());
             }
             Value::Course(course) => {
                 if !records.contains_key(format!("department/{}", course.department).as_bytes()) {
@@ -900,11 +875,6 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                         "unknown department {} for course {}",
                         course.department, course.code
                     )));
-                }
-                if let Some(format) = &course.format
-                    && !records.contains_key(format!("course_format/{format}").as_bytes())
-                {
-                    return Err(invalid(format!("unknown format {format} for course {}", course.code)));
                 }
                 for target in course.prerequisites.iter().chain(&course.corequisites) {
                     if !records.contains_key(format!("course/{target}").as_bytes()) {
@@ -945,7 +915,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
             return Err(invalid("slot tag refers to an unknown time slot"));
         }
     }
-    if availability.keys().any(|name| !faculty.contains_key(name)) {
+    if availability.keys().any(|name| !faculty.contains(name)) {
         return Err(invalid("availability refers to unknown faculty"));
     }
     if availability.values().flat_map(|record| &record.blocked_slots).any(|slot| !slots.contains_key(slot.as_str())) {
@@ -980,7 +950,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
         section.rooms.dedup();
         section.slots.sort();
         section.slots.dedup();
-        if section.faculty.iter().any(|name| !faculty.contains_key(name.as_str())) {
+        if section.faculty.iter().any(|name| !faculty.contains(name.as_str())) {
             return Err(invalid(format!("unknown faculty assigned to {}", section.code)));
         }
         if section.slots.iter().any(|name| !slots.contains_key(name.as_str())) {
@@ -1037,18 +1007,8 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
     let mut diagnostics = Vec::new();
     let mut room_penalties = BTreeMap::<String, BTreeMap<String, u32>>::new();
     let mut anti_conflicts = BTreeMap::<(&str, u32), BTreeSet<&str>>::new();
-    let mut leaves = Vec::with_capacity(values.len());
-    for (value, bytes) in &values {
-        let path = match &value {
-            Value::Term(_) => vec!["term"],
-            Value::Room(room) => vec!["rooms", &room.name],
-            Value::Department(item) => vec!["departments", &item.name, "profile"],
-            Value::Program(item) => vec!["departments", &item.department, "programs", &item.name, "profile"],
-            Value::Building(item) => vec!["buildings", &item.name],
-            Value::CourseFormat(item) => vec!["course_formats", &item.name],
-            Value::Course(course) => vec!["departments", &course.department, "courses", &course.code, "catalog"],
-            Value::Slot(slot) => vec!["slots", &slot.name],
-            Value::Placement(_) => vec!["placement_present"],
+    for value in &values {
+        match value {
             Value::ConflictGroup(group) => {
                 let program = records
                     .get(format!("program/{}", group.program).as_bytes())
@@ -1063,7 +1023,6 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                 if group.courses.iter().any(|course| !records.contains_key(format!("course/{course}").as_bytes())) {
                     return Err(invalid(format!("unknown course in conflict group {}", group.name)));
                 }
-                vec!["departments", &group.department, "programs", &group.program, "conflicts", &group.name]
             }
             Value::AntiConflict(rule) => {
                 let source = sections
@@ -1090,15 +1049,6 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                         }
                     }
                 }
-                vec![
-                    "departments",
-                    &source.department,
-                    "courses",
-                    &source.course,
-                    "sections",
-                    &source.code,
-                    "anti_conflict",
-                ]
             }
             Value::SectionConflict(_)
             | Value::Diagnostic(_)
@@ -1108,20 +1058,10 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
             | Value::Authorization(_) => {
                 return Err(invalid("unexpected stored prepared record"));
             }
-            Value::RoomTag(tag) => vec!["room_tags", &tag.name],
-            Value::SlotTag(tag) => vec!["slot_tags", &tag.name],
-            Value::Section(section) => {
-                vec!["departments", &section.department, "courses", &section.course, "sections", &section.code, "input"]
-            }
-            Value::Faculty(record) => vec!["departments", &record.department, "faculty", &record.name, "profile"],
-            Value::Availability(record) => {
-                vec!["departments", faculty[record.faculty.as_str()], "faculty", &record.faculty, "availability"]
-            }
             Value::Preferences(list) => {
-                use crate::wire::PreferenceKind;
-                let department = *faculty
-                    .get(list.faculty.as_str())
-                    .ok_or_else(|| invalid(format!("unknown faculty {}", list.faculty)))?;
+                if !faculty.contains(list.faculty.as_str()) {
+                    return Err(invalid(format!("unknown faculty {}", list.faculty)));
+                }
                 let mut prepared = list.clone();
                 for (position, request) in prepared.requests.iter_mut().enumerate() {
                     if request.section.as_deref().is_some_and(|key| !sections.contains_key(key))
@@ -1136,7 +1076,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                             .other_faculty
                             .as_deref()
                             .ok_or_else(|| invalid("missing shared day-off partner"))?;
-                        if partner == list.faculty || !faculty.contains_key(partner) {
+                        if partner == list.faculty || !faculty.contains(partner) {
                             return Err(invalid(format!("invalid shared day-off partner {partner}")));
                         }
                         let reciprocal = preference_lists.get(partner).is_some_and(|peer| {
@@ -1147,9 +1087,8 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                                 })
                         });
                         if !reciprocal {
-                            let position = position.to_string();
                             leaves.push(leaf(
-                                ["diagnostics", "faculty", &list.faculty, "shared_day_off", &position],
+                                ["diagnostic", &format!("faculty\0{}\0shared_day_off\0{position}", list.faculty)],
                                 Record {
                                     value: Some(Value::Diagnostic(crate::wire::Diagnostic {
                                         section: String::new(),
@@ -1194,10 +1133,9 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                     }
                 }
                 leaves.push(leaf(
-                    ["prepared", "departments", department, "faculty", &list.faculty, "preferences"],
+                    ["prepared_preferences", &list.faculty],
                     Record { value: Some(Value::Preferences(prepared)) }.encode_to_vec(),
                 ));
-                vec!["departments", department, "faculty", &list.faculty, "preferences"]
             }
             Value::Assignment(assignment) => {
                 let changed = changed_assignments.contains(assignment.section.as_str());
@@ -1237,25 +1175,9 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                     }
                     diagnostics.push((assignment.section.as_str(), "invalid_assignment", detail));
                 }
-                let Some(section) = section else {
-                    leaves.push(leaf(["obsolete_assignments", &assignment.section], (*bytes).clone()));
-                    continue;
-                };
-                vec![
-                    "departments",
-                    &section.department,
-                    "courses",
-                    &section.course,
-                    "sections",
-                    &section.code,
-                    "placement",
-                ]
             }
-        };
-        leaves.push(Leaf {
-            path: Some(Path { keys: path.into_iter().map(|part| part.as_bytes().to_vec()).collect() }),
-            value: (*bytes).clone(),
-        });
+            _ => {}
+        }
     }
     for section in sections.values().filter(|section| is_activity(section)) {
         if section.slots.is_empty() {
@@ -1264,8 +1186,6 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
         if section.requires_room && section.rooms.is_empty() {
             diagnostics.push((&section.code, "empty_room_domain", format!("{} has no eligible rooms", section.code)));
         }
-        let path =
-            ["prepared", "departments", &section.department, "courses", &section.course, "sections", &section.code];
         let mut prepared = section.clone();
         if let Some(penalties) = room_penalties.remove(&section.code) {
             prepared.room_penalties = penalties
@@ -1274,22 +1194,15 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                 .map(|(room, priority)| crate::wire::RoomPenalty { room, priority })
                 .collect();
         }
-        leaves.push(Leaf {
-            path: Some(Path { keys: path.into_iter().map(|key| key.as_bytes().to_vec()).collect() }),
-            value: Record { value: Some(Value::Section(prepared)) }.encode_to_vec(),
-        });
+        leaves.push(leaf(
+            ["prepared_section", &section.code],
+            Record { value: Some(Value::Section(prepared)) }.encode_to_vec(),
+        ));
     }
     for ((first, second), priority) in conflicts {
-        let a = &sections[first];
-        let b = &sections[second];
-        let mut path = vec!["prepared"];
-        if a.department == b.department {
-            path.extend(["departments", &a.department]);
-        }
-        path.extend(["conflicts", first, second]);
-        leaves.push(Leaf {
-            path: Some(Path { keys: path.into_iter().map(|key| key.as_bytes().to_vec()).collect() }),
-            value: Record {
+        leaves.push(leaf(
+            ["prepared_section_conflict", &format!("{first}\0{second}")],
+            Record {
                 value: Some(Value::SectionConflict(crate::wire::SectionConflict {
                     first: first.into(),
                     second: second.into(),
@@ -1297,7 +1210,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                 })),
             }
             .encode_to_vec(),
-        });
+        ));
     }
     let mut placed_slots: BTreeMap<_, _> =
         placed.iter().map(|(section, slot, _, _)| (section.code.as_str(), slot.name.as_str())).collect();
@@ -1335,16 +1248,9 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
         if group.is_empty() {
             continue;
         }
-        let source = &sections[single];
-        let mut path = vec!["prepared"];
-        if group.iter().all(|target| sections[target].department == source.department) {
-            path.extend(["departments", &source.department]);
-        }
-        let priority_key = priority.to_string();
-        path.extend(["anti_conflicts", single, &priority_key]);
-        leaves.push(Leaf {
-            path: Some(Path { keys: path.into_iter().map(|key| key.as_bytes().to_vec()).collect() }),
-            value: Record {
+        leaves.push(leaf(
+            ["prepared_anti_conflict", &format!("{single}\0{priority}")],
+            Record {
                 value: Some(Value::AntiConflict(crate::wire::AntiConflict {
                     section: single.into(),
                     priority,
@@ -1353,11 +1259,11 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                 })),
             }
             .encode_to_vec(),
-        });
+        ));
     }
     for (section, code, detail) in diagnostics {
         leaves.push(leaf(
-            ["diagnostics", section, code],
+            ["diagnostic", &format!("section\0{section}\0{code}")],
             Record {
                 value: Some(Value::Diagnostic(crate::wire::Diagnostic {
                     section: section.into(),
@@ -1382,7 +1288,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
             validate_solve_metadata(&snapshot, &values, &mut metadata)?;
             leaves = snapshot.leaves;
             leaves.push(leaf(
-                ["prepared", "solve_metadata"],
+                ["prepared_solve_metadata"],
                 Record { value: Some(Value::SolveMetadata(metadata)) }.encode_to_vec(),
             ));
         }
@@ -1392,7 +1298,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
 
 fn validate_solve_metadata(
     snapshot: &crate::wire::Snapshot,
-    values: &[(Value, &Vec<u8>)],
+    values: &[Value],
     metadata: &mut crate::wire::SolveMetadata,
 ) -> Result<(), CommitError> {
     use crate::solve_metadata::{assignment_hash, objective_hash};
@@ -1404,7 +1310,7 @@ fn validate_solve_metadata(
         };
         let assignments = values
             .iter()
-            .filter_map(|(value, _)| if let Value::Assignment(assignment) = value { Some(assignment) } else { None });
+            .filter_map(|value| if let Value::Assignment(assignment) = value { Some(assignment) } else { None });
         if !score.unplaced.is_empty()
             || !score.levels.starts_with(&metadata.optimum_score_prefix)
             || objective_hash(snapshot).is_none_or(|root| root.hash != metadata.objective_hash)
@@ -1422,7 +1328,7 @@ fn validate_solve_metadata(
 
 fn published_score(published: &Published) -> Result<Vec<i32>, CommitError> {
     for leaf in &published.snapshot().leaves {
-        if leaf.path.as_ref().is_some_and(|path| path.keys == [b"prepared".as_slice(), b"placement_score".as_slice()])
+        if leaf.path.as_ref().is_some_and(|path| path.keys == [b"prepared_placement_score".as_slice()])
             && let Value::PlacementScore(score) = decode(&leaf.value)?
         {
             return Ok(score.levels);
@@ -1454,7 +1360,7 @@ fn add_placement_score(leaves: &mut Vec<Leaf>) -> Result<(), CommitError> {
         .map(|(section, _)| section.name.clone())
         .collect();
     leaves.push(leaf(
-        ["prepared", "placement_score"],
+        ["prepared_placement_score"],
         Record {
             value: Some(Value::PlacementScore(PlacementScore {
                 levels: schedule.score.levels.into_iter().map(i32::from).collect(),
@@ -1471,10 +1377,7 @@ fn values_have_preferences(leaves: &[Leaf]) -> bool {
 }
 
 fn is_prepared_preferences(leaf: &Leaf) -> bool {
-    leaf.path.as_ref().is_some_and(|path| {
-        let keys: Vec<_> = path.keys.iter().map(Vec::as_slice).collect();
-        matches!(keys.as_slice(), [b"prepared", b"departments", _, b"faculty", _, b"preferences"])
-    })
+    leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|kind| kind == b"prepared_preferences"))
 }
 
 fn balance_preferences(leaves: &mut Vec<Leaf>) -> Result<(), CommitError> {
@@ -1488,7 +1391,7 @@ fn balance_preferences(leaves: &mut Vec<Leaf>) -> Result<(), CommitError> {
         .map_err(|error| invalid(format!("preparing faculty preferences: {error}")))?;
     if let Some(text) = prepared.preference_report {
         leaves.push(leaf(
-            ["prepared", "preference_report"],
+            ["prepared_preference_report"],
             Record { value: Some(Value::PreferenceReport(crate::wire::PreferenceReport { text })) }.encode_to_vec(),
         ));
     }
@@ -1496,7 +1399,7 @@ fn balance_preferences(leaves: &mut Vec<Leaf>) -> Result<(), CommitError> {
     for index in prepared.deferred_preferences {
         let faculty = &input.faculty[index].name;
         leaves.push(leaf(
-            ["diagnostics", "faculty", faculty, "preference_balancing"],
+            ["diagnostic", &format!("faculty\0{faculty}\0preference_balancing")],
             Record {
                 value: Some(Value::Diagnostic(crate::wire::Diagnostic {
                     faculty: Some(faculty.clone()),
@@ -1525,6 +1428,11 @@ fn balance_preferences(leaves: &mut Vec<Leaf>) -> Result<(), CommitError> {
         leaf.value = Record { value: Some(Value::Preferences(list)) }.encode_to_vec();
     }
     Ok(())
+}
+
+// Only the first slash separates the record type from its natural key.
+fn input_path(key: &[u8]) -> Vec<Vec<u8>> {
+    key.splitn(2, |&byte| byte == b'/').map(<[u8]>::to_vec).collect()
 }
 
 pub(crate) fn leaf<'a>(path: impl IntoIterator<Item = &'a str>, value: Vec<u8>) -> Leaf {
@@ -1562,14 +1470,14 @@ type SectionPair<'a> = (&'a str, &'a str);
 type GroupKey<'a> = (&'a str, &'a str, &'a str);
 
 fn prepare_conflicts<'a>(
-    values: &'a [(Value, &Vec<u8>)],
+    values: &'a [Value],
     sections: &'a BTreeMap<&str, crate::wire::Section>,
 ) -> Result<BTreeMap<SectionPair<'a>, u32>, CommitError> {
     use crate::wire::ConflictGroup;
 
     let groups: BTreeMap<GroupKey<'_>, &ConflictGroup> = values
         .iter()
-        .filter_map(|(value, _)| {
+        .filter_map(|value| {
             let Value::ConflictGroup(group) = value else { return None };
             Some(((group.department.as_str(), group.program.as_str(), group.name.as_str()), group))
         })
@@ -1630,7 +1538,7 @@ fn prepare_conflicts<'a>(
     // require the pair, and a hard conflict always survives reductions.
     let courses: BTreeMap<_, _> = values
         .iter()
-        .filter_map(|(value, _)| {
+        .filter_map(|value| {
             let Value::Course(course) = value else { return None };
             Some((course.code.as_str(), course))
         })
@@ -1767,14 +1675,12 @@ mod tests {
                 ..ConflictGroup::default()
             })
         };
-        let empty = Vec::new();
         let values = [
             group("boost", &["A", "B", "C"], 1, None, &[]),
             group("reduce", &[], 0, Some(2), &["boost"]),
             Value::Course(Course { code: "A".into(), prerequisites: vec!["C".into()], ..Course::default() }),
             Value::Course(Course { code: "C".into(), ..Course::default() }),
-        ]
-        .map(|value| (value, &empty));
+        ];
         assert_eq!(
             prepare_conflicts(&values, &sections).unwrap(),
             BTreeMap::from([(("A-01", "B-01"), 7), (("B-01", "C-01"), 7), (("B-01", "C-02"), 7),])

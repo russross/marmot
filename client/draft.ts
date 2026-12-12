@@ -1,3 +1,4 @@
+import { sectionDetails } from "./section";
 import type { Records } from "./records";
 import { buildInput, identity, inputLabel, sameInput, type InputRef, type InputValue, type InputWrite } from "./inputs";
 
@@ -129,6 +130,14 @@ export class Draft {
         // A rename reserves both natural keys. Continue editing the desired
         // value by the original key until the server applies the cascade.
         const after = write.action === "delete" ? undefined : buildInput(write, previous, entry?.destination);
+        if (write.action === "add" && after?.kind === "section" && !("slots" in write.fields) && !("slot_tags" in write.fields)) {
+            const s = after.value;
+            const course = this.value({ kind: "course", key: s.course }, lookup);
+            if (!s.unscheduled && !s.primary_section && course?.kind === "course") {
+                const { defaultCore } = sectionDetails(s, course.value);
+                if (defaultCore && this.value({ kind: "slot_tag", key: defaultCore }, lookup)) s.slot_tags = [defaultCore];
+            }
+        }
         let destination: InputRef | undefined;
         if (after) {
             const target = write.action === "rename" ? { ...write.ref, key: write.to } : entry?.destination;
