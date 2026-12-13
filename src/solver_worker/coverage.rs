@@ -93,6 +93,7 @@ mod tests {
     use crate::sat_solver::{RestrictedRooms, maximize_coverage};
     use crate::score::Criterion;
     use crate::shared_day_off_tests;
+    use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     fn simple_input() -> Input {
@@ -106,6 +107,42 @@ mod tests {
             s.rooms.truncate(1);
         }
         input
+    }
+
+    #[test]
+    fn coverage_proves_the_minimum_without_counting_fixed_absences_in_probes() {
+        let mut input = simple_input();
+        input.sections.resize(7, input.sections[0].clone());
+        for (index, section) in input.sections.iter_mut().enumerate() {
+            section.name = format!("S{index}");
+            section.neighbors.clear();
+        }
+        input.sections[6].time_slots.clear();
+        let pins = PlacementPins::from([(5, (None, None))]);
+        let bounds = RefCell::new(Vec::new());
+        let mut checkpoints = Vec::new();
+        maximize_coverage(
+            &SatOpts::default(),
+            &input,
+            &pins,
+            &RestrictedRooms::new(),
+            &AtomicBool::new(false),
+            &|probe| bounds.borrow_mut().push(probe.hallpasses),
+            |schedule, optimal| {
+                let report = diagnose(&input, schedule, &pins, optimal);
+                assert_eq!((report.placed, report.total), (1, 7));
+                assert_eq!(report.fixed_absences.len(), 2);
+                assert_eq!(report.omissions.len(), 4);
+                assert_eq!(schedule.score.unplaced(), 6);
+                assert_eq!(schedule.room_placements[0].used_time_slots.len(), 1);
+                assert!(schedule.placements.iter().all(|p| p.time_slot.is_some() == p.room.is_some()));
+                checkpoints.push(report.optimal);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(bounds.into_inner(), [1, 2, 4, 3]);
+        assert_eq!(checkpoints, [false, true]);
     }
 
     #[test]

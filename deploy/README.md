@@ -35,7 +35,7 @@ Keep a screen current
 Meetings and sections
 ---------------------
 
-Show a single room and time editor for ordinary sections. For a split section keep workload, teaching assignments and registration details on the base. Give each meeting separate room and time choices. Show the first as `.1` and keep the bare code as its input key. Additional meetings use `.2` and higher keys with `meeting_of`. Use the exported `supplementalInstruction(parent)` to initialize editable SI fields.
+Show a single room and time editor for ordinary sections. For a split section keep workload, teaching assignments and registration details on the base. Give each meeting separate room and time choices. Show the first as `.1` and keep the bare code as its input key. Additional meetings use `.2` and higher keys with `meeting_of`. Use the exported `supplementalInstruction(parent)` to initialize editable SI fields. Use `sectionDetails` to display expected minutes, including the one-hour SI default and half-term adjustment.
 
 For a shared meeting show each affected listing and edit the physical owner once. Show the attendance override separately from the teaching roster. Put a faculty overlap exception on the meeting excluded from that person's preferences. Review the reason and incomplete placements in lints. See [multiple meetings](api.md#multiple-meetings) for selectors, fields and defaults.
 

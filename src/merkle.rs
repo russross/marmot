@@ -123,6 +123,45 @@ impl Builder {
 mod tests {
     use super::*;
 
+    // Independent SHA-256 vectors using the v1 byte layout in spec/entropy.md.
+    #[test]
+    fn v1_hashes_exact_bytes_and_orders_utf8_keys() {
+        assert_eq!(
+            Tree::build([]).unwrap().root(),
+            [
+                74, 192, 63, 249, 174, 18, 109, 168, 126, 129, 224, 116, 35, 113, 38, 86, 156, 201, 76, 34, 15, 99,
+                225, 122, 180, 247, 100, 8, 56, 21, 10, 105
+            ]
+        );
+        let path = vec![b"faculty".to_vec(), "É/A".as_bytes().to_vec()];
+        let tree = Tree::build([(path.clone(), vec![0, 255, 65]), (vec![b"faculty".to_vec(), b"Z".to_vec()], vec![])])
+            .unwrap();
+        assert_eq!(
+            tree.node(&path).unwrap().hash(),
+            [
+                117, 167, 94, 142, 223, 151, 160, 2, 61, 68, 146, 83, 158, 194, 81, 246, 16, 176, 2, 121, 96, 5, 153,
+                114, 113, 71, 58, 15, 125, 154, 155, 192
+            ]
+        );
+        assert_eq!(
+            tree.root(),
+            [
+                11, 23, 211, 28, 153, 241, 36, 54, 70, 180, 184, 161, 115, 109, 254, 221, 6, 152, 191, 237, 230, 142,
+                167, 164, 237, 217, 129, 59, 203, 61, 225, 94
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_empty_duplicate_and_overlapping_paths_in_either_order() {
+        let parent = (vec![b"faculty".to_vec()], vec![]);
+        let child = (vec![b"faculty".to_vec(), b"Ada".to_vec()], vec![1]);
+        assert!(Tree::build([(vec![], vec![1])]).is_err());
+        assert!(Tree::build([child.clone(), child.clone()]).is_err());
+        assert!(Tree::build([parent.clone(), child.clone()]).is_err());
+        assert!(Tree::build([child, parent]).is_err());
+    }
+
     #[test]
     fn roots_are_order_independent_and_expose_deletions() {
         let faculty = (vec![b"computing".to_vec(), b"faculty".to_vec()], b"Ada".to_vec());

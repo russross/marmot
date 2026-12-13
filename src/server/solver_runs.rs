@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, watch};
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status, Streaming};
 
@@ -56,6 +56,7 @@ struct Run {
     college_admin: bool,
     worker: String,
     request_digest: [u8; 32],
+    admission: watch::Receiver<Option<Result<(), Status>>>,
     issuers: BTreeSet<String>,
     status: SolveStatus,
     started: Instant,
@@ -117,6 +118,9 @@ impl SchedulingService {
         let evaluated = tx.evaluate_with_scores(&records, &mut edited, &authority, false, false, || {})?;
         let source =
             SolverSnapshot::decode(evaluated.published.snapshot().clone()).map_err(|e| invalid(e.to_string()))?;
+        if request.settings.as_ref().is_some_and(|settings| settings.engine == "dfs") && !source.placement_exists {
+            return Err(invalid("DFS requires an incumbent placement"));
+        }
         let previous = SolverSnapshot::decode(projected.snapshot().clone()).map_err(|e| invalid(e.to_string()))?;
         let target = |key| {
             let mut resource = scope_resource(&GrantScope::Resource(key), |key| {
@@ -501,134 +505,152 @@ impl SolverRuns for SchedulingService {
         };
         let request_digest = Sha256::digest(request.encode_to_vec()).into();
         let settings = request.settings.clone().ok_or_else(|| Status::invalid_argument("missing solver settings"))?;
-        {
+        let (admission, mut ready) = watch::channel(None);
+        let dispatch = {
             let mut registry = self.solvers.lock().unwrap();
+            let registry = &mut *registry;
             registry.runs.retain(|_, run| !run.status.terminal || run.started.elapsed() < Duration::from_secs(900));
             if let Some(existing) = registry.runs.get(&id.id) {
-                return if existing.college_admin == college_admin && existing.request_digest == request_digest {
-                    Ok(Response::new(id))
-                } else {
-                    Err(Status::already_exists("solve operation ID was reused"))
-                };
-            }
-            if registry.runs.len() >= 256 {
-                let oldest = registry
-                    .runs
-                    .iter()
-                    .filter(|(_, run)| run.status.terminal)
-                    .min_by_key(|(_, run)| run.started)
-                    .map(|(id, _)| id.clone());
-                if let Some(oldest) = oldest {
-                    registry.runs.remove(&oldest);
-                } else {
-                    return Err(Status::resource_exhausted("too many solver runs"));
+                if existing.college_admin != college_admin || existing.request_digest != request_digest {
+                    return Err(Status::already_exists("solve operation ID was reused"));
                 }
-            }
-            let worker = registry
-                .workers
-                .get_mut(&request.worker)
-                .ok_or_else(|| Status::unavailable("solver is disconnected"))?;
-            if worker.run.is_some() {
-                return Err(Status::resource_exhausted("solver is busy"));
-            }
-            let (max_seconds, max_memory_bytes) = solve_limits(&worker.info, college_admin);
-            if !worker.info.engines.contains(&settings.engine)
-                || settings.dfs_depth > 8
-                || (settings.engine == "dfs" && (!settings.improve || settings.dfs_depth == 0))
-                || (settings.engine != "sat"
-                    && (!settings.minimum_hallpasses.is_empty() || settings.stop_after_priority.is_some()))
-                || settings.seconds == 0
-                || settings.memory_bytes == 0
-                || settings.stop_after_priority.is_some_and(|priority| priority > 49)
-                || settings
-                    .minimum_hallpasses
-                    .iter()
-                    .any(|(&level, &count)| !(1..=49).contains(&level) || count > i16::MAX as u32)
-            {
-                return Err(Status::invalid_argument("settings exceed worker capabilities"));
-            }
-            if settings.seconds > max_seconds || settings.memory_bytes > max_memory_bytes {
-                return Err(Status::invalid_argument(format!(
-                    "solve limits are {max_seconds} seconds and {max_memory_bytes} bytes for this role and worker"
-                )));
-            }
-            if !college_admin && (!settings.minimum_hallpasses.is_empty() || settings.stop_after_priority.is_some()) {
-                return Err(Status::permission_denied("advanced SAT settings require the college role"));
-            }
-            worker.run = Some(id.id.clone());
-            registry.runs.insert(
-                id.id.clone(),
-                Run {
-                    owner: owner.clone(),
-                    token: token.to_vec(),
-                    college_admin,
-                    worker: request.worker.clone(),
-                    request_digest,
-                    issuers: BTreeSet::new(),
-                    status: SolveStatus {
-                        run: Some(id.clone()),
-                        phase: "preparing".to_owned(),
-                        limits: Some(settings),
-                        ..Default::default()
-                    },
-                    started: Instant::now(),
-                    review: None,
-                    authority_lost: false,
-                    observation_policy: None,
-                },
-            );
-        }
-        let service = self.clone();
-        let run_id = id.clone();
-        let (admission, ready) = oneshot::channel();
-        tokio::spawn(async move {
-            let prepare_service = service.clone();
-            let prepare_id = run_id.clone();
-            let worker_name = request.worker.clone();
-            let prepared = tokio::task::spawn_blocking(move || {
-                prepare_service.prepare_job(&request, &owner, college_admin, prepare_id)
-            })
-            .await
-            .map_err(|_| Status::internal("solve preparation failed"))
-            .and_then(|result| result.map_err(status));
-            let mut registry = service.solvers.lock().unwrap();
-            let Some(run) = registry.runs.get(&run_id.id) else {
-                let _ = admission.send(Err(Status::unavailable("solver reservation ended")));
-                return;
-            };
-            if run.status.terminal {
-                let _ = admission.send(Err(Status::unavailable("solver reservation ended")));
-                return;
-            }
-            let failure = match prepared {
-                Ok((job, review, issuers)) => {
-                    let sent = registry.workers.get(&worker_name).is_some_and(|worker| {
-                        worker.run.as_ref() == Some(&run_id.id)
-                            && worker.commands.try_send(Ok(WorkerCommand { command: Some(Command::Run(job)) })).is_ok()
-                    });
-                    if sent {
-                        let run = registry.runs.get_mut(&run_id.id).unwrap();
-                        run.observation_policy = Some(Arc::clone(&review.authorization));
-                        run.review = Some(review);
-                        run.issuers = issuers;
-                        run.status.phase = "running".into();
-                        let _ = admission.send(Ok(()));
-                        return;
+                ready = existing.admission.clone();
+                false
+            } else {
+                let worker = registry
+                    .workers
+                    .get_mut(&request.worker)
+                    .ok_or_else(|| Status::unavailable("solver is disconnected"))?;
+                if worker.run.is_some() {
+                    return Err(Status::resource_exhausted("solver is busy"));
+                }
+                let (max_seconds, max_memory_bytes) = solve_limits(&worker.info, college_admin);
+                if !worker.info.engines.contains(&settings.engine)
+                    || settings.dfs_depth > 8
+                    || (settings.engine == "dfs" && (!settings.improve || settings.dfs_depth == 0))
+                    || (settings.engine != "sat"
+                        && (!settings.minimum_hallpasses.is_empty() || settings.stop_after_priority.is_some()))
+                    || settings.seconds == 0
+                    || settings.memory_bytes == 0
+                    || settings.stop_after_priority.is_some_and(|priority| priority > 49)
+                    || settings
+                        .minimum_hallpasses
+                        .iter()
+                        .any(|(&level, &count)| !(1..=49).contains(&level) || count > i16::MAX as u32)
+                {
+                    return Err(Status::invalid_argument("settings exceed worker capabilities"));
+                }
+                if settings.seconds > max_seconds || settings.memory_bytes > max_memory_bytes {
+                    return Err(Status::invalid_argument(format!(
+                        "solve limits are {max_seconds} seconds and {max_memory_bytes} bytes for this role and worker"
+                    )));
+                }
+                if !college_admin && (!settings.minimum_hallpasses.is_empty() || settings.stop_after_priority.is_some())
+                {
+                    return Err(Status::permission_denied("advanced SAT settings require the college role"));
+                }
+                if registry.runs.len() >= 256 {
+                    let oldest = registry
+                        .runs
+                        .iter()
+                        .filter(|(_, run)| run.status.terminal)
+                        .min_by_key(|(_, run)| run.started)
+                        .map(|(id, _)| id.clone());
+                    if let Some(oldest) = oldest {
+                        registry.runs.remove(&oldest);
+                    } else {
+                        return Err(Status::resource_exhausted("too many solver runs"));
                     }
-                    Status::unavailable("solver disconnected before dispatch")
                 }
-                Err(error) => error,
-            };
-            let failed = SolveStatus {
-                terminal: true,
-                phase: "rejected".into(),
-                detail: failure.message().into(),
-                ..run.status.clone()
-            };
-            registry.finish(&run_id.id, failed);
-            let _ = admission.send(Err(failure));
-        });
-        ready.await.map_err(|_| Status::internal("solver admission stopped"))??;
+                worker.run = Some(id.id.clone());
+                registry.runs.insert(
+                    id.id.clone(),
+                    Run {
+                        owner: owner.clone(),
+                        token: token.to_vec(),
+                        college_admin,
+                        worker: request.worker.clone(),
+                        request_digest,
+                        admission: ready.clone(),
+                        issuers: BTreeSet::new(),
+                        status: SolveStatus {
+                            run: Some(id.clone()),
+                            phase: "preparing".to_owned(),
+                            limits: Some(settings),
+                            ..Default::default()
+                        },
+                        started: Instant::now(),
+                        review: None,
+                        authority_lost: false,
+                        observation_policy: None,
+                    },
+                );
+                true
+            }
+        };
+        if dispatch {
+            let service = self.clone();
+            let run_id = id.clone();
+            tokio::spawn(async move {
+                let prepare_service = service.clone();
+                let prepare_id = run_id.clone();
+                let worker_name = request.worker.clone();
+                let prepared = tokio::task::spawn_blocking(move || {
+                    prepare_service.prepare_job(&request, &owner, college_admin, prepare_id)
+                })
+                .await
+                .map_err(|_| Status::internal("solve preparation failed"))
+                .and_then(|result| result.map_err(status));
+                let mut registry = service.solvers.lock().unwrap();
+                let Some(run) = registry.runs.get(&run_id.id) else {
+                    admission.send_replace(Some(Err(Status::unavailable("solver reservation ended"))));
+                    return;
+                };
+                if run.status.terminal || !run.admission.same_channel(&admission.subscribe()) {
+                    admission.send_replace(Some(Err(Status::unavailable("solver reservation ended"))));
+                    return;
+                }
+                let failure = match prepared {
+                    Ok((job, review, issuers)) => {
+                        let sent = registry.workers.get(&worker_name).is_some_and(|worker| {
+                            worker.run.as_ref() == Some(&run_id.id)
+                                && worker
+                                    .commands
+                                    .try_send(Ok(WorkerCommand { command: Some(Command::Run(job)) }))
+                                    .is_ok()
+                        });
+                        if sent {
+                            let run = registry.runs.get_mut(&run_id.id).unwrap();
+                            run.observation_policy = Some(Arc::clone(&review.authorization));
+                            run.review = Some(review);
+                            run.issuers = issuers;
+                            run.status.phase = "running".into();
+                            admission.send_replace(Some(Ok(())));
+                            return;
+                        }
+                        Status::unavailable("solver disconnected before dispatch")
+                    }
+                    Err(error) => error,
+                };
+                let failed = SolveStatus {
+                    terminal: true,
+                    phase: "rejected".into(),
+                    detail: failure.message().into(),
+                    ..run.status.clone()
+                };
+                registry.finish(&run_id.id, failed);
+                admission.send_replace(Some(Err(failure)));
+            });
+        } else {
+            drop(admission);
+        }
+        // A retry during preparation must observe the same admission decision.
+        ready
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| Status::internal("solver admission stopped"))?
+            .clone()
+            .expect("admission resolved")?;
         Ok(Response::new(id))
     }
 
@@ -1018,7 +1040,7 @@ mod tests {
             Worker {
                 info: SolverWorker {
                     name: "test".into(),
-                    engines: vec!["sat".into()],
+                    engines: vec!["sat".into(), "dfs".into()],
                     max_seconds: 7200,
                     max_memory_bytes: 128 * 1024 * 1024 * 1024,
                     ..Default::default()
@@ -1066,6 +1088,21 @@ mod tests {
         let mut over_memory = request(4, base.clone());
         over_memory.get_mut().settings.as_mut().unwrap().memory_bytes += 1;
         assert_eq!(server.start(over_memory).await.unwrap_err().code(), tonic::Code::InvalidArgument);
+        let mut dfs = request(5, base.clone());
+        let settings = dfs.get_mut().settings.as_mut().unwrap();
+        settings.engine = "dfs".into();
+        settings.improve = true;
+        settings.dfs_depth = 1;
+        let error = server.start(dfs).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("incumbent"));
+        assert!(received.try_recv().is_err());
+        let mut advanced = request(6, base.clone());
+        advanced.metadata_mut().remove("marmot-acting-role");
+        let settings = advanced.get_mut().settings.as_mut().unwrap();
+        settings.seconds = 600;
+        settings.stop_after_priority = Some(1);
+        assert_eq!(server.start(advanced).await.unwrap_err().code(), tonic::Code::PermissionDenied);
         let id = server.start(request(1, base.clone())).await.unwrap().into_inner();
         assert_eq!(server.start(request(1, base.clone())).await.unwrap().into_inner(), id);
         assert_eq!(server.start(request(2, base.clone())).await.unwrap_err().code(), tonic::Code::ResourceExhausted);
@@ -1073,6 +1110,23 @@ mod tests {
             panic!("missing solve job");
         };
         assert_eq!(job.movable, ["CS 1000-01"]);
+        let mut reused = request(1, base.clone());
+        reused.get_mut().sections.clear();
+        assert_eq!(server.start(reused).await.unwrap_err().code(), tonic::Code::AlreadyExists);
+        let progress = SolveStatus {
+            run: Some(id.clone()),
+            phase: "probing".into(),
+            candidate: Some(SolvePreview::default()),
+            coverage: Some(Default::default()),
+            ..Default::default()
+        };
+        server.worker_status("test", 0, SolveStatus { terminal: true, ..progress.clone() }).await;
+        assert_eq!(server.run_status(&id.id, &token, true).unwrap().phase, "running");
+        server.worker_status("test", 1, progress).await;
+        let visible = server.run_status(&id.id, &token, true).unwrap();
+        assert!(visible.candidate.is_none() && visible.coverage.is_none());
+        assert_eq!(visible.phase, "probing");
+        assert_eq!(visible.limits, job.settings);
         let limits = job.settings.unwrap();
         assert_eq!((limits.seconds, limits.memory_bytes), (3600, 96 * 1024 * 1024 * 1024));
         assert!(job.prepared.iter().all(|leaf| !matches!(decode(&leaf.value), Ok(Value::Authorization(_)))));
@@ -1102,8 +1156,20 @@ mod tests {
         assert_eq!(terminal.phase, "rejected");
         assert!(terminal.candidate.is_none());
         assert_eq!(server.publisher.borrow().root(), base);
-        let stale = server.start(request(2, crate::wire::Root { hash: vec![0; 32] })).await.unwrap_err();
-        assert_eq!(stale.code(), tonic::Code::Aborted);
-        assert!(server.solvers.lock().unwrap().workers["test"].run.is_none());
+        let stale = || request(2, crate::wire::Root { hash: vec![0; 32] });
+        let (first, concurrent) = tokio::join!(server.start(stale()), server.start(stale()));
+        for reply in [first, concurrent, server.start(stale()).await] {
+            assert_eq!(reply.unwrap_err().code(), tonic::Code::Aborted);
+        }
+        {
+            let mut registry = server.solvers.lock().unwrap();
+            assert!(registry.workers["test"].run.is_none());
+            registry.runs.get_mut(&id.id).unwrap().started -= Duration::from_secs(901);
+        }
+        // Expiry frees the operation ID for a different request.
+        let mut fresh = request(1, base);
+        fresh.get_mut().settings.as_mut().unwrap().seconds = 30;
+        assert_eq!(server.start(fresh).await.unwrap().into_inner(), id);
+        assert_eq!(server.run_status(&id.id, &token, true).unwrap().phase, "running");
     }
 }

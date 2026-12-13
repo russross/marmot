@@ -760,15 +760,107 @@ fn dfs_helper(
 mod scoped_tests {
     use super::*;
 
-    #[test]
-    fn rehoming_preserves_pinned_unplaced_sections_and_occupants() {
-        let mut input = crate::shared_day_off_tests::input();
+    use crate::shared_day_off_tests::owned_input;
+
+    fn independent_sections() -> Input {
+        let mut input = owned_input();
         input.sections.truncate(3);
         input.faculty.clear();
         input.criteria.clear();
         for section in &mut input.sections {
             section.criteria.clear();
             section.faculty.clear();
+            section.neighbors.clear();
+        }
+        input
+    }
+
+    #[test]
+    fn warmup_reserves_the_only_slot_for_the_most_constrained_activity() {
+        let mut input = independent_sections();
+        for section in &mut input.sections {
+            section.rooms.truncate(1);
+        }
+        input.sections[0].time_slots.truncate(2);
+        input.sections[1].time_slots.truncate(1);
+        let mut baseline = Schedule::new(&input);
+        move_section(&input, &mut baseline, 0, 0, &Some(0));
+        move_section(&input, &mut baseline, 2, 2, &Some(0));
+
+        let result = warmup_scoped(&input, 1, None, &[2], Some(&baseline)).unwrap();
+        assert!(result.score.is_zero());
+        assert_eq!(result.placements[0].time_slot, Some(1));
+        assert_eq!(result.placements[1].time_slot, Some(0));
+        assert_eq!(result.placements[2].time_slot, Some(2));
+    }
+
+    #[test]
+    fn fallback_keeps_a_quarter_of_forward_steps_and_undo_reverses_the_climb() {
+        let mut input = independent_sections();
+        input.sections.resize(6, input.sections[0].clone());
+        for (index, section) in input.sections.iter_mut().enumerate() {
+            section.name = format!("S{index}");
+            section.rooms.clear();
+            section.time_slots.truncate(2);
+        }
+        let mut schedule = Schedule::new(&input);
+        let original = schedule.score;
+        let mut walk = Walk::with_pins(original, None, &[5]);
+        for _ in 0..5 {
+            assert!(walk.step_forward(&input, &mut schedule));
+        }
+        assert!(!walk.step_forward(&input, &mut schedule));
+        walk.fall_back(&input, &mut schedule);
+        assert_eq!(walk.distance(), 1);
+        assert_eq!(walk.taboo.len(), 2);
+        assert_eq!(schedule.score.unplaced(), 1);
+        assert_eq!(schedule.placements[5].time_slot, None);
+        walk.step_back(&input, &mut schedule);
+        assert_eq!(walk.taboo, [5]);
+        assert!(walk.step_log.is_empty());
+        assert!(schedule.score == original);
+        assert!(schedule.placements.iter().all(|p| p.time_slot.is_none()));
+    }
+
+    #[test]
+    fn dfs_can_displace_a_time_conflict_even_when_the_first_room_is_pinned() {
+        let mut input = independent_sections();
+        input.sections[0].time_slots.truncate(1);
+        input.sections[0].hard_conflicts.push(1);
+        input.sections[1].hard_conflicts.push(0);
+        input.sections[1].rooms.clear();
+        input.sections[1].time_slots.truncate(2);
+        let mut schedule = Schedule::new(&input);
+        move_section(&input, &mut schedule, 1, 0, &None);
+        move_section(&input, &mut schedule, 2, 0, &Some(0));
+        let mut walk = Walk::with_pins(schedule.score, None, &[2]);
+        let original = schedule.score;
+
+        depth_first_search(&input, &mut schedule, &mut walk, 1);
+        assert!(walk.step_log.is_empty());
+        assert!(schedule.score == original);
+
+        depth_first_search(&input, &mut schedule, &mut walk, 2);
+        assert_eq!(walk.step_log.len(), 2);
+        assert_eq!(walk.taboo, [2]);
+        assert!(schedule.score.is_zero());
+        assert_eq!(schedule.placements[0].room, Some(1));
+        assert_eq!(schedule.placements[1].time_slot, Some(1));
+        assert_eq!(schedule.placements[2].room, Some(0));
+
+        while let Some(log) = walk.step_log.pop() {
+            revert_move(&input, &mut schedule, &log);
+        }
+        assert!(schedule.score == original);
+        assert_eq!(schedule.placements[0].time_slot, None);
+        assert_eq!(schedule.placements[1].time_slot, Some(0));
+        assert!(schedule.room_placements[1].used_time_slots.is_empty());
+    }
+
+    #[test]
+    fn rehoming_preserves_pinned_unplaced_sections_and_occupants() {
+        let mut input = independent_sections();
+        for section in &mut input.sections {
             section.rooms.clear();
             section.time_slots.truncate(1);
             section.hard_conflicts.clear();

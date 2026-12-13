@@ -198,7 +198,35 @@ pub fn authorize_record_change(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Assignment, Faculty, FacultyPreferenceList, Section};
+    use crate::wire::{Assignment, Faculty, FacultyPreferenceList, FacultyRoster, Section};
+
+    #[test]
+    fn additional_meeting_placement_authority_uses_the_listing_roster() {
+        let lookup = |key: &str| match key {
+            "section/CS 1000-01" => Some(Value::Section(Section {
+                code: "CS 1000-01".into(),
+                department: "Computing".into(),
+                faculty: vec!["Ada".into()],
+                ..Default::default()
+            })),
+            "section/CS 1000-01.2" => Some(Value::Section(Section {
+                code: "CS 1000-01.2".into(),
+                department: "Computing".into(),
+                meeting_of: Some("CS 1000-01".into()),
+                attending_faculty: Some(FacultyRoster::default()),
+                ..Default::default()
+            })),
+            _ => None,
+        };
+        let assignment = Value::Assignment(Assignment { section: "CS 1000-01.2".into(), ..Default::default() });
+        let resource = record_resource(&assignment, lookup).unwrap();
+        let target = scope_resource(&GrantScope::Resource(resource.key.clone()), lookup).unwrap();
+        assert_eq!(resource.key, "assignment/CS 1000-01.2");
+        assert_eq!(resource.department.as_deref(), Some("Computing"));
+        assert_eq!(resource.instructors, ["Ada"]);
+        assert_eq!(target.instructors, resource.instructors);
+        assert!(record_resource(&assignment, |key| lookup(key).filter(|_| key.ends_with(".2"))).is_err());
+    }
 
     #[test]
     fn transfer_requires_both_departments() {

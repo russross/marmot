@@ -183,7 +183,7 @@ impl Schedule {
 
     // returns values
     //   Some((time_based, taboo)):
-    //   - time_based is true if the conflict would hold regardless of room
+    //   - time_based applies to protected conflicts first, then to movable conflicts
     //   - taboo indicates one or more of the conflicts were sections in the taboo list
     //   None:
     //   - no hard conflicts
@@ -197,7 +197,6 @@ impl Schedule {
     ) -> Option<(bool, bool)> {
         let mut found = false;
         let mut time_based = false;
-        let mut with_taboo = false;
 
         // check for hard conflicts in overlapping time slots
         for &hard_conflict in &input.sections[section].hard_conflicts {
@@ -206,7 +205,7 @@ impl Schedule {
                     found = true;
                     time_based = true;
                     if taboo.contains(&hard_conflict) {
-                        with_taboo = true;
+                        return Some((true, true));
                     }
                 }
             }
@@ -220,13 +219,13 @@ impl Schedule {
                 if input.meetings_overlap(section, time_slot, hard_conflict, other_time_slot) {
                     found = true;
                     if taboo.contains(&hard_conflict) {
-                        with_taboo = true;
+                        return Some((false, true));
                     }
                 }
             }
         }
 
-        if found { Some((time_based, with_taboo)) } else { None }
+        found.then_some((time_based, false))
     }
 
     pub fn first_non_optimum_priority(&self) -> u8 {

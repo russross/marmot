@@ -33,8 +33,10 @@ impl SyncService {
 #[cfg(feature = "server")]
 fn peer_ip<T>(request: &Request<T>) -> Option<IpAddr> {
     let peer = request.remote_addr()?.ip();
+    let mut addresses = request.metadata().get_all("x-forwarded-for").iter();
     if peer.is_loopback()
-        && let Some(forwarded) = request.metadata().get("x-forwarded-for")
+        && let Some(forwarded) = addresses.next()
+        && addresses.next().is_none()
         && let Ok(forwarded) = forwarded.to_str()
         && let Ok(ip) = forwarded.parse()
     {
@@ -154,7 +156,34 @@ mod tests {
     use super::*;
     use crate::wire::Leaf;
     use tonic::Code;
+    #[cfg(feature = "server")]
+    use tonic::transport::server::TcpConnectInfo;
     use wire::Path;
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn snapshot_logs_accept_one_forwarded_ip_only_from_loopback() {
+        let mut request = Request::new(Empty {});
+        let header = "x-forwarded-for";
+        let local = "127.0.0.1".parse::<IpAddr>().unwrap();
+        let remote = "192.0.2.50".parse::<IpAddr>().unwrap();
+        let forwarded = "2001:db8::1".parse::<IpAddr>().unwrap();
+        let connection = |ip| TcpConnectInfo { local_addr: None, remote_addr: Some((ip, 443).into()) };
+        request.metadata_mut().insert(header, "2001:db8::1".parse().unwrap());
+        assert_eq!(peer_ip(&request), None);
+        request.extensions_mut().insert(connection(remote));
+        assert_eq!(peer_ip(&request), Some(remote));
+        request.extensions_mut().insert(connection(local));
+        assert_eq!(peer_ip(&request), Some(forwarded));
+        request.metadata_mut().append(header, "192.0.2.2".parse().unwrap());
+        assert_eq!(peer_ip(&request), Some(local));
+        for invalid in ["unknown", "192.0.2.2, 192.0.2.3", "192.0.2.1:443"] {
+            request.metadata_mut().insert(header, invalid.parse().unwrap());
+            assert_eq!(peer_ip(&request), Some(local));
+        }
+        request.metadata_mut().remove(header);
+        assert_eq!(peer_ip(&request), Some(local));
+    }
 
     #[test]
     fn bulk_snapshot_order_matches_a_reconciled_cache() {

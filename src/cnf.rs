@@ -323,6 +323,35 @@ impl Default for Encoding {
 
 #[cfg(test)]
 mod tests {
+    use super::{Encoding, KissatMode};
+
+    #[test]
+    fn guarded_room_counts_allow_overflow_only_with_a_hallpass() {
+        let mut base = Encoding::new();
+        let rooms = [base.new_var(), base.new_var(), base.new_var()];
+        let waiver = base.new_var();
+        for (limit, used, waived, feasible) in [
+            (0, 1, false, false),
+            (0, 1, true, true),
+            (1, 1, false, true),
+            (1, 2, false, false),
+            (1, 3, true, true),
+            (3, 3, false, true),
+        ] {
+            let mut encoding = base.clone();
+            encoding.totalizer_at_most_k(&rooms, limit, Some(waiver));
+            encoding.add_clause(vec![if waived { waiver } else { -waiver }]);
+            for (index, room) in rooms.into_iter().enumerate() {
+                encoding.add_clause(vec![if index < used { room } else { -room }]);
+            }
+            assert_eq!(
+                encoding.solve(KissatMode::Default).unwrap().is_some(),
+                feasible,
+                "limit={limit}, used={used}, waived={waived}"
+            );
+        }
+    }
+
     #[test]
     fn requested_shutdown_interrupts_every_kissat_mode() {
         let mut encoding = super::Encoding::new();
@@ -335,8 +364,6 @@ mod tests {
             assert!(encoding.solve_interruptible(mode, Some(&stop)).is_err());
         }
     }
-
-    use super::{Encoding, KissatMode};
 
     #[test]
     fn kissat_modes_return_a_model_or_prove_infeasibility() {

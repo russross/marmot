@@ -1,11 +1,18 @@
 #![cfg(feature = "server")]
 
+use marmot::score::PRIORITY_LEVELS;
 use marmot::server::SchedulingService;
 use marmot::sync::wire::{
-    Change, CommitRequest, Empty, Record, Term, record::Value, scheduling_client::SchedulingClient,
+    Change, CommitRequest, Empty, Record, ScoreReview, Term, record::Value, scheduling_client::SchedulingClient,
     scheduling_server::SchedulingServer, snapshot_sync_client::SnapshotSyncClient,
     snapshot_sync_server::SnapshotSyncServer,
 };
+use marmot::transactions::preview_commit;
+#[cfg(feature = "worker")]
+use marmot::wire::{ProposedPlacement, Snapshot, SolveJob, SolveSettings, SolveStatus};
+use prost::Message;
+#[cfg(feature = "worker")]
+use std::{fs, process::Command};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
@@ -85,7 +92,6 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
         use marmot::sync::wire::{
             AvailabilityWindow, ConflictGroup, Faculty, FacultyAvailability, Section, Slot, SlotTag,
         };
-        use prost::Message;
 
         let values = [
             Value::Department(marmot::wire::Department { name: "Math".into() }),
@@ -203,8 +209,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             solve_metadata: None,
             score_review: None,
         };
-        request.score_review =
-            marmot::transactions::preview_commit(&cache.snapshot(), &request, "Admin", true).unwrap();
+        request.score_review = preview_commit(&cache.snapshot(), &request, "Admin", true).unwrap();
         writer.commit(request).await.unwrap();
         let snapshot = reader.bulk_load(Empty {}).await.unwrap().into_inner();
         let paths: Vec<_> = snapshot.leaves.iter().map(|leaf| &leaf.path.as_ref().unwrap().keys).collect();
@@ -434,6 +439,21 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
             .any(|leaf| { leaf.path.as_ref().is_some_and(|path| path.keys == [b"placement".to_vec()]) })
     );
     let initial = || vec![edit(None, Some(Value::Placement(Placement {}))), edit(None, Some(assign(a, "A")))];
+    // Invalid requests cannot claim the operation ID or create a partial placement.
+    for length in [PRIORITY_LEVELS - 1, PRIORITY_LEVELS + 1] {
+        let mut malformed = request("initial placement one", initial());
+        malformed.score_review = Some(ScoreReview { expected_delta: vec![0; length], eligibility_digest: None });
+        let error = first.commit(malformed).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("one count per priority"));
+    }
+    let mut duplicate = initial();
+    duplicate.push(edit(None, Some(assign(a, "B"))));
+    let error = first.commit(request("initial placement one", duplicate)).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert!(error.message().contains("duplicate change key"));
+    assert_eq!(reader.bulk_load(Empty {}).await.unwrap().into_inner(), before_placement);
+
     let first_request = request("initial placement one", initial());
     let second_request = request("initial placement two", initial());
     let (result_one, result_two) =
@@ -446,7 +466,8 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     assert_eq!(loser.code(), tonic::Code::Aborted);
     let partial = reader.bulk_load(Empty {}).await.unwrap().into_inner();
     assert_eq!(partial.root, Some(winner.into_inner()));
-    use prost::Message;
+    #[cfg(feature = "worker")]
+    verify_worker_checkpoint(&partial);
     let score = partial
         .leaves
         .iter()
@@ -457,10 +478,14 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
         .unwrap();
     assert_eq!(score.levels[0], 2);
     assert_eq!(score.unplaced, [b, c]);
-    assert_eq!(first.commit(winning_request).await.unwrap().into_inner(), partial.root.unwrap());
+    assert_eq!(first.commit(winning_request.clone()).await.unwrap().into_inner(), partial.root.clone().unwrap());
 
     let accepted =
         second.commit(request("disjoint addition", vec![edit(None, Some(assign(b, "B")))])).await.unwrap().into_inner();
+
+    // An exact retry after another commit returns the original receipt without republishing it.
+    assert_eq!(first.commit(winning_request).await.unwrap().into_inner(), partial.root.unwrap());
+    assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), accepted);
 
     // Before-values on c still match. Occupancy validation rejects its
     // claim on B and leaves the previously accepted snapshot unchanged.
@@ -468,14 +493,22 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     assert_eq!(collision.code(), tonic::Code::InvalidArgument);
     assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), accepted);
 
-    let swapped = first
-        .commit(request(
-            "swap",
-            vec![edit(Some(assign(a, "A")), Some(assign(a, "B"))), edit(Some(assign(b, "B")), Some(assign(b, "A")))],
-        ))
-        .await
-        .unwrap()
-        .into_inner();
+    let swap = request(
+        "swap",
+        vec![edit(Some(assign(a, "A")), Some(assign(a, "B"))), edit(Some(assign(b, "B")), Some(assign(b, "A")))],
+    );
+    let mut again = request("swap again", swap.changes.clone());
+    let snapshot = reader.bulk_load(Empty {}).await.unwrap().into_inner();
+    again.score_review = preview_commit(&snapshot, &again, "Admin", true).unwrap();
+    assert!(again.score_review.as_ref().unwrap().eligibility_digest.is_some());
+    let swapped = first.commit(swap).await.unwrap().into_inner();
+    // A previously reviewed swap remains valid after the values change away and back.
+    let reverse = request(
+        "reverse",
+        vec![edit(Some(assign(a, "B")), Some(assign(a, "A"))), edit(Some(assign(b, "A")), Some(assign(b, "B")))],
+    );
+    assert_eq!(first.commit(reverse).await.unwrap().into_inner(), accepted);
+    assert_eq!(second.commit(again).await.unwrap().into_inner(), swapped);
     let stale = second
         .commit(request("stale", vec![edit(None, Some(assign(c, "C"))), edit(Some(assign(b, "B")), None)]))
         .await
@@ -484,9 +517,8 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), swapped);
     // Match the reviewed delta against committed state under the writer.
     let mut reviewed = request("reviewed placement", vec![edit(None, Some(assign(c, "C")))]);
-    let mut expected_delta = vec![0; marmot::score::PRIORITY_LEVELS];
-    reviewed.score_review =
-        Some(marmot::sync::wire::ScoreReview { expected_delta: expected_delta.clone(), eligibility_digest: None });
+    let mut expected_delta = vec![0; PRIORITY_LEVELS];
+    reviewed.score_review = Some(ScoreReview { expected_delta: expected_delta.clone(), eligibility_digest: None });
     let mismatch = first.commit(reviewed.clone()).await.unwrap_err();
     assert_eq!(mismatch.code(), tonic::Code::Aborted);
     assert!(mismatch.message().contains("expected 0, actual -1"));
@@ -495,7 +527,7 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     expected_delta[0] = -1;
     reviewed.score_review.as_mut().unwrap().expected_delta = expected_delta;
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
-    reviewed.score_review = marmot::transactions::preview_commit(&cache.snapshot(), &reviewed, "Admin", true).unwrap();
+    reviewed.score_review = preview_commit(&cache.snapshot(), &reviewed, "Admin", true).unwrap();
     let room_update = |id, name: &str| {
         request(
             id,
@@ -513,7 +545,7 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     assert!(rejected.message().contains("placement eligibility"));
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
     reviewed.score_review.as_mut().unwrap().eligibility_digest = None;
-    reviewed.score_review = marmot::transactions::preview_commit(&cache.snapshot(), &reviewed, "Admin", true).unwrap();
+    reviewed.score_review = preview_commit(&cache.snapshot(), &reviewed, "Admin", true).unwrap();
     first
         .commit(request(
             "add satisfied anti-conflict",
@@ -535,7 +567,7 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
     let old_delta = reviewed.score_review.as_mut().unwrap();
     old_delta.eligibility_digest = None;
-    reviewed.score_review = marmot::transactions::preview_commit(&cache.snapshot(), &reviewed, "Admin", true).unwrap();
+    reviewed.score_review = preview_commit(&cache.snapshot(), &reviewed, "Admin", true).unwrap();
     first
         .commit(request(
             "unrelated building",
@@ -547,9 +579,9 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     assert_eq!(second.commit(reviewed).await.unwrap().into_inner(), saved);
 
     let mut removal = request("reviewed removal", vec![edit(Some(assign(c, "C")), None)]);
-    let mut expected_delta = vec![0; marmot::score::PRIORITY_LEVELS];
+    let mut expected_delta = vec![0; PRIORITY_LEVELS];
     expected_delta[0] = 1;
-    removal.score_review = Some(marmot::sync::wire::ScoreReview { expected_delta, eligibility_digest: None });
+    removal.score_review = Some(ScoreReview { expected_delta, eligibility_digest: None });
     removal.solve_metadata = Some(marmot::sync::wire::SolveMetadata::default());
     let removed = first.commit(removal).await.unwrap().into_inner();
     assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), removed);
@@ -572,7 +604,7 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
             vec![
                 edit(None, Some(Value::Slot(Slot { name: "M1000".into(), start: 600, duration: 50, days: 1 }))),
                 edit(Some(section(vec!["M0900".into()])), Some(section(vec!["M0900".into(), "M1000".into()]))),
-                edit(Some(assign(b, "A")), Some(later)),
+                edit(Some(assign(b, "A")), Some(later.clone())),
             ],
         ))
         .await
@@ -607,6 +639,23 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
         .unwrap_err();
     assert_eq!(rejected.code(), tonic::Code::InvalidArgument);
     assert!(rejected.message().contains("hard anti-conflict"));
+
+    // The invalid assignment is still stored. Removing the placement must remove it too.
+    let mut delete =
+        request("delete placement", vec![edit(Some(Value::Placement(Placement {})), None), edit(Some(later), None)]);
+    let error = first.commit(delete.clone()).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert_eq!(reader.bulk_load(Empty {}).await.unwrap().into_inner(), snapshot);
+    delete.changes.push(edit(Some(assign(a, "B")), None));
+    let mut delta = vec![0; PRIORITY_LEVELS];
+    delta[0] = 1;
+    delete.score_review = Some(ScoreReview { expected_delta: delta, eligibility_digest: None });
+    first.commit(delete).await.unwrap();
+    assert!(cache.reconcile(&mut reader).await.unwrap());
+    assert!(cache.snapshot().leaves.iter().all(|leaf| !matches!(
+        leaf.path.as_ref().unwrap().keys[0].as_slice(),
+        b"assignment" | b"placement" | b"prepared_placement_score" | b"prepared_solve_metadata"
+    )));
     server.abort();
 }
 
@@ -618,7 +667,6 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         accounts_server::AccountsServer, policy_administration_client::PolicyAdministrationClient,
         policy_administration_server::PolicyAdministrationServer, policy_change, policy_scope,
     };
-    use prost::Message;
     use sha2::{Digest, Sha256};
     use tonic::{Code, Request, metadata::MetadataValue};
 
@@ -951,7 +999,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     let rejected = preference("term closed delegate edit", Some(list(1)), list(2));
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
     assert!(matches!(
-        marmot::transactions::preview_commit(&cache.snapshot(), rejected.get_ref(), "Outside", false),
+        preview_commit(&cache.snapshot(), rejected.get_ref(), "Outside", false),
         Err(marmot::transactions::CommitError::ActionDenied { .. })
     ));
     assert_eq!(delegate_writer.commit(rejected).await.unwrap_err().code(), Code::PermissionDenied);
@@ -1144,20 +1192,15 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     };
     let move_request = chair_commit("personal move", vec![assignment_edit(assignment.clone(), moved.clone())]);
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
-    let delta = marmot::transactions::preview_commit(&cache.snapshot(), move_request.get_ref(), "Chair", false)
-        .unwrap()
-        .unwrap()
-        .expected_delta;
+    let delta =
+        preview_commit(&cache.snapshot(), move_request.get_ref(), "Chair", false).unwrap().unwrap().expected_delta;
     assert_eq!(delta[..10], [0; 10]);
     assert!(delta[10..].iter().any(|&count| count > 0));
     let mixed = chair_commit(
         "personal move plus inputs",
         vec![assignment_edit(assignment.clone(), moved.clone()), change_record(Some(avoid("Chair")), Some(list(1)))],
     );
-    let delta = marmot::transactions::preview_commit(&cache.snapshot(), mixed.get_ref(), "Chair", false)
-        .unwrap()
-        .unwrap()
-        .expected_delta;
+    let delta = preview_commit(&cache.snapshot(), mixed.get_ref(), "Chair", false).unwrap().unwrap().expected_delta;
     assert_eq!(delta, [0; 50]);
     delegate_writer.commit(mixed).await.unwrap();
     delegate_writer
@@ -1194,7 +1237,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         chair_commit("change team teacher preference score", vec![assignment_edit(assignment.clone(), moved)]);
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
     assert!(matches!(
-        marmot::transactions::preview_commit(&cache.snapshot(), peer_effect.get_ref(), "Chair", false),
+        preview_commit(&cache.snapshot(), peer_effect.get_ref(), "Chair", false),
         Err(marmot::transactions::CommitError::PersonalScore(message)) if message.contains("outside the acting faculty")
     ));
     assert_eq!(delegate_writer.commit(peer_effect).await.unwrap_err().code(), Code::PermissionDenied);
@@ -1213,7 +1256,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     let unplace = chair_commit("personal unplacement", vec![remove_assignment.clone()]);
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
     assert!(matches!(
-        marmot::transactions::preview_commit(&cache.snapshot(), unplace.get_ref(), "Chair", false),
+        preview_commit(&cache.snapshot(), unplace.get_ref(), "Chair", false),
         Err(marmot::transactions::CommitError::PersonalScore(message)) if message.contains("curriculum priority 0")
     ));
     assert_eq!(delegate_writer.commit(unplace).await.unwrap_err().code(), Code::PermissionDenied);
@@ -1262,15 +1305,12 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         ],
     );
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
-    let removal = marmot::transactions::preview_commit(&cache.snapshot(), drop_placement.get_ref(), "Chair", false);
+    let removal = preview_commit(&cache.snapshot(), drop_placement.get_ref(), "Chair", false);
     assert!(
         matches!(removal, Err(marmot::transactions::CommitError::ProtectedScore { priority: 0, before: 1, after: 2 })),
         "{removal:?}"
     );
-    let reviewed_removal =
-        marmot::transactions::preview_commit(&cache.snapshot(), drop_placement.get_ref(), "Admin", true)
-            .unwrap()
-            .unwrap();
+    let reviewed_removal = preview_commit(&cache.snapshot(), drop_placement.get_ref(), "Admin", true).unwrap().unwrap();
     assert_eq!(reviewed_removal.expected_delta[0], 1);
     assert_eq!(delegate_writer.commit(drop_placement).await.unwrap_err().code(), Code::PermissionDenied);
 
@@ -1285,7 +1325,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     let protected = chair_commit("protected delta", vec![edit_time.clone(), remove_assignment.clone()]);
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
     assert!(matches!(
-        marmot::transactions::preview_commit(&cache.snapshot(), protected.get_ref(), "Chair", false),
+        preview_commit(&cache.snapshot(), protected.get_ref(), "Chair", false),
         Err(marmot::transactions::CommitError::ProtectedScore { priority: 0, before: 1, after: 2 })
     ));
     assert!(
@@ -1429,7 +1469,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         ],
     );
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
-    marmot::transactions::preview_commit(&cache.snapshot(), rename_facilities.get_ref(), "Chair", false).unwrap();
+    preview_commit(&cache.snapshot(), rename_facilities.get_ref(), "Chair", false).unwrap();
     delegate_writer.commit(rename_facilities).await.unwrap();
     let records = reader.bulk_load(Empty {}).await.unwrap().into_inner();
     assert!(records.leaves.iter().any(|leaf| matches!(
@@ -1525,12 +1565,8 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     math_claim.metadata_mut().insert_bin("marmot-session-bin", MetadataValue::from_bytes(&outside.token));
     let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
     let computing_review =
-        marmot::transactions::preview_commit(&cache.snapshot(), computing_claim.get_ref(), "Chair", false)
-            .unwrap()
-            .unwrap();
-    let math_review = marmot::transactions::preview_commit(&cache.snapshot(), math_claim.get_ref(), "Outside", false)
-        .unwrap()
-        .unwrap();
+        preview_commit(&cache.snapshot(), computing_claim.get_ref(), "Chair", false).unwrap().unwrap();
+    let math_review = preview_commit(&cache.snapshot(), math_claim.get_ref(), "Outside", false).unwrap().unwrap();
     computing_claim.get_mut().score_review = Some(computing_review);
     math_claim.get_mut().score_review = Some(math_review);
     let mut other_writer = delegate_writer.clone();
@@ -1621,4 +1657,42 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     assert!(!transferred.grants.iter().any(|grant| grant.name.starts_with("department-access/peer/")));
     assert!(transferred.grants.iter().any(|grant| grant.name == "specify lab"));
     server.abort();
+}
+
+#[cfg(feature = "worker")]
+fn verify_worker_checkpoint(snapshot: &Snapshot) {
+    // A is occupied by a fixed meeting, C is unauthorized, and -03 stays absent.
+    let job = SolveJob {
+        prepared: snapshot
+            .leaves
+            .iter()
+            .filter(|leaf| {
+                let kind = leaf.path.as_ref().unwrap().keys[0].as_slice();
+                kind.starts_with(b"prepared_")
+                    || matches!(kind, b"term" | b"room" | b"slot" | b"placement" | b"assignment")
+            })
+            .cloned()
+            .collect(),
+        movable: vec!["CS 1010-02".into()],
+        allowed_rooms: vec!["A".into(), "B".into()],
+        settings: Some(SolveSettings {
+            engine: "sat".into(),
+            memory_bytes: 1 << 30,
+            seconds: 10,
+            stop_after_priority: Some(0),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    fs::write(path.join("job"), job.encode_to_vec()).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_marmot-solve")).arg("__solve_job").arg(path).status().unwrap();
+    assert!(status.success());
+    let checkpoint = SolveStatus::decode(fs::read(path.join("checkpoint")).unwrap().as_slice()).unwrap();
+    assert_eq!(checkpoint.completed_priority, Some(0));
+    assert_eq!(
+        checkpoint.candidate.unwrap().edits,
+        [ProposedPlacement { section: "CS 1010-02".into(), slot: Some("M0900".into()), room: Some("B".into()) }]
+    );
 }

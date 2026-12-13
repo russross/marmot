@@ -88,12 +88,19 @@ test("remembered sign-in survives restart and logout revokes only the matching s
         setItem: (key: string, value: string) => { saved.set(key, value); },
         removeItem: (key: string) => { saved.delete(key); },
     };
+    saved.set("marmot.login:" + endpoint, "malformed");
+    const anonymous = await connect(endpoint, { remember });
+    expect(anonymous.account).toBeNull();
+    expect(saved.size).toBe(0);
+    anonymous.close();
     const first = await connect(endpoint, { credentials, remember });
     first.close();
     expect(saved.size).toBe(1);
     const [[key, oldToken]] = saved;
     expect(oldToken).not.toContain(credentials.password);
     await stop();
+    await expect(connect(endpoint, { remember })).rejects.toThrow();
+    expect(saved.get(key)).toBe(oldToken);
     await start();
     const guest = await connect(endpoint);
     expect(guest.account).toBeNull();
@@ -137,11 +144,23 @@ test("flat snapshot paths keep natural keys stable across department changes", a
         for (const ref of [a, b]) await client.editInput({ action: "add", ref, fields: {} });
         await client.editInput({ action: "add", ref: program, fields: { department: a.key } });
         await client.commit();
+        const scope = { level: "program", department: a.key, program: program.key } as const;
+        client.selectScope(scope);
+        const views: (readonly Inspection[])[] = [];
+        const unsubscribe = client.watchInspection({ kind: "programs" }, rows => views.push(rows));
+        expect(views[0]).toHaveLength(1);
         changes.length = 0;
         await client.editInput({ action: "edit", ref: program, fields: { department: b.key } });
         expect(changes.filter(change => change.location.includes(program.key))).toEqual([
             { action: "changed", record: "program", location: "program / Art/Design" },
         ]);
+        expect(client.scope).toEqual(scope);
+        expect(client.inspect({ kind: "term" })).toEqual([]);
+        expect(views[1]).toEqual([]);
+        expect(() => client.selectScope(scope)).toThrow("unavailable");
+        unsubscribe();
+        client.selectScope({ level: "college" });
+        expect(views).toHaveLength(2);
         client.begin();
         for (const ref of [program, a, b]) await client.editInput({ action: "delete", ref });
         await client.commit();
@@ -664,3 +683,72 @@ test("shared and supplemental meetings, faculty exceptions and reference renames
         } finally { restored.close(); }
     } finally { client.close(); }
 }, 15000);
+
+test("browser recovery keeps the last verified snapshot until bulk fallback succeeds", async () => {
+    let fault: "bulk" | "branch" | "expired" | "expired-bulk" | undefined = "bulk";
+    let reports = 0;
+    const proxy = Bun.serve({
+        hostname: "127.0.0.1", port: 0, idleTimeout: 0,
+        async fetch(request) {
+            const path = new URL(request.url).pathname;
+            const nodes = path.endsWith("/GetNodes");
+            if (nodes && (fault === "expired" || fault === "expired-bulk")) {
+                return new Response(new Uint8Array(), {
+                    headers: { "content-type": "application/grpc-web+proto", "grpc-status": "9" },
+                });
+            }
+            if (path.endsWith("/ReportReconciliation")) {
+                reports++;
+                return new Response(null, { status: 503 });
+            }
+            const response = await fetch(endpoint + path, {
+                method: request.method, body: await request.arrayBuffer(), headers: request.headers,
+            });
+            if ((nodes && fault === "branch") || (path.endsWith("/BulkLoad") && (fault === "bulk" || fault === "expired-bulk"))) {
+                // Change the final child hash or leaf value while preserving protobuf and gRPC framing.
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                const length = new DataView(bytes.buffer).getUint32(1);
+                bytes[4 + length] ^= 1;
+                return new Response(bytes, { headers: response.headers });
+            }
+            return new Response(response.body, { status: response.status, headers: response.headers });
+        },
+    });
+    const controller = new AbortController();
+    const editor = await connect(endpoint, { credentials });
+    try {
+        await expect(connect(proxy.url.href)).rejects.toThrow("snapshot does not match its root");
+        fault = "branch";
+        const reader = await connect(proxy.url.href, { signal: controller.signal });
+        const before = reader.summary();
+        const events: SessionEvent[] = [];
+        reader.subscribe(event => events.push(event));
+        const ref = { kind: "building", key: "Recovery test" } as const;
+        await editor.editInput({ action: "add", ref, fields: {} });
+        const reconnecting = (message: string) => events.some(event => event.type === "connection"
+            && event.state.phase === "reconnecting" && event.state.message.includes(message));
+        await until(() => reconnecting("invalid Merkle branch"));
+        expect(reader.summary()).toEqual(before);
+        expect(reader.readInput(ref)).toBeUndefined();
+        fault = "expired-bulk";
+        await until(() => reconnecting("snapshot does not match its root"));
+        expect(reader.summary()).toEqual(before);
+        expect(reports).toBe(0);
+        fault = "expired";
+        await until(() => reader.connection.phase === "ready" && reports === 1);
+        expect(reader.summary()).toEqual(editor.summary());
+        expect(reader.readInput(ref)).toEqual(editor.readInput(ref));
+        expect(events.filter(event => event.type === "update")).toHaveLength(1);
+        controller.abort();
+        reader.close();
+        expect(reader.connection.phase).toBe("closed");
+        expect(reader.summary()).toEqual(editor.summary());
+        expect(events.filter(event => event.type === "connection" && event.state.phase === "closed")).toHaveLength(1);
+        await editor.editInput({ action: "delete", ref });
+        expect(reader.readInput(ref)).toBeDefined();
+    } finally {
+        controller.abort();
+        editor.close();
+        await proxy.stop(true);
+    }
+}, 10000);

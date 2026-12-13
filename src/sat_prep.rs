@@ -240,8 +240,106 @@ fn cluster_order(domains: &[Vec<usize>]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Days, RoomWithOptionalPriority};
-    use crate::options::KissatMode;
+    use crate::input::{
+        Days, Duration, RoomWithOptionalPriority, SectionBlock, Time, TimeSlot, TimeSlotWithOptionalPriority,
+    };
+    use crate::options::{KissatMode, MinimumHallpasses, Search};
+    use crate::preparation::{compute_neighbors, group_interval_preferences};
+    use crate::sat_solver::generate_schedule;
+    use crate::score::{Criterion, FacultyPreference, FacultyPreferenceKind};
+    use crate::shared_day_off_tests::owned_input;
+    use crate::solver::{Schedule, move_section, revert_move, speculative_move_section};
+
+    #[test]
+    fn linear_hint_counts_occurrences_even_when_one_rule_generates_both() {
+        let input = interval_input();
+        let criteria = SatCriteria::from_input(&input).unwrap();
+        assert_eq!(criteria.criteria_at_priority(15).len(), 1);
+        let config = SatOpts {
+            search: Search::Linear,
+            stop_after_priority: Some(15),
+            minimum_hallpasses: MinimumHallpasses::parse("15:2").unwrap(),
+            ..SatOpts::default()
+        };
+        let schedule = generate_schedule(&config, &input, |_, _| Ok(())).unwrap();
+        assert_eq!(schedule.optimum_score_prefix.len(), 15);
+    }
+
+    #[test]
+    fn required_rooms_and_retained_destinations_constrain_pins() {
+        let mut input = owned_input();
+        input.criteria.clear();
+        let criteria = SatCriteria::from_input(&input).unwrap();
+        let rooms = RestrictedRooms::from([((0, 0), Some(1)), ((1, 1), None)]);
+        let prepare = |pins: PlacementPins| PreparedCnf::new(&input, &criteria, &SatOpts::default(), &pins, &rooms);
+        assert!(prepare(PlacementPins::from([(0, (Some(0), None))])).is_err());
+        for (section, time, room, allowed) in [
+            (0, Some(1), Some(0), true),
+            (0, Some(2), Some(0), false),
+            (0, Some(2), Some(1), true),
+            (1, Some(1), Some(1), false),
+            (1, None, None, true),
+        ] {
+            let prepared = prepare(PlacementPins::from([(section, (time, room))])).unwrap();
+            let encoding = prepared.instance(&Score::new(), 0);
+            let model = encoding.solve(KissatMode::Default).unwrap();
+            assert_eq!(model.is_some(), allowed);
+            if let Some(model) = model {
+                for (&(s, option), var) in &encoding.section_room_vars {
+                    if s == section {
+                        assert_eq!(model.contains(var), room == Some(option));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn anti_conflict_requires_an_exact_slot_from_a_placed_overlapping_block() {
+        let mut input = roomless_input();
+        input.section_blocks = vec![SectionBlock::A, SectionBlock::Full, SectionBlock::B, SectionBlock::A];
+        input.time_slots[1].days = input.time_slots[0].days;
+        input.time_slots[1].start_time = Time::new(545);
+        input.time_slot_conflicts[0][1] = true;
+        input.time_slot_conflicts[1][0] = true;
+        input.faculty.clear();
+        for section in &mut input.sections {
+            section.faculty.clear();
+            section.criteria.clear();
+            section.neighbors.clear();
+        }
+        input.criteria.push(Criterion::AntiConflict { priority: 4, single: 0, group: vec![1, 2, 3] });
+        compute_neighbors(&mut input.sections, &input.criteria);
+        let criteria = SatCriteria::from_input(&input).unwrap();
+        for (times, expected) in [
+            ([None, Some(1), None, None], 0),
+            ([Some(0), None, Some(1), None], 0),
+            ([Some(0), Some(1), Some(0), None], 1),
+            ([Some(0), Some(1), None, Some(2)], 1),
+            ([Some(0), Some(1), None, Some(0)], 0),
+        ] {
+            let mut schedule = Schedule::new(&input);
+            let mut pins = PlacementPins::new();
+            for (section, slot) in times.into_iter().enumerate() {
+                pins.insert(section, (slot, None));
+                if let Some(slot) = slot {
+                    move_section(&input, &mut schedule, section, slot, &None);
+                }
+            }
+            assert_eq!(schedule.score.levels[4], expected);
+            let incremental = schedule.score;
+            schedule.rescore(&input);
+            assert_eq!(schedule.score.levels, incremental.levels);
+            let prepared =
+                PreparedCnf::new(&input, &criteria, &SatOpts::default(), &pins, &RestrictedRooms::new()).unwrap();
+            for limit in 0..=expected {
+                let mut budget = Score::new();
+                budget.levels[4] = limit;
+                let model = prepared.instance(&budget, 4).solve(KissatMode::Default).unwrap();
+                assert_eq!(model.is_some(), limit == expected, "{times:?} at {limit}");
+            }
+        }
+    }
 
     #[test]
     fn clustering_keeps_disjoint_curriculum_components_together() {
@@ -260,9 +358,6 @@ mod tests {
 
     #[test]
     fn two_meeting_clashes_share_one_penalty_and_hallpass() {
-        use crate::preparation::compute_neighbors;
-        use crate::score::Criterion;
-        use crate::solver::{Schedule, move_section, revert_move, speculative_move_section};
         let mut input = roomless_input();
         for s in &mut input.sections {
             s.criteria.clear();
@@ -317,10 +412,6 @@ mod tests {
     // Three one-hour classes. The middle class has four choices, producing
     // gaps of 90, 120, or 121 minutes or a 150-minute teaching cluster.
     fn interval_input() -> Input {
-        use crate::input::{Duration, Time, TimeSlot, TimeSlotWithOptionalPriority};
-        use crate::preparation::{compute_neighbors, group_interval_preferences};
-        use crate::score::{Criterion, FacultyPreference, FacultyPreferenceKind};
-
         let mut input = roomless_input();
         let days = Days::parse("M").unwrap();
         let starts = [0_u16, 150, 180, 181, 361, 363, 90];
@@ -396,7 +487,6 @@ mod tests {
 
     #[test]
     fn pinned_interval_budgets_match_each_priority() {
-        use crate::solver::{Schedule, move_section};
         let input = interval_input();
         let criteria = SatCriteria::from_input(&input).unwrap();
         let prepared =
@@ -451,7 +541,6 @@ mod tests {
 
     #[test]
     fn interval_displacement_and_undo_agree_with_full_rescore() {
-        use crate::solver::{Schedule, move_section, revert_move, speculative_move_section};
         let input = interval_input();
         let mut schedule = Schedule::new(&input);
         for (section, time) in [0, 1, 4].into_iter().enumerate() {
@@ -497,7 +586,6 @@ mod tests {
 
     #[test]
     fn block_room_overlap_agrees_in_search_and_both_sat_encodings() {
-        use crate::solver::Schedule;
         let mut input = roomless_input();
         for (section, code) in input.sections.iter_mut().zip(["CS 1010-01A", "CS 1010-01B", "CS 1010-01", "CS 1010-02"])
         {
@@ -529,9 +617,6 @@ mod tests {
 
     #[test]
     fn block_preferences_charge_once_for_either_or_both_halves() {
-        use crate::input::SectionBlock;
-        use crate::score::{Criterion, FacultyPreference, FacultyPreferenceKind};
-        use crate::solver::Schedule;
         let mut input = roomless_input();
         input.section_blocks = vec![SectionBlock::A, SectionBlock::B, SectionBlock::Full, SectionBlock::Full];
         input.criteria.push(Criterion::OwnedFacultyPreference(FacultyPreference {

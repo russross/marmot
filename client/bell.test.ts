@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { borrowed_rooms } from "../data/overrides.json";
 import { Draft } from "./draft";
 import { buildInput } from "./inputs";
 import { collectLints } from "./lints";
@@ -29,6 +30,52 @@ test("lab defaults need a compatible room or an unambiguous course pattern", () 
     expect(add("06B", {})).toEqual([]);
     expect(add("07H", {})).toEqual([]);
     expect(add("08", { room_tags: ["more"] })).toEqual([]);
+    expect(add("09", { slot_tags: [] })).toEqual([]);
+    expect(add("10", { unscheduled: true })).toEqual([]);
+    expect(add("11", { primary_section: course + "-01" })).toEqual([]);
+    expect(add("12", { shared_from: course + "-01" })).toEqual([]);
+    expect(add("13", { rooms: ["SET 101"] })).toEqual([]); // Compatible tag absent from term.
+    const ref = { kind: "section", key: course + "-02" } as const;
+    draft.stage({ action: "edit", ref, fields: { rooms: ["SET 214"] } }, lookup);
+    const edited = draft.value(ref, lookup);
+    if (edited?.kind !== "section") throw new Error("Missing edit");
+    expect(edited.value.slot_tags).toEqual([]);
+});
+
+test("bell rules distinguish inherited bounds, SI, course exceptions and lab conditions", () => {
+    const base = buildInput({ action: "add", ref: { kind: "section", key: "CS 1000-01" }, fields: {} }, undefined);
+    const course = buildInput({ action: "add", ref: { kind: "course", key: "CS 1000" }, fields: {
+        minimum_contact_hours: 3, maximum_contact_hours: 3, minimum_credits: 1, maximum_credits: 4,
+        schedule_type: "lecture", workload_credits: 5, delivery_method: "in_person_and_online",
+    } }, undefined);
+    if (base.kind !== "section" || course.kind !== "course") throw new Error("Missing inputs");
+    const s = { ...base.value, course: course.value.code };
+    expect(sectionDetails(s, course.value)).toMatchObject({
+        credits: null, hours: 3, minutes: 150, workload: 5, delivery: null, defaultCore: "3 credit bell schedule",
+    });
+    expect(sectionDetails(s, { ...course.value, maximum_contact_hours: 4 }).minutes).toBeNull();
+    expect(sectionDetails({ ...s, contact_hours: 0, workload_credits: 0, credit_hours: 0 }, course.value))
+        .toMatchObject({ credits: 0, hours: 0, minutes: 0, workload: 0, tags: {} });
+    const si = { ...s, code: s.code + ".2", meeting_of: s.code, schedule_type: "si" };
+    expect(sectionDetails(si, course.value)).toMatchObject({
+        credits: null, hours: 1, minutes: 50, workload: null, defaultCore: "1 credit bell schedule",
+    });
+    expect(sectionDetails({ ...si, meeting_of: s.code + "A" }, course.value)).toMatchObject({ minutes: 100, tags: {} });
+    expect(sectionDetails({ ...si, contact_hours: 2 }, course.value)).toMatchObject({ minutes: 100, tags: {} });
+    expect(sectionDetails({ ...si, schedule_type: null }, course.value).minutes).toBeNull();
+    const lab = { ...s, schedule_type: "lab_with_credit", contact_hours: 1, credit_hours: 0.5, enrollment_classification: "C-11" };
+    expect(sectionDetails(lab).minutes).toBe(110);
+    expect(sectionDetails({ ...lab, credit_hours: 1 }).minutes).toBe(50);
+    expect(sectionDetails({ ...lab, enrollment_classification: "C-1" }).minutes).toBe(50);
+    expect(sectionDetails({ ...lab, schedule_type: "lab_no_credit" }).defaultCore).toBeUndefined();
+    expect(sectionDetails({ ...lab, schedule_type: "lab_no_credit", contact_hours: 2 }).minutes).toBe(110);
+    expect(sectionDetails({ ...lab, course: "BIOL 2065", contact_hours: 3 }).minutes).toBe(180);
+    expect(sectionDetails({ ...lab, course: "BIOL 2065", contact_hours: 4 }).minutes).toBe(220);
+    for (const [course, schedule_type, contact_hours, minutes] of [
+        ["GEO 1115", "lab_with_credit", 4, 170], ["CS 4991R", "lecture", 0.5, 50], ["SE 4930R", "internship", 3, 120],
+    ] as const) {
+        expect(sectionDetails({ ...s, course, schedule_type, contact_hours })).toMatchObject({ minutes, tags: {} });
+    }
 });
 
 test("narrow selectors, incompatible starts and mixed minutes have separate findings", () => {
@@ -56,12 +103,20 @@ test("narrow selectors, incompatible starts and mixed minutes have separate find
         return collectLints(data).map(l => l.kind);
     }
     expect(findings([a])).toContain("section.narrow_slot_tag");
+    expect(findings([a,b])).toContain("section.nonstandard_slot_tag");
+    expect(collectLints(data).find(l => l.kind === "section.nonstandard_slot_tag")?.message).toContain(odd);
+    expect(findings([d])).toContain("section.nonstandard_slot_tag");
+    expect(collectLints(data).find(l => l.kind === "section.nonstandard_slot_tag")?.message).not.toContain(odd);
     expect(findings([], [odd], [a])).not.toContain("section.narrow_slot_tag");
     expect(findings([a,c])).toContain("section.mixed_slot_patterns");
     const mixed = findings([a,d]);
     expect(mixed).toContain("section.mixed_contact_times");
     expect(mixed).toContain("section.contact_time");
     expect(mixed).not.toContain("section.narrow_slot_tag");
+    section.value.contact_hours = null;
+    const unknown = findings([a,d]);
+    expect(unknown).toContain("section.mixed_contact_times");
+    expect(unknown).not.toContain("section.contact_time");
 });
 
 test("every seed pattern agrees with the client and preserves the historical meeting", () => {
@@ -69,15 +124,27 @@ test("every seed pattern agrees with the client and preserves the historical mee
     if (result.exitCode) throw new Error(result.stderr.toString());
     const plan: {
         records: Pick<{ [K in keyof Records]: Records[K][] }, "course" | "section" | "slot_tag">;
-        patterns: { section: string; slot: string; band: keyof ReturnType<typeof sectionDetails>["tags"] | "outside";
+        assignments: { section: string; slot: string; room: string | null }[];
+        patterns: { section: string; slot: string; room: string | null; band: keyof ReturnType<typeof sectionDetails>["tags"] | "outside";
             expected_minutes: number | null }[];
     } = JSON.parse(result.stdout.toString());
     const courses = new Map(plan.records.course.map(c => [c.code, c]));
     const sections = new Map(plan.records.section.map(s => [s.code, s]));
     const tags = new Map(plan.records.slot_tag.map(t => [t.name, t.slots]));
-    expect(plan.patterns.length).toBeGreaterThan(400);
+    const physical = plan.records.section.filter(s => !s.unscheduled && !s.shared_from && !s.primary_section);
+    expect(plan.patterns.map(p => p.section).sort()).toEqual(physical.map(s => s.code).sort());
+    const placements = new Map(plan.assignments.map(a => [a.section, a]));
+    expect(placements.size).toBeLessThan(physical.length);
+    expect(physical.length).toBeGreaterThan(400);
     for (const p of plan.patterns) {
         const s = sections.get(p.section)!;
+        const placement = placements.get(p.section);
+        if (placement) expect([placement.slot, placement.room]).toEqual([p.slot, p.room]);
+        if (p.room && borrowed_rooms.includes(p.room)) {
+            expect(s.rooms).toEqual([p.room]);
+            expect(s.slots).toEqual([p.slot]);
+            expect(s.slot_tags).toEqual([]);
+        }
         const details = sectionDetails({ ...s, room_tags: [] }, courses.get(s.course));
         const split = plan.records.section.some(other => other.meeting_of === s.code && other.counts_toward_contact !== false);
         if (!split) expect(details.minutes, s.code).toBe(p.expected_minutes);
@@ -92,3 +159,15 @@ test("every seed pattern agrees with the client and preserves the historical mee
         expect(p.band === "outside" ? [] : details.tags[p.band], s.code).toContain(tag);
     }
 }, 15000);
+
+test("equivalent rotation sets leave the course draft empty", () => {
+    const ref = { kind: "course", key: "CS 1000" } as const;
+    const original = buildInput({ action: "add", ref, fields: {
+        rotations: ["fall", "spring"], rotation_details: ["fall_even", "spring_odd"],
+    } }, undefined);
+    const draft = new Draft("batch", "Fall");
+    draft.stage({ action: "edit", ref, fields: {
+        rotations: ["spring", "fall", "spring"], rotation_details: ["spring_odd", "fall_even", "fall_even"],
+    } }, () => original);
+    expect(draft.empty).toBe(true);
+});

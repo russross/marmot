@@ -13,19 +13,19 @@ export function supplementalInstruction(parent: Pick<Records["section"], "code" 
 
 export function sectionDetails(s: Records["section"], c?: Records["course"]) {
     const credits = s.meeting_of ? null : s.credit_hours ?? (c?.minimum_credits === c?.maximum_credits ? c?.minimum_credits : null);
-    const hours = s.meeting_of ? s.contact_hours ?? null : s.contact_hours ?? (c?.minimum_contact_hours === c?.maximum_contact_hours ? c?.minimum_contact_hours : null);
-    const workload = s.meeting_of ? null : s.workload_credits ?? c?.workload_credits;
     const schedule = s.schedule_type ?? c?.schedule_type;
+    const inheritedHours = !s.meeting_of && c?.minimum_contact_hours === c?.maximum_contact_hours ? c?.minimum_contact_hours : null;
+    const hours = s.contact_hours ?? inheritedHours ?? (schedule === "si" ? 1 : null);
+    const workload = s.meeting_of ? null : s.workload_credits ?? c?.workload_credits;
     const classification = s.enrollment_classification ?? c?.enrollment_classification;
     const delivery = s.delivery_method ?? (c?.delivery_method === "in_person_and_online" ? null : c?.delivery_method);
     const half = /-\d+[AB]$/.test(s.meeting_of ?? s.code);
-    const weekly = hours;
-    const kind = schedule === "lab_no_credit" && weekly !== 1 ? "lab_with_credit" : schedule;
-    const rule = rules.find(r => r.schedule_type === kind && r.contact_hours === weekly
+    const kind = schedule === "lab_no_credit" && hours !== 1 ? "lab_with_credit" : schedule;
+    const rule = rules.find(r => r.schedule_type === kind && r.contact_hours === hours
         && (r.course == null || r.course === s.course)
         && (r.credits == null || r.credits === credits)
         && (r.classification == null || r.classification === classification));
-    const minutes = weekly == null ? null : (rule?.minutes ?? weekly * 50) * (half ? 2 : 1);
+    const minutes = hours == null ? null : (rule?.minutes ?? hours * 50) * (half ? 2 : 1);
     const tags: BellTags = half || delivery === "online" || s.primary_section || s.shared_from || /-\d+H$/.test(s.meeting_of ?? s.code) ? {} : rule?.tags ?? {};
     const core = tags.core ?? [];
     const roomTag = s.rooms.length === 1 && !s.room_tags.length ? roomDefaults[s.rooms[0]] : undefined;

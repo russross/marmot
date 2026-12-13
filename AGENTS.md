@@ -24,6 +24,8 @@ Preserve the semantics below across implementations. Change the applicable speci
 | [Server](spec/server.md)                 | Persistence, RPCs, publication and library boundaries |
 | [API](spec/api.md)                       | UI-facing session, inspection, drafts and placement operations |
 | [Solver](spec/solver.md)                | Worker registration, job preparation, execution and results |
+| [Search](spec/search.md)                | Random walk, incremental moves and bounded DFS |
+| [SAT](spec/sat.md)                      | CNF encodings, priority budgets and proofs |
 | [Miscellaneous](spec/misc.md)            | Input preparation practices, faculty chat and solver operations |
 
 Working layout

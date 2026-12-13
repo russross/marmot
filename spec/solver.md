@@ -1,7 +1,7 @@
 Solver integration
 ==================
 
-The scheduling server handles registration, authorization, job preparation and routing. A standalone worker runs SAT, random search or depth-first search on its own machine. The worker has a separate credential and connects outbound through the server's native gRPC endpoint. It receives prepared jobs. Scheduling users connect to the server through the normal session API and submit ordinary drafts to save results.
+The scheduling server handles registration, authorization, job preparation and routing. A standalone worker runs SAT, random search or depth-first search on its own machine. The worker has a separate credential and connects outbound through the server's native gRPC endpoint. It receives prepared jobs. Scheduling users connect to the server through the normal session API and submit ordinary drafts to save results. Engine details are in [search and DFS](search.md) and [SAT](sat.md).
 
 
 Admission

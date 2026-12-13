@@ -125,7 +125,7 @@ function normalize(input: InputValue): void {
     // and semantic sets for drafts, no-op detection and preview.
     switch (input.kind) {
         case "course":
-            for (const field of ["prerequisites", "corequisites", "rotations"] as const) input.value[field] = sorted(input.value[field]);
+            for (const field of ["prerequisites", "corequisites", "rotations", "rotation_details"] as const) input.value[field] = sorted(input.value[field]);
             break;
         case "section":
             if (input.value.attending_faculty) input.value.attending_faculty = { names: sorted(input.value.attending_faculty.names) };

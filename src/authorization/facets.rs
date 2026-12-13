@@ -78,30 +78,28 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
         (Some(Value::Course(a)), Some(Value::Course(b))) => {
             if (&a.code, &a.title, &a.prerequisites, &a.corequisites, a.minimum_credits, a.maximum_credits)
                 != (&b.code, &b.title, &b.prerequisites, &b.corequisites, b.minimum_credits, b.maximum_credits)
+                || (
+                    &a.short_title,
+                    &a.description,
+                    a.workload_credits,
+                    a.minimum_contact_hours,
+                    a.maximum_contact_hours,
+                    &a.schedule_type,
+                    &a.enrollment_classification,
+                    &a.delivery_method,
+                    a.required_course,
+                ) != (
+                    &b.short_title,
+                    &b.description,
+                    b.workload_credits,
+                    b.minimum_contact_hours,
+                    b.maximum_contact_hours,
+                    &b.schedule_type,
+                    &b.enrollment_classification,
+                    &b.delivery_method,
+                    b.required_course,
+                )
             {
-                actions.push(CourseCatalog);
-            }
-            if (
-                &a.short_title,
-                &a.description,
-                a.workload_credits,
-                a.minimum_contact_hours,
-                a.maximum_contact_hours,
-                &a.schedule_type,
-                &a.enrollment_classification,
-                &a.delivery_method,
-                a.required_course,
-            ) != (
-                &b.short_title,
-                &b.description,
-                b.workload_credits,
-                b.minimum_contact_hours,
-                b.maximum_contact_hours,
-                &b.schedule_type,
-                &b.enrollment_classification,
-                &b.delivery_method,
-                b.required_course,
-            ) {
                 actions.push(CourseCatalog);
             }
             if a.department != b.department {
@@ -161,7 +159,65 @@ fn facets(value: &Value) -> &'static [Action] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Faculty, Section};
+    use crate::wire::FacultyAvailability as Availability;
+    use crate::wire::{AvailabilityWindow, Course, Faculty, FacultyOverlap, FacultyRoster, Section};
+
+    #[test]
+    fn catalog_and_offering_changes_request_each_facet_once() {
+        let course = Course { code: "CS 1000".into(), department: "CS".into(), ..Default::default() };
+        let before = Value::Course(course.clone());
+        let after = Value::Course(Course {
+            title: "New title".into(),
+            minimum_contact_hours: Some(2.0),
+            department: "Math".into(),
+            rotation_hiatus: Some(true),
+            ..course
+        });
+        assert_eq!(changed_facets(Some(&before), Some(&after)), [CourseCatalog, CourseOwnership, CourseOfferingPlan]);
+        assert!(changed_facets(Some(&after), Some(&after)).is_empty());
+        assert_eq!(changed_facets(Some(&after), None), facets(&after));
+    }
+
+    #[test]
+    fn availability_windows_and_exclusions_are_independent() {
+        let mut availability = Availability { faculty: "Ada".into(), ..Default::default() };
+        let original = Value::Availability(availability.clone());
+        availability.windows.push(AvailabilityWindow { days: 3, start: 540, end: 600 });
+        let windows = Value::Availability(availability.clone());
+        availability.blocked_slots.push("T0900".into());
+        let blocked = Value::Availability(availability);
+        assert_eq!(changed_facets(Some(&original), Some(&windows)), [FacultyAvailability]);
+        assert_eq!(changed_facets(Some(&windows), Some(&blocked)), [FacultyHardExclusions]);
+        assert_eq!(changed_facets(Some(&blocked), Some(&original)), [FacultyAvailability, FacultyHardExclusions]);
+    }
+
+    #[test]
+    fn meeting_overrides_cover_roster_listings_and_contact_decisions() {
+        let meeting =
+            Section { code: "CS 1000-01.2".into(), meeting_of: Some("CS 1000-01".into()), ..Default::default() };
+        let before = Value::Section(meeting.clone());
+        let excluded = Value::Section(Section {
+            overlaps: vec![FacultyOverlap {
+                faculty: "Ada".into(),
+                other: "CS 1000-02".into(),
+                reason: "Exception".into(),
+            }],
+            ..meeting.clone()
+        });
+        assert_eq!(changed_facets(Some(&before), Some(&excluded)), [SectionRoster, SectionListings]);
+        let supplemental = Value::Section(Section {
+            attending_faculty: Some(FacultyRoster::default()),
+            contact_hours: Some(1.0),
+            counts_toward_contact: Some(false),
+            participates_in_curriculum: Some(true),
+            slot_tags: vec!["Core".into()],
+            ..meeting
+        });
+        assert_eq!(
+            changed_facets(Some(&before), Some(&supplemental)),
+            [SectionDelivery, SectionRoster, SectionTimeOptions, SectionListings]
+        );
+    }
 
     #[test]
     fn replacements_check_every_changed_facet() {

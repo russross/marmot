@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod eligibility;
 mod meetings;
+#[cfg(test)]
+mod projection_tests;
 use meetings::{Meetings, physical_key, resolve_attendance};
 mod write_authority;
 pub(crate) use write_authority::CommitAuthority;
@@ -800,7 +802,7 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
                     || (kind == Kind::AvoidTimeSlot) != request.slot.is_some()
                     || takes_partner != request.other_faculty.is_some()
                     || takes_minutes != request.minutes.is_some()
-                    || request.minutes.is_some_and(|minutes| !(51..720).contains(&minutes))
+                    || request.minutes.is_some_and(|minutes| !(51..=720).contains(&minutes))
                     || (!takes_targets && !request.targets.is_empty())
                 {
                     return Err(invalid("invalid faculty preference request payload"));

@@ -30,8 +30,21 @@ def read_bell() -> Bell:
     return json.loads(Path(__file__).with_suffix(".json").read_text())
 
 
+def band_for(days: str, start: int, duration: int) -> str:
+    end = start + duration
+    if "S" in days or "U" in days or ("F" in days and end > 720):
+        return "outside"
+    if start < 540:
+        return "early"
+    if start >= 1080:
+        return "evening"
+    return "late" if end > 990 else "core"
+
+
 def pattern_for(rules: list[Rule], course: str, kind: str, hours: float | None, credits: float | None,
                 classification: str | None) -> Pattern:
+    if kind == "si" and hours is None:
+        hours = 1
     if kind == "lab_no_credit" and hours != 1:
         kind = "lab_with_credit"
     for rule in rules:

@@ -225,8 +225,8 @@ pub(crate) fn generate_observed_schedule<'filter>(
 
     // Convert the input to a SAT criteria structure
     let sat_criteria = SatCriteria::from_input(input)?;
-    validate_minimum_hallpasses(config, &sat_criteria)?;
     let mut run = SatRun::new(config, input, &sat_criteria, pins, rooms)?;
+    validate_minimum_hallpasses(config, &run.prepared)?;
     run.stop = control.stop;
     run.filter = control.filter;
     run.probe = control.probe;
@@ -314,17 +314,17 @@ pub(crate) fn generate_observed_schedule<'filter>(
     }
 }
 
-fn validate_minimum_hallpasses(config: &SatOpts, sat_criteria: &SatCriteria) -> Result<()> {
+fn validate_minimum_hallpasses(config: &SatOpts, prepared: &PreparedCnf) -> Result<()> {
     if config.search != Search::Linear {
         return Ok(());
     }
     for priority in 1..=MAX_PRIORITY {
         let minimum = config.minimum_hallpasses.at_priority(priority);
-        let constraint_count = sat_criteria.criteria_at_priority(priority).len();
-        if minimum as usize > constraint_count {
-            let suffix = if constraint_count == 1 { "" } else { "s" };
+        let count = prepared.hallpass_count(priority);
+        if minimum as usize > count {
+            let suffix = if count == 1 { "" } else { "es" };
             return err(format!(
-                "Minimum hallpass count {minimum} exceeds the {constraint_count} constraint{suffix} at priority level {priority}"
+                "Minimum hallpass count {minimum} exceeds the {count} hallpass{suffix} at priority level {priority}"
             ));
         }
     }
@@ -533,6 +533,7 @@ pub(super) fn encode_basic_constraints(
             || time.is_some_and(|time| !encoding.section_time_vars.contains_key(&(section, time)))
             || room.is_some_and(|room| !encoding.section_room_vars.contains_key(&(section, room)))
             || (time.is_none() && room.is_some())
+            || (time.is_some() && room.is_none() && !input.sections[section].rooms.is_empty())
         {
             return err("invalid pinned placement");
         }
@@ -868,8 +869,13 @@ fn verify_solution_score(
 
 #[cfg(test)]
 mod tests {
-    use super::{SatCriteria, SatCriterion, SatOpts, validate_minimum_hallpasses};
+    use super::{
+        HardInfeasible, PlacementPins, RestrictedRooms, SatCriteria, SatOpts, generate_schedule,
+        generate_scoped_schedule,
+    };
     use crate::MinimumHallpasses;
+    use crate::options::Search;
+    use crate::solver::Schedule;
 
     #[test]
     fn binary_search_certifies_empty_levels_and_rejects_excess_hints() {
@@ -922,18 +928,86 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_minimum_hallpass_count_above_the_constraint_count() {
-        let mut criteria = SatCriteria::new();
-        criteria.add_criterion(SatCriterion::Conflict { sections: [0, 1], priority: 7 });
+    fn linear_search_rejects_a_hint_above_the_encoded_count() {
         let config = SatOpts {
-            search: crate::Search::Linear,
-            minimum_hallpasses: MinimumHallpasses::parse("7:2").unwrap(),
+            search: Search::Linear,
+            minimum_hallpasses: MinimumHallpasses::parse("1:2").unwrap(),
             ..SatOpts::default()
         };
+        let error = generate_schedule(&config, &probe_input(1, 1), |_, _| Ok(())).err().unwrap();
+        assert_eq!(error.to_string(), "Minimum hallpass count 2 exceeds the 1 hallpass at priority level 1");
+    }
 
-        let error = validate_minimum_hallpasses(&config, &criteria).unwrap_err();
+    #[test]
+    fn successful_hint_breaks_the_proof_but_failed_hint_preserves_it() {
+        let input = probe_input(3, 2);
+        for search in [Search::Linear, Search::Binary] {
+            for (hint, prefix) in [("1:2", &[0][..]), ("1:1", &[0, 2][..])] {
+                let config = SatOpts {
+                    search,
+                    minimum_hallpasses: MinimumHallpasses::parse(hint).unwrap(),
+                    ..SatOpts::default()
+                };
+                let mut published = Vec::new();
+                let schedule = generate_schedule(&config, &input, |candidate, _| {
+                    published.clone_from(&candidate.optimum_score_prefix);
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(schedule.score.levels[1], 2);
+                assert_eq!(schedule.optimum_score_prefix, prefix);
+                assert_eq!(published, prefix);
+            }
+        }
+    }
 
-        assert_eq!(error.to_string(), "Minimum hallpass count 2 exceeds the 1 constraint at priority level 7");
+    #[test]
+    fn rejected_timetables_are_excluded_across_probes_without_claiming_hard_infeasibility() {
+        let mut input = probe_input(1, 0);
+        input.criteria.remove(0);
+        input.sections[0].criteria = vec![0];
+        let mut rejected = 0;
+        let mut filter = |schedule: &Schedule| {
+            if schedule.placements[0].time_slot == Some(0) {
+                rejected += 1;
+                return Ok(false);
+            }
+            Ok(true)
+        };
+        let result = generate_scoped_schedule(
+            &SatOpts::default(),
+            &input,
+            &PlacementPins::new(),
+            &RestrictedRooms::new(),
+            None,
+            Some(&mut filter),
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(result.placements[0].time_slot, Some(1));
+        assert_eq!(result.optimum_score_prefix, [0, 1]);
+        assert_eq!(rejected, 1);
+
+        let mut seen = Vec::new();
+        let mut reject_all = |schedule: &Schedule| {
+            seen.push(schedule.placements[0].time_slot.unwrap());
+            Ok(false)
+        };
+        let error = generate_scoped_schedule(
+            &SatOpts::default(),
+            &input,
+            &PlacementPins::new(),
+            &RestrictedRooms::new(),
+            None,
+            Some(&mut reject_all),
+            |_, _| Ok(()),
+        )
+        .err()
+        .unwrap();
+        seen.sort_unstable();
+        assert_eq!(seen, [0, 1]);
+        assert!(!error.is::<HardInfeasible>());
+        assert!(error.to_string().contains("candidate acceptance"));
     }
 
     // A hard preference fixes the section at slot zero. Soft preferences at
@@ -1017,7 +1091,6 @@ mod tests {
 
     #[test]
     fn searches_find_every_boundary_and_respect_minimums() {
-        use crate::Search;
         // Cover odd widths and minima above the true optimum without depending on chosen models.
         for count in [1, 15, 16, 17, 32] {
             for optimum in 0..=count {
@@ -1059,7 +1132,6 @@ mod tests {
 
     #[test]
     fn binary_probes_default_zero_and_explicit_minimum_first() {
-        use crate::Search;
         for (optimum, minimum, expected_first, expected_second) in
             [(0, None, 0, None), (3, None, 0, Some(16)), (3, Some(2), 2, Some(17)), (3, Some(4), 4, None)]
         {
@@ -1120,7 +1192,6 @@ mod tests {
 
     #[test]
     fn binary_handles_hard_constraints_infeasible_bounds_and_save_errors() {
-        use crate::Search;
         let mut input = probe_input(1, 0);
         let config = SatOpts { search: Search::Binary, ..SatOpts::default() };
         let criteria = SatCriteria::from_input(&input).unwrap();

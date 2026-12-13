@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from argos import catalog_capture, course_number, excluded_section
-from bell import Pattern, pattern_for, read_bell
+from bell import Pattern, band_for, pattern_for, read_bell
 
 DATA = Path(__file__).resolve().parent
 DAYS = "MTWRFSU"
@@ -40,17 +40,7 @@ class Slot:
 
     @property
     def band(self) -> str:
-        if self.start < 540:
-            return "early"
-        if self.start >= 1080:
-            return "evening"
-        if "F" in self.days and self.start + self.duration > 720:
-            return "outside"
-        if any(day in self.days for day in "SU"):
-            return "outside"
-        if self.start + self.duration > 990:
-            return "late"
-        return "core"
+        return band_for(self.days, self.start, self.duration)
 
     def overlaps(self, other: "Slot") -> bool:
         return (bool(set(self.days) & set(other.days))

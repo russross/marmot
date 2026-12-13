@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS faculty_preference_request (
     section TEXT REFERENCES meeting_selector(code) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
     slot TEXT REFERENCES time_slot(name) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
     other_faculty TEXT REFERENCES faculty(name) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
-    minutes INTEGER CHECK(minutes BETWEEN 51 AND 719),
+    minutes INTEGER CHECK(minutes BETWEEN 51 AND 720),
     CHECK((kind IN (8, 9)) = (section IS NOT NULL)),
     CHECK((kind = 7) = (slot IS NOT NULL)),
     CHECK((kind = 3) = (other_faculty IS NOT NULL)),
@@ -155,6 +155,39 @@ mod tests {
     use crate::store::{calendar, catalog, facilities, organization, sections};
     use crate::transactions::{Rename, canonical};
     use crate::wire::Record;
+
+    #[test]
+    fn interval_limits_and_request_count_match_storage() {
+        let db = Connection::open(":memory:").unwrap();
+        db.execute("PRAGMA foreign_keys = ON").unwrap();
+        for schema in
+            [calendar::SCHEMA, facilities::SCHEMA, organization::SCHEMA, catalog::SCHEMA, sections::SCHEMA, SCHEMA]
+        {
+            db.execute(schema).unwrap();
+        }
+        db.execute("INSERT INTO department VALUES ('CS'); INSERT INTO faculty (name, department) VALUES ('Ada', 'CS')")
+            .unwrap();
+        let request = |minutes| FacultyPreference {
+            kind: PreferenceKind::AvoidClassClusterLongerThan as i32,
+            minutes: Some(minutes),
+            ..Default::default()
+        };
+        let mut list = FacultyPreferenceList { faculty: "Ada".into(), days: 127, requests: vec![request(51); 90] };
+        list.requests[89] = request(720);
+        let encode = |value| canonical(Record { value: Some(Value::Preferences(value)) });
+        save(&db, &encode(list.clone()).unwrap().1).unwrap();
+        let mut records = Records::new();
+        load(&db, &mut records).unwrap();
+        assert_eq!(decode(&records[b"preferences/Ada".as_slice()]).unwrap(), Value::Preferences(list.clone()));
+        for minutes in [50, 721] {
+            let mut invalid = list.clone();
+            invalid.requests[0] = request(minutes);
+            assert!(encode(invalid).is_err());
+            assert!(db.execute(format!("UPDATE faculty_preference_request SET minutes = {minutes}")).is_err());
+        }
+        list.requests.push(request(60));
+        assert!(encode(list).is_err());
+    }
 
     #[test]
     fn ordered_lists_round_trip_and_follow_foreign_keys() {

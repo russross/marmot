@@ -85,3 +85,16 @@ Run
 The dry run emits editable records, eligible seed placement candidates, and grouped review issues without opening a server connection. Bootstrap the destination as `Fall 2027`. Set `MARMOT_ACCOUNT` and `MARMOT_PASSWORD_FILE` for apply. The importer stages all input records through the client and commits one authenticated input batch. The server prepares that batch once. The importer then reviews and commits the seed placement against the published inputs. Repeating the same import reuses existing records. During development, rebuild when changing inputs in a way that removes old keys or placements. After the final rebuild, make corrections through the UI and stop running the importer against that database.
 
 `data/audit` reads the verified server snapshot for further review.
+
+
+Verification
+------------
+
+Run the bell boundary tests and the Fall 2027 import and report checks from the repository root.
+
+    python3 -m unittest discover -s data -p test_bell.py
+    cargo build --locked --features server --bins
+    make -C client wasm
+    data/test_reports.py
+
+The report test bootstraps a temporary database on loopback. It checks every historical meeting against the prepared domain, compares the projected placement with the seed, and verifies the audit, viewer and workbook against that publication.
