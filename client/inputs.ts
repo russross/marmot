@@ -12,7 +12,7 @@ export type InputRef<K extends InputKind = InputKind> = { [T in K]: {
 type KeyField<K extends InputKind> = K extends "course" | "section" ? "code"
     : K extends "availability" | "preferences" ? "faculty" : K extends "anti_conflict" ? "section"
     : K extends "conflict_group" ? "name" | "department" | "program" : "name";
-export type InputPatch<K extends InputKind> = Partial<Omit<Records[K], KeyField<K> | "room_penalties">>;
+export type InputPatch<K extends InputKind> = Partial<Omit<Records[K], KeyField<K> | "room_penalties" | "listings">>;
 
 export type InputValue = { [K in InputKind]: { kind: K; value: Records[K] } }[InputKind];
 export type InputWrite = {
@@ -65,7 +65,8 @@ const defaults: { [K in InputKind]: Omit<Records[K], KeyField<K>> } = {
         workload_credits: null, minimum_contact_hours: null, maximum_contact_hours: null, schedule_type: null,
         enrollment_classification: null, delivery_method: null, required_course: null, rotation_details: [], rotation_hiatus: null },
     section: { course: "", department: "", faculty: [], rooms: [], slots: [], room_tags: [],
-        slot_tags: [], primary_section: null, supplemental_for: null, requires_room: false, unscheduled: false,
+        slot_tags: [], primary_section: null, meeting_of: null, shared_from: null, attending_faculty: null,
+        counts_toward_contact: null, participates_in_curriculum: null, overlaps: [], listings: [], requires_room: false, unscheduled: false,
         contact_hours: null, schedule_type: null, enrollment_classification: null, delivery_method: null,
         credit_hours: null, campus: null, workload_credits: null, seats_capacity: null, waitlist_capacity: null,
         room_penalties: [] },
@@ -109,7 +110,7 @@ export function buildInput(write: Exclude<InputWrite, { action: "delete" }>, pre
     const fields = write.action === "rename" ? {} : structuredClone(write.fields);
     const initial = defaults[kind];
     for (const [name, value] of Object.entries(fields)) {
-        if (!Object.hasOwn(initial, name) || Object.hasOwn(keys, name) || name === "room_penalties" || value === undefined) {
+        if (!Object.hasOwn(initial, name) || Object.hasOwn(keys, name) || name === "room_penalties" || name === "listings" || value === undefined) {
             throw new Error(`Unknown or read-only ${kind} field: ${name}.`);
         }
     }
@@ -127,6 +128,11 @@ function normalize(input: InputValue): void {
             for (const field of ["prerequisites", "corequisites", "rotations"] as const) input.value[field] = sorted(input.value[field]);
             break;
         case "section":
+            if (input.value.attending_faculty) input.value.attending_faculty = { names: sorted(input.value.attending_faculty.names) };
+            input.value.shared_from = input.value.shared_from?.replace(/\.1$/, "") ?? null;
+            input.value.overlaps = input.value.overlaps.map(({faculty, other, reason}) =>
+                ({faculty, other: other.replace(/\.1$/, ""), reason}))
+                .sort((a,b) => compareBytes(a.faculty,b.faculty) || compareBytes(a.other,b.other));
             for (const field of ["rooms", "slots", "faculty", "room_tags", "slot_tags"] as const) input.value[field] = sorted(input.value[field]);
             break;
         case "room_tag": input.value.rooms = sorted(input.value.rooms); break;
@@ -148,7 +154,7 @@ function normalize(input: InputValue): void {
         case "preferences":
             input.value.requests = input.value.requests.map((request) => ({
                 kind: request.kind, section: request.section, slot: request.slot, other_faculty: request.other_faculty,
-                minutes: request.minutes, targets: sorted(request.targets), effective_priority: null,
+                minutes: request.minutes, targets: sorted(request.targets), meetings: [], effective_priority: null,
             }));
             break;
     }

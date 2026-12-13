@@ -32,6 +32,14 @@ Keep a screen current
 *   Read `session.connection` on entry. Use `subscribe` for later connection, update, scope, draft and stale events. During reconnection, keep the last rows visible and show the connection status. Dispose of the subscription on teardown.
 
 
+Meetings and sections
+---------------------
+
+Show a single room and time editor for ordinary sections. For a split section keep workload, teaching assignments and registration details on the base. Give each meeting separate room and time choices. Show the first as `.1` and keep the bare code as its input key. Additional meetings use `.2` and higher keys with `meeting_of`. Use the exported `supplementalInstruction(parent)` to initialize editable SI fields.
+
+For a shared meeting show each affected listing and edit the physical owner once. Show the attendance override separately from the teaching roster. Put a faculty overlap exception on the meeting excluded from that person's preferences. Review the reason and incomplete placements in lints. See [multiple meetings](api.md#multiple-meetings) for selectors, fields and defaults.
+
+
 Edit and save
 -------------
 
@@ -50,6 +58,16 @@ Choose available actions
 Use `session.allowsAction(action, resourceKey)` for a specific control. For example, check `allowsAction("FacultyPreferences", "preferences/" + facultyName)` before offering preference edits and `allowsAction("ChangeOwnPassword", "account/" + account)` before offering a password change. Recheck on synchronized updates. Scope selects visible data. Review the complete draft to decide whether its combined changes can be submitted.
 
 For timetable moves, begin a draft, call `reviewMove(edit)`, show the proposed changes and decision, and pass the accepted review to `stagePlacement(review)`. Use the same Save and Cancel controls. The [API reference](api.md) also covers solver candidates, policy review and password changes.
+
+
+Review a partial SAT result
+---------------------------
+
+Check `status.coverage` on the terminal event from `watchSolve`, even when the run completed successfully. Keep this notice visible with a staged partial result. For example, when `optimal` is true and there are no fixed absences:
+
+> **470 of 475 meetings placed.** Five meetings must remain unplaced under the current rules. Another schedule could leave out different meetings. The solver maximized the number placed. It did not optimize curriculum conflicts or faculty preferences.
+
+When `optimal` is false, show the achieved count and say that more meetings may fit. Show fixed absences separately. For each omitted meeting, let users expand the room and time options and see the affected sections, instructors, rooms and all other reasons together. Mark fixed meetings and link to their schedules. Show which assignments the candidate would change or remove before Save. Trial displacements are explanatory only. See the [report fields](api.md#partial-sat-candidates).
 
 
 When a screen needs more from the client

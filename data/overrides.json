@@ -18,7 +18,35 @@
     "ECE 4000-01,ECE 4005-01,MECH 4000-01,MTRN 4000-01": "MECH 4000-01",
     "ENVS 2990R-01,GEO 2990R-01": "ENVS 2990R-01"
   },
-  "meeting_primaries": {},
+  "meeting_primaries": {
+    "BTEC 2050-01": "T0900+50",
+    "BTEC 2050-02": "T1000+50",
+    "BTEC 4800-01": "MW1600+170",
+    "CHEM 3100-01": "MTW1000+50",
+    "GEO 3550-01": "MW1100+50"
+  },
+  "si_without_message": ["BIOL 2320-02", "BIOL 2420-02"],
+  "shared_meetings": {
+    "BIOL 2320-06": "BIOL 2320-01",
+    "BIOL 2320-09": "BIOL 2320-02",
+    "BIOL 2320-05": "BIOL 2320-03",
+    "BIOL 2420-05": "BIOL 2420-02",
+    "BTEC 2050-02.2": "BTEC 2050-01.2",
+    "UXD 6180-01": "SD 6110-01"
+  },
+  "meeting_attendance": {
+    "BIOL 2320-01": ["Jennifer Ciaccio", "Scott Griffin"],
+    "SD 6110-01": ["Andrew Wilson", "Ryan Day"]
+  },
+  "faculty_overlaps": {
+    "SE 4990-01": [
+      {
+        "faculty": "Eric Pedersen",
+        "other": "UXD 6650-01",
+        "reason": "Approved concurrent bookings. Count UXD 6650-01 for Eric Pedersen’s scheduling preferences."
+      }
+    ]
+  },
   "courses": {},
   "rooms": {
     "SNOW 3": "Snow 003"

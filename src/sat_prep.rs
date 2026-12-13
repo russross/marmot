@@ -10,6 +10,7 @@ use crate::sat_solver::{
 };
 use crate::score::Score;
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -57,16 +58,24 @@ pub(super) struct PreparedCnf {
 }
 
 impl PreparedCnf {
-    pub fn new(
+    fn base(
         input: &Input,
-        criteria: &SatCriteria,
         config: &SatOpts,
         pins: &PlacementPins,
         rooms: &RestrictedRooms,
-    ) -> Result<Self> {
+        coverage: bool,
+    ) -> Result<(Encoding, Vec<i32>)> {
         let mut template = Encoding::new();
         create_basic_variables(input, &mut template)?;
-        encode_basic_constraints(input, &mut template, pins)?;
+        let mut absences = BTreeMap::new();
+        if coverage {
+            for (i, section) in input.sections.iter().enumerate() {
+                if !pins.contains_key(&i) && !section.time_slots.is_empty() {
+                    absences.insert(i, template.new_var());
+                }
+            }
+        }
+        encode_basic_constraints(input, &mut template, pins, &absences)?;
         for (&(section, room), &incumbent_slot) in rooms {
             let room = template.section_room_vars[&(section, room)];
             let mut clause = vec![-room];
@@ -80,6 +89,33 @@ impl PreparedCnf {
             RoomConflictEncoding::Direct => encode_room_conflicts(input, &mut template)?,
         }
 
+        Ok((template, absences.into_values().collect()))
+    }
+
+    // Keep the ordinary hard rules at zero violations. Only the omission
+    // literals enter the coverage counter. No preference encoders run here.
+    #[cfg(feature = "worker")]
+    pub fn coverage(input: &Input, config: &SatOpts, pins: &PlacementPins, rooms: &RestrictedRooms) -> Result<Self> {
+        let (mut template, hallpasses) = Self::base(input, config, pins, rooms, true)?;
+        let criteria = SatCriteria::from_input(input)?;
+        for criterion in criteria.criteria_at_priority(0) {
+            encode_with_pins(input, &mut template, criterion, pins)?;
+        }
+        for i in 0..template.hallpass_order.len() {
+            template.add_clause(vec![-template.hallpass_order[i]]);
+        }
+        let level = PreparedLevel { clause_end: template.clauses.len(), last_var: template.last_var, hallpasses };
+        Ok(Self { template, levels: vec![level] })
+    }
+
+    pub fn new(
+        input: &Input,
+        criteria: &SatCriteria,
+        config: &SatOpts,
+        pins: &PlacementPins,
+        rooms: &RestrictedRooms,
+    ) -> Result<Self> {
+        let (mut template, _) = Self::base(input, config, pins, rooms, false)?;
         // Encode once in priority order so cached faculty-day links belong to
         // the first prefix that needs them, including shared faculty requests.
         let mut levels = Vec::new();
@@ -150,7 +186,9 @@ impl PreparedCnf {
 fn participating_sections(input: &Input, criterion: &SatCriterion) -> Vec<usize> {
     use SatCriterion::*;
     let mut sections = match criterion {
-        BlockPreference { criterion, .. } => input.criteria[*criterion].get_culpable_sections(),
+        OfferingConflict { criterion, .. } | BlockPreference { criterion, .. } => {
+            input.criteria[*criterion].get_culpable_sections()
+        }
         Conflict { sections, .. } => sections.to_vec(),
         AntiConflict { single, group, .. } => std::iter::once(*single).chain(group.iter().copied()).collect(),
         RoomPreference { section, .. } | TimeSlotPreference { section, .. } => vec![*section],
@@ -218,6 +256,47 @@ mod tests {
     fn clustering_preserves_section_runs_when_following_related_blocks() {
         let domains = vec![vec![0, 1], vec![0, 8], vec![3, 4], vec![3, 5], vec![1, 2], vec![1, 9]];
         assert_eq!(cluster_order(&domains), vec![0, 1, 4, 5, 2, 3]);
+    }
+
+    #[test]
+    fn two_meeting_clashes_share_one_penalty_and_hallpass() {
+        use crate::preparation::compute_neighbors;
+        use crate::score::Criterion;
+        use crate::solver::{Schedule, move_section, revert_move, speculative_move_section};
+        let mut input = roomless_input();
+        for s in &mut input.sections {
+            s.criteria.clear();
+            s.neighbors.clear();
+        }
+        input.criteria.push(Criterion::OfferingConflict { priority: 3, first: vec![0, 1], second: vec![2, 3] });
+        compute_neighbors(&mut input.sections, &input.criteria);
+        let mut schedule = Schedule::new(&input);
+        let times = [0, 1, 0, 1];
+        for (section, time) in times.into_iter().enumerate() {
+            move_section(&input, &mut schedule, section, time, &None);
+        }
+        assert_eq!(schedule.score.levels[3], 1);
+        assert_eq!(schedule.penalties[0][0].get_sections(&input).len(), 4);
+        let before = schedule.score;
+        schedule.rescore(&input);
+        assert_eq!(schedule.score.levels, before.levels);
+        let log = move_section(&input, &mut schedule, 2, 2, &None);
+        assert_eq!(schedule.score.levels[3], 1);
+        assert_eq!(speculative_move_section(&input, &mut schedule, 3, 2, &None).levels[3], -1);
+        revert_move(&input, &mut schedule, &log);
+        assert_eq!(schedule.score.levels, before.levels);
+        let criteria = SatCriteria::from_input(&input).unwrap();
+        let prepared =
+            PreparedCnf::new(&input, &criteria, &SatOpts::default(), &PlacementPins::new(), &RestrictedRooms::new())
+                .unwrap();
+        assert_eq!(prepared.hallpass_count(3), 1);
+        for budget in [0, 1] {
+            let mut limits = Score::new();
+            limits.levels[3] = budget;
+            let mut encoding = prepared.instance(&limits, 3);
+            pin_times(&mut encoding, &times);
+            assert_eq!(encoding.solve(KissatMode::Default).unwrap().is_some(), budget == 1);
+        }
     }
 
     fn roomless_input() -> Input {

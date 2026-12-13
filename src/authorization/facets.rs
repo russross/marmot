@@ -57,7 +57,10 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             ) {
                 actions.push(SectionDelivery);
             }
-            if a.faculty != b.faculty {
+            if a.counts_toward_contact != b.counts_toward_contact && !actions.contains(&SectionDelivery) {
+                actions.push(SectionDelivery);
+            }
+            if a.faculty != b.faculty || a.attending_faculty != b.attending_faculty || a.overlaps != b.overlaps {
                 actions.push(SectionRoster);
             }
             if (&a.rooms, &a.room_tags, a.requires_room) != (&b.rooms, &b.room_tags, b.requires_room) {
@@ -66,7 +69,9 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             if (&a.slots, &a.slot_tags) != (&b.slots, &b.slot_tags) {
                 actions.push(SectionTimeOptions);
             }
-            if (&a.primary_section, &a.supplemental_for) != (&b.primary_section, &b.supplemental_for) {
+            if (&a.primary_section, &a.meeting_of, &a.shared_from, a.participates_in_curriculum, &a.overlaps)
+                != (&b.primary_section, &b.meeting_of, &b.shared_from, b.participates_in_curriculum, &b.overlaps)
+            {
                 actions.push(SectionListings);
             }
         }

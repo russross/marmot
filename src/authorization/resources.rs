@@ -115,6 +115,11 @@ pub fn scope_resource(scope: &GrantScope, lookup: impl Fn(&str) -> Option<Value>
             if let Some(value) = lookup(key) {
                 return record_resource(&value, lookup);
             }
+            if let Some(name) = key.strip_prefix("anti_conflict/").and_then(|s| s.strip_suffix(".1"))
+                && let Some(value) = lookup(&format!("section/{name}"))
+            {
+                return Ok(RecordResource { key: key.clone(), ..record_resource(&value, lookup)? });
+            }
             for (prefix, owner) in
                 [("preferences/", "faculty/"), ("availability/", "faculty/"), ("anti_conflict/", "section/")]
             {
@@ -142,10 +147,17 @@ fn section_reference(
     require_activity: bool,
     lookup: &impl Fn(&str) -> Option<Value>,
 ) -> Result<crate::wire::Section, String> {
+    let code = code.strip_suffix(".1").unwrap_or(code);
     match lookup(&format!("section/{code}")) {
-        Some(Value::Section(section))
+        Some(Value::Section(mut section))
             if !require_activity || (section.primary_section.is_none() && !section.unscheduled) =>
         {
+            if let Some(parent) = &section.meeting_of {
+                let Some(Value::Section(listing)) = lookup(&format!("section/{parent}")) else {
+                    return Err(format!("missing section {parent}"));
+                };
+                section.faculty = listing.faculty;
+            }
             Ok(section)
         }
         Some(Value::Section(_)) => Err(format!("section {code} does not own an activity")),

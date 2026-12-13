@@ -133,7 +133,7 @@ export class Draft {
         if (write.action === "add" && after?.kind === "section" && !("slots" in write.fields) && !("slot_tags" in write.fields)) {
             const s = after.value;
             const course = this.value({ kind: "course", key: s.course }, lookup);
-            if (!s.unscheduled && !s.primary_section && course?.kind === "course") {
+            if (!s.unscheduled && !s.primary_section && !s.shared_from && course?.kind === "course") {
                 const { defaultCore } = sectionDetails(s, course.value);
                 if (defaultCore && this.value({ kind: "slot_tag", key: defaultCore }, lookup)) s.slot_tags = [defaultCore];
             }

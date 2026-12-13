@@ -79,7 +79,9 @@ test("every seed pattern agrees with the client and preserves the historical mee
     for (const p of plan.patterns) {
         const s = sections.get(p.section)!;
         const details = sectionDetails({ ...s, room_tags: [] }, courses.get(s.course));
-        expect(details.minutes, s.code).toBe(p.expected_minutes);
+        const split = plan.records.section.some(other => other.meeting_of === s.code && other.counts_toward_contact !== false);
+        if (!split) expect(details.minutes, s.code).toBe(p.expected_minutes);
+        else expect(p.expected_minutes).toBeNull();
         if (s.slots.length) {
             expect(s.slots, s.code).toEqual([p.slot]);
             continue;

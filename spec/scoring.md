@@ -8,6 +8,8 @@ Placement domains
 
 For fixed prepared input, a criterion declares the complete set of activities whose placements it examines. It can compute its own violations using those placements and immutable prepared facts. Evaluation never reads another rule's penalties or an accumulated score. A domain is independent of which activities happen to be placed or currently violate the rule. The sections named in an individual explanation can be a subset.
 
+Count physical meetings independently for preferences using the owner's filtered [preference roster](processed.md#preferences-and-rpc-results). Count an activity shared across listings only once for an attendee.
+
 Index each criterion once under each member of its domain. A section's neighbors are the union of those domains with the section itself removed. For a move or swap, include every section placed, removed or displaced. Recompute each incident criterion once, plus the unplaced contributions of changed sections. Undo restores the previous placements and the same criteria. Speculation must return the applied delta and leave the original schedule intact. Changes to prepared facts require deriving the index again. Occupancy and eligibility are independent of this score index.
 
 Rules
@@ -17,7 +19,8 @@ Rules
 |------|--------|------------|
 | Unplaced | One activity | One if unplaced, including in a partial schedule. |
 | Room occupancy | Activities using the same room | Overlapping meetings cannot share a room. Enforce as a placement constraint. |
-| Curriculum, faculty or supplemental conflict | Two activities | One overlap at the pair's priority. Unplaced endpoints do not overlap. Hard conflicts prohibit the placement. |
+| Hard curriculum, faculty or sibling conflict | Two physical activities | Prohibit overlap. An exception removes only the named instructor's contribution. |
+| Soft curriculum conflict | Union of both offerings' participating activities | Count one violation if any placed pair across the two sets overlaps. Use one SAT hallpass for all such combinations. |
 | Anti-conflict | Source and target group | One if the source and at least one target sharing a term half are placed and no such placed target has the source's exact slot. |
 | Avoid room or time | One activity | One when the selected room or slot belongs to the penalized set at this priority. A faculty-wide avoidance can produce several independent single-activity rules. |
 | Match time patterns | Named activities | One if placed members use more than one pair of (number of meeting days, duration). |

@@ -6,6 +6,10 @@ use std::collections::BTreeSet;
 // SAT Criterion types, mirroring the Python ConstraintType union
 #[derive(Debug, Clone)]
 pub enum SatCriterion {
+    OfferingConflict {
+        criterion: usize,
+        priority: u8,
+    },
     BlockPreference {
         criterion: usize,
         priority: u8,
@@ -104,7 +108,9 @@ impl SatCriterion {
     // Gets the priority of this criterion
     pub fn priority(&self) -> u8 {
         match self {
-            SatCriterion::BlockPreference { priority, .. } => *priority,
+            SatCriterion::OfferingConflict { priority, .. } | SatCriterion::BlockPreference { priority, .. } => {
+                *priority
+            }
             SatCriterion::Conflict { priority, .. } => *priority,
             SatCriterion::AntiConflict { priority, .. } => *priority,
             SatCriterion::RoomPreference { priority, .. } => *priority,
@@ -215,6 +221,9 @@ impl SatCriteria {
                 continue;
             }
             match criterion {
+                Criterion::OfferingConflict { priority, .. } => {
+                    criteria.add_criterion(SatCriterion::OfferingConflict { criterion: index, priority: *priority })
+                }
                 Criterion::SoftConflict { priority, sections } => {
                     criteria.add_criterion(SatCriterion::Conflict { sections: *sections, priority: *priority });
                 }

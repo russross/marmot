@@ -118,6 +118,43 @@ message SolveStatus {
   uint64 sat_variables = 14;
   uint64 sat_clauses = 15;
   repeated sint32 proven_score_prefix = 16;
+  CoverageReport coverage = 17;
+}
+message CoverageReport {
+  uint32 total = 1;
+  uint32 placed = 2;
+  bool optimal = 3;
+  repeated FixedAbsence fixed_absences = 4;
+  repeated Omission omissions = 5;
+}
+message FixedAbsence {
+  string section = 1;
+  string reason = 2;
+}
+message Omission {
+  string section = 1;
+  repeated PlacementTrial trials = 2;
+  repeated string restricted_rooms = 3;
+}
+message PlacementTrial {
+  repeated MeetingChoice options = 1;
+  repeated Displacement displaced = 2;
+  repeated RequiredMatch required_matches = 3;
+}
+message MeetingChoice {
+  string slot = 1;
+  optional string room = 2;
+}
+message Displacement {
+  string section = 1;
+  string slot = 2;
+  optional string room = 3;
+  bool fixed = 4;
+  repeated string reasons = 5;
+}
+message RequiredMatch {
+  string source = 1;
+  repeated string targets = 2;
 }
 message WorkerEvent {
   oneof event {
@@ -283,7 +320,7 @@ message Section {
   repeated string room_tags = 8;
   repeated string slot_tags = 9;
   optional string primary_section = 10;
-  optional string supplemental_for = 11;
+  optional string meeting_of = 11;
   bool unscheduled = 12;
   optional double credit_hours = 13;
   repeated RoomPenalty room_penalties = 14; // Prepared only.
@@ -295,6 +332,18 @@ message Section {
   optional string schedule_type = 20;
   optional string enrollment_classification = 21;
   optional string delivery_method = 22;
+  optional string shared_from = 23;
+  optional FacultyRoster attending_faculty = 24; // Absent inherits, empty means no attendees.
+  optional bool counts_toward_contact = 25;
+  optional bool participates_in_curriculum = 26;
+  repeated FacultyOverlap overlaps = 27; // This endpoint is ignored for preferences.
+  repeated string listings = 28; // Prepared only, including aliases.
+}
+message FacultyRoster { repeated string names = 1; }
+message FacultyOverlap {
+  string faculty = 1;
+  string other = 2;
+  string reason = 3;
 }
 message RoomPenalty { string room = 1; uint32 priority = 2; }
 message RoomTag {
@@ -368,6 +417,8 @@ message SectionConflict {
   string first = 1;
   string second = 2;
   uint32 priority = 3;
+  repeated string first_meetings = 4;
+  repeated string second_meetings = 5;
 }
 enum PreferenceKind {
   PREFERENCE_KIND_UNSPECIFIED = 0;
@@ -393,6 +444,7 @@ message FacultyPreference {
   optional string other_faculty = 4;
   optional uint32 minutes = 5;
   repeated string targets = 6;
+  repeated string meetings = 8; // Prepared activity keys for scoped avoidance.
   optional uint32 effective_priority = 7; // Set by server preparation.
 }
 message FacultyPreferenceList {

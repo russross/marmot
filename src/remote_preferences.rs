@@ -20,7 +20,7 @@ pub fn add_preferences(
         let taught = &input.faculty[owner].sections;
         let days = Days { days: list.days as u8 };
         let gap = Duration::new(50);
-        if taught.iter().any(|&section| input.sections[section].time_slots.is_empty()) {
+        if taught.is_empty() || taught.iter().any(|&section| input.sections[section].time_slots.is_empty()) {
             continue;
         }
 
@@ -48,7 +48,11 @@ pub fn add_preferences(
                 })
             };
             let threshold = Duration::new(request.minutes.unwrap_or_default() as u16);
-            let target = request.section.as_deref().and_then(|name| sections.get(name).copied());
+            let selected = request
+                .meetings
+                .iter()
+                .filter_map(|key| sections.get(key.as_str()).copied())
+                .filter(|s| taught.contains(s));
             let kinds = match Request::try_from(request.kind) {
                 Ok(Request::WantADayOff) => vec![Kind::DaysOff { days_to_check: days, desired: 1 }],
                 Ok(Request::DoNotWantADayOff) => vec![Kind::DaysOff { days_to_check: days, desired: 0 }],
@@ -63,6 +67,7 @@ pub fn add_preferences(
                             })
                     });
                     if !reciprocal
+                        || input.faculty[other].sections.is_empty()
                         || input.faculty[other]
                             .sections
                             .iter()
@@ -110,38 +115,38 @@ pub fn add_preferences(
                         (!time_slots.is_empty()).then_some(Kind::AvoidTimeSlots { section, time_slots })
                     })
                     .collect(),
-                Ok(Request::AvoidSectionInRooms) => {
-                    let Some(section) = target.filter(|section| taught.contains(section)) else { continue };
-                    let rooms: Vec<_> = input.sections[section]
-                        .rooms
-                        .iter()
-                        .filter_map(|option| {
-                            request.targets.binary_search(&input.rooms[option.room].name).is_ok().then_some(option.room)
-                        })
-                        .collect();
-                    if rooms.is_empty() {
-                        continue;
-                    }
-                    vec![Kind::AvoidRooms { section, rooms }]
-                }
-                Ok(Request::AvoidSectionInTimeSlots) => {
-                    let Some(section) = target.filter(|section| taught.contains(section)) else { continue };
-                    let time_slots: Vec<_> = input.sections[section]
-                        .time_slots
-                        .iter()
-                        .filter_map(|option| {
-                            request
-                                .targets
-                                .binary_search(&input.time_slots[option.time_slot].name)
-                                .is_ok()
-                                .then_some(option.time_slot)
-                        })
-                        .collect();
-                    if time_slots.is_empty() {
-                        continue;
-                    }
-                    vec![Kind::AvoidTimeSlots { section, time_slots }]
-                }
+                Ok(Request::AvoidSectionInRooms) => selected
+                    .filter_map(|section| {
+                        let rooms: Vec<_> = input.sections[section]
+                            .rooms
+                            .iter()
+                            .filter_map(|option| {
+                                request
+                                    .targets
+                                    .binary_search(&input.rooms[option.room].name)
+                                    .is_ok()
+                                    .then_some(option.room)
+                            })
+                            .collect();
+                        (!rooms.is_empty()).then_some(Kind::AvoidRooms { section, rooms })
+                    })
+                    .collect(),
+                Ok(Request::AvoidSectionInTimeSlots) => selected
+                    .filter_map(|section| {
+                        let time_slots: Vec<_> = input.sections[section]
+                            .time_slots
+                            .iter()
+                            .filter_map(|option| {
+                                request
+                                    .targets
+                                    .binary_search(&input.time_slots[option.time_slot].name)
+                                    .is_ok()
+                                    .then_some(option.time_slot)
+                            })
+                            .collect();
+                        (!time_slots.is_empty()).then_some(Kind::AvoidTimeSlots { section, time_slots })
+                    })
+                    .collect(),
                 Ok(Request::UseSameTimePattern) => {
                     let sections: Vec<_> =
                         request.targets.iter().filter_map(|key| sections.get(key.as_str()).copied()).collect();

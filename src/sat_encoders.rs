@@ -23,6 +23,31 @@ pub(super) fn encode_with_pins(
     pins: &PlacementPins,
 ) -> Result<()> {
     match criterion {
+        SatCriterion::OfferingConflict { criterion, priority } => {
+            let rule = &input.criteria[*criterion];
+            let Criterion::OfferingConflict { first, second, .. } = rule else {
+                return err("expected an offering conflict");
+            };
+            let mut hallpass = None;
+            for &a in first {
+                for &b in second {
+                    for &x in slot_choices(input, pins, a).iter().flatten() {
+                        for &y in slot_choices(input, pins, b).iter().flatten() {
+                            if input.meetings_overlap(a, x, b, y) {
+                                let penalty = *hallpass
+                                    .get_or_insert_with(|| encoding.new_hallpass(*priority, rule.debug(input)));
+                                encoding.add_clause(vec![
+                                    -encoding.section_time_vars[&(a, x)],
+                                    -encoding.section_time_vars[&(b, y)],
+                                    penalty,
+                                ]);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
         SatCriterion::BlockPreference { criterion, priority } => {
             encode_block_preference(input, encoding, *criterion, *priority, pins);
             Ok(())
@@ -259,7 +284,8 @@ fn encode_conflict(
     }
     let hallpass =
         encoding.new_hallpass(priority, format!("{} and {} conflict", input.sections[a].name, input.sections[b].name));
-    if conflicts.len() == left.len() * right.len() {
+    // Coverage probes may omit either endpoint of a hard conflict.
+    if priority != 0 && conflicts.len() == left.len() * right.len() {
         encoding.add_clause(vec![hallpass]);
     } else {
         for (x, y) in conflicts {
@@ -292,10 +318,8 @@ fn encode_anti_conflict(
         return err(format!("Group section index {section} in anti-conflict not found"));
     }
 
-    if group.iter().all(|&section| input.block(single).overlaps(input.block(section))) {
-        return encode_weekly_anti_conflict(input, encoding, priority, single, group);
-    }
-
+    // Both fixed and optional absences leave this rule inactive when
+    // no applicable target is placed, even for full-term meetings.
     let group_slots: Vec<_> = group
         .iter()
         .copied()
@@ -319,103 +343,6 @@ fn encode_anti_conflict(
             group_slots.iter().filter(|&&(_, time)| time == slot.time_slot).map(|key| encoding.section_time_vars[key]),
         );
         encoding.add_clause(clause);
-    }
-
-    Ok(())
-}
-
-fn encode_weekly_anti_conflict(
-    input: &Input,
-    encoding: &mut Encoding,
-    priority: u8,
-    single: usize,
-    group: &[usize],
-) -> Result<()> {
-    // Format the group sections for the problem message
-    let mut group_names = String::new();
-    let mut sep = "";
-    for &section in group {
-        if section >= input.sections.len() {
-            return err(format!("Group section index {} in anti-conflict not found", section));
-        }
-        group_names.push_str(sep);
-        group_names.push_str(&input.sections[section].name);
-        sep = " or ";
-    }
-
-    // Add the problem to the encoding
-    let single_name = &input.sections[single].name;
-    let hallpass =
-        encoding.new_hallpass(priority, format!("{} should be at the same time as {}", single_name, group_names));
-
-    // Verify sections exist
-    if single >= input.sections.len() {
-        return err(format!("Single section index {} in anti-conflict not found", single));
-    }
-
-    if input.sections[single].time_slots.is_empty() {
-        return err(format!("Single section {} has no available time slots", input.sections[single].name));
-    }
-
-    if group.is_empty() {
-        return err(format!("Anti-conflict for {} does not have any group sections", input.sections[single].name));
-    }
-
-    // Verify at least one group section shares a time slot with the single section
-    let mut has_shared_time_slot = false;
-    for &TimeSlotWithOptionalPriority { time_slot: single_time, .. } in &input.sections[single].time_slots {
-        for &group_section in group {
-            if input.sections[group_section].time_slots.iter().any(|ts| ts.time_slot == single_time) {
-                has_shared_time_slot = true;
-                break;
-            }
-        }
-        if has_shared_time_slot {
-            break;
-        }
-    }
-
-    if !has_shared_time_slot {
-        return err(format!(
-            "Anti-conflict for section {} has no shared time slots with any group section",
-            input.sections[single].name
-        ));
-    }
-
-    // For each time slot of the single section
-    for &TimeSlotWithOptionalPriority { time_slot: single_time, .. } in &input.sections[single].time_slots {
-        // The variable must exist if we've initialized correctly
-        if !encoding.section_time_vars.contains_key(&(single, single_time)) {
-            return err(format!("Missing variable for section {}, time slot {}", single, single_time));
-        }
-        let single_var = encoding.section_time_vars[&(single, single_time)];
-
-        // Find group sections that share this exact time slot
-        let mut group_vars = Vec::new();
-        for &group_section in group {
-            if input.sections[group_section].time_slots.iter().any(|ts| ts.time_slot == single_time) {
-                // This variable must exist if we've initialized correctly
-                if !encoding.section_time_vars.contains_key(&(group_section, single_time)) {
-                    return err(format!("Missing variable for section {}, time slot {}", group_section, single_time));
-                }
-                group_vars.push(encoding.section_time_vars[&(group_section, single_time)]);
-            }
-        }
-
-        // If no group sections share this time slot
-        if group_vars.is_empty() {
-            // Encode: single_time_var -> hallpass
-            // Equivalent to: (!single_time_var | hallpass)
-            encoding.add_clause(vec![-single_var, hallpass]);
-        } else {
-            // There are some group sections that share this time slot
-            // Encode: single_time_var -> (group_var_1 | group_var_2 | ... | hallpass)
-            // Equivalent to: (!single_time_var | group_var_1 | group_var_2 | ... | hallpass)
-            let mut clause = vec![-single_var];
-            clause.extend(group_vars);
-            clause.push(hallpass);
-            encoding.add_clause(clause);
-        }
     }
 
     Ok(())

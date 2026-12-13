@@ -275,6 +275,9 @@ fn sync_policy_targets(
                 virtual_keys.insert(format!("assignment/{section}"));
             }
             virtual_keys.insert(format!("anti_conflict/{section}"));
+            if matches!(decode(encoded)?,Value::Section(s) if s.meeting_of.is_none()) {
+                virtual_keys.insert(format!("anti_conflict/{section}.1"));
+            }
         }
     }
     targets.extend(virtual_keys.iter().map(|key| ("record", key.as_str())));
@@ -284,6 +287,9 @@ fn sync_policy_targets(
             [("faculty/", ["availability/", "preferences/"]), ("section/", ["assignment/", "anti_conflict/"])]
         {
             if let (Some(old), Some(new)) = (old.strip_prefix(kind), new.strip_prefix(kind)) {
+                if kind == "section/" && virtual_keys.contains(&format!("anti_conflict/{new}.1")) {
+                    virtual_renames.push((format!("anti_conflict/{old}.1"), format!("anti_conflict/{new}.1")));
+                }
                 virtual_renames.extend(derived.map(|prefix| (format!("{prefix}{old}"), format!("{prefix}{new}"))));
             }
         }

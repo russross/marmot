@@ -16,7 +16,11 @@ pub(super) fn digest(records: &Records, prepared: &Published, moved: &BTreeSet<&
     let mut links = BTreeMap::<&str, Vec<&str>>::new();
     for value in values.values() {
         if let Value::Section(section) = value {
-            for linked in [&section.primary_section, &section.supplemental_for].into_iter().flatten() {
+            for linked in [&section.primary_section, &section.meeting_of, &section.shared_from]
+                .into_iter()
+                .flatten()
+                .chain(section.overlaps.iter().map(|e| &e.other))
+            {
                 links.entry(&section.code).or_default().push(linked);
                 links.entry(linked).or_default().push(&section.code);
             }
@@ -103,7 +107,9 @@ pub(super) fn digest(records: &Records, prepared: &Published, moved: &BTreeSet<&
         }
         let incident = match decode(&leaf.value)? {
             Value::SectionConflict(rule) => {
-                centers.contains(rule.first.as_str()) || centers.contains(rule.second.as_str())
+                centers.contains(rule.first.as_str())
+                    || centers.contains(rule.second.as_str())
+                    || rule.first_meetings.iter().chain(&rule.second_meetings).any(|s| centers.contains(s.as_str()))
             }
             Value::AntiConflict(rule) => {
                 centers.contains(rule.section.as_str())

@@ -30,6 +30,11 @@ pub struct Score {
 // neighbors is moved
 #[derive(Clone)]
 pub enum Criterion {
+    OfferingConflict {
+        priority: u8,
+        first: Vec<usize>,
+        second: Vec<usize>,
+    },
     SoftConflict {
         priority: u8,
         sections: [usize; 2],
@@ -139,6 +144,10 @@ impl IntervalKind {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Penalty {
+    OfferingConflict {
+        priority: u8,
+        pairs: Vec<[usize; 2]>,
+    },
     SoftConflict {
         priority: u8,
         sections: [usize; 2],
@@ -372,6 +381,7 @@ pub trait CriterionDomain {
 impl CriterionDomain for Criterion {
     fn placement_domain(&self) -> Vec<usize> {
         let mut domain = match self {
+            Criterion::OfferingConflict { first, second, .. } => first.iter().chain(second).copied().collect(),
             Criterion::SoftConflict { sections, .. } => sections.to_vec(),
 
             Criterion::AntiConflict { single, group, .. } => {
@@ -507,6 +517,24 @@ impl Criterion {
 
     pub(crate) fn check_in_half(&self, input: &Input, schedule: &Schedule, half: Option<SectionBlock>) -> Vec<Penalty> {
         match self {
+            Criterion::OfferingConflict { priority, first, second } => {
+                let mut pairs = Vec::new();
+                for &a in first {
+                    let Some(x) = schedule.placements[a].time_slot else { continue };
+                    for &b in second {
+                        if let Some(y) = schedule.placements[b].time_slot
+                            && input.meetings_overlap(a, x, b, y)
+                        {
+                            pairs.push([a, b]);
+                        }
+                    }
+                }
+                if pairs.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Penalty::OfferingConflict { priority: *priority, pairs }]
+                }
+            }
             &Criterion::SoftConflict { priority, sections: [section, other] } => {
                 let Some(my_time_slot) = schedule.placements[section].time_slot else {
                     return Vec::new();
@@ -816,6 +844,12 @@ impl Criterion {
         let mut s = String::new();
 
         match self {
+            Criterion::OfferingConflict { priority, first, second } => {
+                let names = |members: &[usize]| {
+                    members.iter().map(|&i| input.sections[i].name.as_str()).collect::<Vec<_>>().join(", ")
+                };
+                write!(&mut s, "{} and {} conflict at priority {priority}", names(first), names(second)).unwrap();
+            }
             &Criterion::SoftConflict { priority, sections: [a, b] } => {
                 write!(
                     &mut s,
@@ -1237,14 +1271,20 @@ pub fn check_personal_placement(before: &Schedule, after: &Schedule, actor: usiz
         score[LEVEL_FOR_UNPLACED_SECTION as usize] =
             schedule.placements.iter().filter(|placement| placement.time_slot.is_none()).count();
         for penalty in schedule.penalties.iter().flatten() {
-            if matches!(penalty, Penalty::SoftConflict { .. } | Penalty::AntiConflict { .. }) {
+            if matches!(
+                penalty,
+                Penalty::OfferingConflict { .. } | Penalty::SoftConflict { .. } | Penalty::AntiConflict { .. }
+            ) {
                 score[penalty.get_priority() as usize] += 1;
             }
         }
         score
     };
     let protected = |penalty: &&Penalty| {
-        if matches!(penalty, Penalty::SoftConflict { .. } | Penalty::AntiConflict { .. }) {
+        if matches!(
+            penalty,
+            Penalty::OfferingConflict { .. } | Penalty::SoftConflict { .. } | Penalty::AntiConflict { .. }
+        ) {
             return false;
         }
         if let Penalty::SameDayOffAs { faculty, other_faculty, .. } = **penalty {
@@ -1290,13 +1330,15 @@ impl Penalty {
             | Penalty::RoomSwitch { faculty, .. }
             | Penalty::RoomCount { faculty, .. } => vec![faculty],
             Penalty::SharedDayOff { faculty, .. } => faculty.to_vec(),
-            Penalty::SoftConflict { .. } | Penalty::AntiConflict { .. } => Vec::new(),
+            Penalty::OfferingConflict { .. } | Penalty::SoftConflict { .. } | Penalty::AntiConflict { .. } => {
+                Vec::new()
+            }
         }
     }
 
     pub fn get_priority(&self) -> u8 {
         match *self {
-            Penalty::SoftConflict { priority, .. } => priority,
+            Penalty::OfferingConflict { priority, .. } | Penalty::SoftConflict { priority, .. } => priority,
 
             Penalty::AntiConflict { priority, .. } => priority,
 
@@ -1328,6 +1370,12 @@ impl Penalty {
 
     pub fn get_sections(&self, input: &Input) -> Vec<usize> {
         match self {
+            Penalty::OfferingConflict { pairs, .. } => {
+                let mut sections: Vec<_> = pairs.iter().flatten().copied().collect();
+                sections.sort_unstable();
+                sections.dedup();
+                sections
+            }
             Penalty::SoftConflict { sections, .. } => sections.to_vec(),
 
             Penalty::AntiConflict { single, group, .. } => {
@@ -1376,6 +1424,14 @@ impl Penalty {
 
     pub fn get_score_message(&self, input: &Input, schedule: &Schedule) -> (u8, String) {
         match self {
+            Penalty::OfferingConflict { priority, pairs } => (
+                *priority,
+                pairs
+                    .iter()
+                    .map(|&[a, b]| format!("{} overlaps {}", input.sections[a].name, input.sections[b].name))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
             &Penalty::SoftConflict { priority, sections: [a, b] } => {
                 let ts_a = schedule.placements[a].time_slot.unwrap();
                 let ts_b = schedule.placements[b].time_slot.unwrap();

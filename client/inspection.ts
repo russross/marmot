@@ -151,19 +151,32 @@ export class InspectionIndex {
         const prepared = new Map(data.values("section", true).map((item) => [item.code, item]));
         const unplaced = new Set(score?.unplaced);
         const assignments = new Map(data.values("assignment").map((item) => [item.section, item]));
+        const split = new Set(sections.map(s => s.meeting_of).filter(Boolean));
         for (const item of sections) {
             const effective = sectionDetails(item, catalog.get(item.course));
-            const activity = item.primary_section ?? item.code;
+            const listing = item.primary_section ?? item.code;
+            const activity = raw.get(listing)?.shared_from ?? listing;
+            const displayCode = split.has(item.code) ? item.code + ".1" : item.code;
             const domain = prepared.get(activity);
             const assignment = assignments.get(activity);
+            const showMeeting = item.meeting_of || split.has(listing) || item.shared_from || item.attending_faculty
+                || item.counts_toward_contact != null || item.participates_in_curriculum != null
+                || domain?.overlaps.length || domain?.listings.some(code => raw.get(code)?.shared_from);
             const meeting = unplaced.has(activity) ? "Unplaced" : assignment ? `${assignment.slot}${assignment.room ? ` in ${assignment.room}` : ""}`
                 : domain ? (placed ? "Unplaced" : "No placement yet") : "Unscheduled";
-            const row = this.add("sections", [item.code], `${item.code} (${item.department}) · ${meeting}`, [
+            const row = this.add("sections", [item.code], `${displayCode} (${item.department}) · ${meeting}`, [
                 detail("Credits", effective.credits), detail("Workload credits", effective.workload),
                 detail("Contact hours", effective.hours), detail("Schedule type", effective.schedule),
                 detail("Enrollment classification", effective.classification), detail("Delivery method", effective.delivery),
                 detail("Seats", item.seats_capacity), detail("Waitlist capacity", item.waitlist_capacity),
                 detail("Campus", item.campus), detail("Requires room", domain?.requires_room ?? item.requires_room),
+                ...(showMeeting ? [
+                    detail("Physical meeting", activity), detail("Participating listings", ...(domain?.listings ?? [])),
+                    detail("Attending faculty", ...(domain?.faculty.length ? domain.faculty : ["None"])),
+                    detail("Counts toward contact", raw.get(listing)?.counts_toward_contact ?? true),
+                    detail("Curriculum participation", raw.get(listing)?.participates_in_curriculum ?? true),
+                    detail("Ignored for preferences", ...(domain?.overlaps ?? []).map(e => `${e.faculty} with ${e.other} (${e.reason})`)),
+                ] : []),
                 detail("Penalized rooms", ...(domain?.room_penalties.map((item) => `${item.room} (${priority(item.priority)})`) ?? [])),
             ]);
             this.own(key("departments", item.department), row);
@@ -175,15 +188,26 @@ export class InspectionIndex {
                 this.link(row, "Primary section", primary);
                 this.link(primary, "Cross-listed sections", row);
             }
-            if (item.supplemental_for) {
-                const primary = key("sections", item.supplemental_for);
-                this.link(row, "Supplemental for", primary);
-                this.link(primary, "Supplemental meetings", row);
+            if (item.meeting_of) {
+                const primary = key("sections", item.meeting_of);
+                this.link(row, "Meeting of", primary);
+                this.link(primary, "Additional meetings", row);
             }
 
+            if (item.shared_from) {
+                this.link(row, "Shared from", key("sections", activity));
+                this.link(key("sections", activity), "Shared with", row);
+            }
+            if (domain) {
+                for (const participant of domain.listings) {
+                    if (participant !== activity) this.link(key("sections", participant), "Meetings", key("sections", activity));
+                    this.link(key("sections", participant), "Placement", key("placements", activity));
+                }
+                this.link(row, "Placement", key("placements", activity));
+            }
             // Resolve physical meeting relationships using the exact prepared
             // domains, while retaining the raw selectors for inspection.
-            const teachers = raw.get(item.primary_section ?? item.supplemental_for ?? item.code)?.faculty ?? item.faculty;
+            const teachers = raw.get(item.primary_section ?? item.meeting_of ?? item.code)?.faculty ?? item.faculty;
             for (const name of new Set([...teachers, ...(domain?.faculty ?? [])])) {
                 const teacher = key("faculty", name);
                 this.link(row, "Faculty", teacher);
@@ -201,11 +225,11 @@ export class InspectionIndex {
             for (const name of item.room_tags) this.link(key("roomtags", name), "Sections using tag", row);
             for (const name of item.slot_tags) this.link(key("slottags", name), "Sections using tag", row);
 
-            if ((assignment || (placed && domain)) && !item.primary_section) {
-                const placement = this.add("placements", [item.code], `${item.code} · ${meeting}`,
+            if ((assignment || (placed && domain)) && !item.primary_section && !item.shared_from) {
+                const placement = this.add("placements", [item.code], `${displayCode} · ${meeting}`,
                     unplaced.has(activity) && assignment ? [detail("Stored assignment", assignment.slot, assignment.room)] : []);
                 this.link(row, "Placement", placement);
-                this.link(placement, "Section", row);
+                this.link(placement, "Section", row, ...(domain?.listings ?? []).map(id => key("sections", id)));
                 if (assignment && !unplaced.has(activity)) {
                     this.link(placement, "Time", key("timeslots", assignment.slot));
                     this.link(key("timeslots", assignment.slot), "Placed sections", row);
@@ -255,16 +279,16 @@ export class InspectionIndex {
         for (const prepared of [false, true]) for (const item of data.values("anti_conflict", prepared)) {
             const row = this.add("anticonflicts", [item.section, prepared ? "prepared" : "input", String(item.priority)],
                 `${item.section} · ${priority(item.priority)} · ${prepared ? "Prepared" : "Input"}`);
-            const section = key("sections", item.section);
+            const section = key("sections", item.section.replace(/\.1$/, ""));
             this.link(section, "Anti-conflict", row);
             this.link(row, "Source section", section);
             this.link(row, "Target courses", ...item.courses.map((id) => key("courses", id)));
-            this.link(row, "Target sections", ...item.sections.map((id) => key("sections", id)));
+            this.link(row, "Target sections", ...item.sections.map((id) => key("sections", id.replace(/\.1$/, ""))));
         }
         for (const item of data.values("section_conflict", true)) {
-            const row = this.add("sectionconflicts", [item.first, item.second],
+            const row = this.add("sectionconflicts", [item.first, item.second, ...(item.first_meetings.length ? ["group"] : [])],
                 `${item.first} / ${item.second} · ${priority(item.priority)}`);
-            const pair = [key("sections", item.first), key("sections", item.second)];
+            const pair = [item.first, item.second, ...item.first_meetings, ...item.second_meetings].map(id => key("sections", id));
             this.link(row, "Sections", ...pair);
             for (const section of pair) this.link(section, "Prepared conflicts", row);
         }
@@ -326,6 +350,11 @@ export class InspectionIndex {
         if (!this.rows.has(owner)) return new Set();
         const visible = new Set([owner, ...(this.owned.get(owner) ?? [])]);
 
+        for (const id of [...visible]) {
+            for (const label of ["Meetings", "Additional meetings", "Meeting of", "Shared from", "Shared with"]) {
+                for (const target of this.rows.get(id)?.links.get(label) ?? []) visible.add(target);
+            }
+        }
         // Scope membership starts from ownership or program selectors, even
         // when a course is outside that program's home department. Shared
         // resources are included only when used by a visible section.

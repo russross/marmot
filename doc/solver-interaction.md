@@ -70,3 +70,17 @@ Implementation sequence
 3.  **Run the engines.** Adapt `src/sat_solver.rs`, `src/search.rs` and the DFS driver to a common `run(problem, settings, stop, progress) -> SolveOutcome` contract with admissible checkpoints and resource accounting. Reuse existing SAT fixed-placement encoding, candidate filtering and Kissat interruption. Route console progress through typed callbacks.
 4.  **Connect worker and client.** Replace `src/server/solve_preview.rs` with registration and run coordination. Convert `src/remote_solver_main.rs` and `src/remote_solver.rs` to the attaching worker. Split Cargo features so the deployed server builds without SAT/Kissat and the worker builds without Cedar or SQLite. Extend `client/transport.ts`, `client/index.ts`, `client/draft.ts` and the WASM bindings with `watchSolvers()`, `startSolve(request)`, `watchSolve(runId)`, `cancelSolve(runId)` and result staging. Retire the native CLI solve modes, preview-only RPC and candidate-file import workflow in the same changeover. Update the server, API and operating specifications and deployment guide at cutover.
 5.  **Verify the complete path.** Exercise an admin's first SAT placement and hinted rerun, a chair's early and late mixed draft, a faculty member's personal preference plus placement draft, and a term closure. Compare scores before and after pinning on a room-sensitive fixture. Cover a pinned unplaced class, roomless class, forbidden eviction and an exact incumbent-only room. Race two starts and a commit against admission. Cancel during a later SAT probe and during DFS, exhaust memory, disconnect a worker, revoke a grant, and complete onto a changed client draft. Verify a transitive issuer and a second admin can cancel, an unrelated user cannot, and the published timetable changes only when the client commits.
+
+
+Presenting a partial timetable
+------------------------------
+
+For the [automatic SAT fallback](../spec/solver.md#automatic-infeasibility-diagnosis), show the coverage summary and limitation above the proposed changes. Keep the notice visible when the candidate enters a draft. Example for a proven maximum in the current seed:
+
+> **470 of 475 meetings placed.** Five meetings must remain unplaced under the current rules. Another schedule could leave out different meetings. The solver maximized the number placed. It did not optimize curriculum conflicts or faculty preferences.
+
+For an interrupted run without proof, say how many meetings the solver placed before it stopped. Omit the claim about how many must remain unplaced. Separate meetings held fixed outside the run. Show which existing assignments would change or disappear. Keep the normal review, discard and save controls.
+
+Lead with concrete conflicts. For example, if CHEM 4800R-04 is unplaced, show its only option in Snow 204 at 15:00 Monday through Friday. Jennifer Meyer would also teach CHEM 3515-03 on Tuesday and CHEM 3515-04 on Thursday at that time. Link all three meetings and her timetable. Show the actual days from this candidate.
+
+Show every reason a meeting would have to move. Group options with the same conflicts, with room, day and time details available for each. Mark meetings held fixed for this run. Avoid presenting any particular section as the one to cancel. These trials explain the displayed schedule. Other arrangements may work.

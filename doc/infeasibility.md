@@ -1,0 +1,13 @@
+Diagnosing infeasible schedules
+==============================
+
+Implementation
+--------------
+
+Follow the [solver contract](../spec/solver.md#automatic-infeasibility-diagnosis). After proven hard infeasibility, automatically run a coverage-only SAT problem under the same pins, term blocks, room permissions and hard rules. In `src/sat_solver.rs` and `src/sat_prep.rs` allow each movable meeting one absence literal implying no time and no room. Minimize only these literals. The worker checkpoints a feasible timetable while narrowing the bound. Report optimal coverage only when every smaller count has been ruled out. Preserve hard anti-conflict semantics. Count fixed absences separately. Distinguish a proven minimum from an interrupted feasible example. Offer the resulting placement as a candidate through normal validation and staging. Preserve the distinction between optimizing coverage and computing the full score for review.
+
+For each omitted movable meeting, inspect every permitted placement against the same candidate. Include roomless times. Use `move_section` in `src/solver.rs`, which calls `Schedule::displace_conflicts`. Collect each displaced meeting and its original time and room from `PlacementLogEntry::Remove`. Check hard anti-conflicts on the trial placement. Call `revert_move` before processing the next option or returning. Do not duplicate the conflict scan. A displaced pin is a fixed blocker, never a proposed change. Explain empty domains and scope restrictions before trying moves.
+
+In a separate explanation step, return meeting keys, options and blockers from the worker. Resolve causes against the captured draft on the server. Replay the same conflict preparation on the captured records in `src/transactions.rs` and collect all contributing sources for the reported pairs. The report stays outside the published snapshot. Attribute faculty exceptions correctly, distinguish sibling and curriculum rules, and report room collisions independently. Expose structured findings through `SolveStatus` and `watchSolve`. Group identical blocker sets with their reasons and allow option details to expand. Follow the [UI guidance](solver-interaction.md#presenting-a-partial-timetable).
+
+The [frozen seed](../data/fall2027-review.md#placement-omissions) exercises both checks. Exact historical placements have 14 collisions and require at least ten omissions. Flexible domains permit 470 of 475. One optimal timetable identifies five omissions, without proving that those particular five meetings must be omitted. Test overlapping causes, pinned blockers, missing domains, and a timeout without a proof. Retain direct historical collision review separately.

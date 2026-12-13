@@ -25,6 +25,8 @@ Each segment is UTF-8. For an editable record, split the canonical logical key a
 | `diagnostic`                                                                           | `faculty`, faculty name, `preference_balancing`            |
 | `prepared_placement_score`, `prepared_preference_report`, `prepared_solve_metadata`    | None                                                       |
 
+For a grouped curriculum rule append a third component `group` to the second segment of `prepared_section_conflict`. This distinguishes the offering pair from a physical conflict on the same two keys.
+
 The `prepared_` prefix distinguishes effective records from authored ones. Keep every raw assignment at its section key even when the listing is missing. Diagnostics mark invalid assignments. Request indices start at zero. Authorization contains one Record with AuthorizationState. Order grants and restrictions by name. Sort administrator, password self-service account and closed department names.
 
 

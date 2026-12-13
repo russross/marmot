@@ -19,7 +19,7 @@ Validate the requested engine and limits against the worker advertisement. All s
 Prepared job
 ------------
 
-Keep the prepared objective from the complete speculative graph. Preserve activity blocks, room and instructor occupancy, cross-department criteria, and the full domains used in preference scoring. Freeze excluded activities at their exact effective assignments, including roomless and unplaced values. Limit every new room placement to an authorized room. Retain an incumbent in an otherwise restricted room only at its exact slot. These restrictions govern move generation and leave preference balancing, room-cover targets and common-room scoring based on the original prepared domains.
+Keep the prepared objective from the complete speculative graph. Include grouped curriculum rules even when only one of their meetings is movable. Check placement authority across all references to a shared meeting. Preserve activity blocks, room and instructor occupancy, cross-department criteria, and the full domains used in preference scoring. Freeze excluded activities at their exact effective assignments, including roomless and unplaced values. Limit every new room placement to an authorized room. Retain an incumbent in an otherwise restricted room only at its exact slot. These restrictions govern move generation and leave preference balancing, room-cover targets and common-room scoring based on the original prepared domains.
 
 The wire carries prepared natural-key facts, the effective incumbent assignments, movable activity keys, allowed destination rooms, engine settings and score acceptance data. The worker resolves dense indices locally. It receives neither authored input records nor scheduling credentials or Cedar policies. General acceptance uses the protected prefix counts derived by the server. Personal acceptance also compares curriculum and each protected penalty on the edited objective. See [scoring](scoring.md) and [transactions](transactions.md).
 
@@ -35,9 +35,21 @@ Progress contains elapsed time, current and peak resident memory, effective limi
 
 When enumerating alternatives, classify outcomes before emitting SAT links. Respect pins, including fixed absences. Include choices outside the checked days as empty contributions. Omit a table with no penalties. For a constant positive count, force only the required hallpasses at the original priority. For variable counts, encode the common minimum once and guard only the additional occurrences by pattern. A mixed-block preference still costs at most one violation. Skip SAT probes at positive priorities with no hallpasses. Trivial results do not indicate infeasibility.
 
-Every terminal event reports a reason and may carry a candidate independently. SAT returns a candidate once at least one priority level has completed. A later interrupted probe can retain the earlier checkpoint or an admissible improvement. Search and DFS retain the best admissible candidate found, including partial placements or an admissible incumbent. Cancellation and resource exhaustion return the same checkpoint contract as completion. A disconnect ends the run. The server does not queue, reroute or persist solve jobs across restart. The worker reconnects after ending local work.
+Every terminal event reports a reason and may carry a candidate independently. Ordinary SAT returns a candidate once at least one priority level has completed. Coverage recovery can retain an admissible partial placement before its proof completes. A later interrupted probe can retain the earlier checkpoint or an admissible improvement. Search and DFS retain the best admissible candidate found, including partial placements or an admissible incumbent. Cancellation and resource exhaustion return the same checkpoint contract as completion. A disconnect ends the run. The server does not queue, reroute or persist solve jobs across restart. The worker reconnects after ending local work.
 
 Completed statuses are retained in a bounded in-memory registry for reconnects. A retry uses the same operation ID and request. The server retains at most 256 running or completed entries and expires completed entries after 15 minutes as new requests arrive. Admission errors use ordinary gRPC status codes. A worker failure after admission appears on the run stream.
+
+
+Automatic infeasibility diagnosis
+----------------------------------
+
+When SAT proves the selected meetings cannot all be placed under the hard constraints, automatically minimize the number of additional unplaced physical meetings within the same scope and limits. Keep pinned assignments and fixed absences unchanged. Distinguish a proof of infeasibility from an interruption, an engine error or a candidate rejected by score policy.
+
+Use one absence literal per movable activity to relax its time and room requirements together. Absence forbids every time and room choice. Require every hard rule to hold on placed activities. Bound only the absence count, independent of soft scoring hints. Hold meetings without eligible times, required rooms or destination authority fixed. Keep fixed absences outside the bound. Increase the bound until feasible and then narrow it to the minimum.
+
+Return the partial timetable through ordinary [candidate review](#result-staging-and-save) when admissible. Report the attained coverage, whether it is proven optimal, and any fixed absences separately. The fallback optimizes coverage only. Keep the ordinary score and save checks. Do not certify a full timetable or imply a particular omission is necessary.
+
+For each omitted movable meeting, try every permitted room and time against that same timetable. Record displaced meetings and all applicable reasons, including fixed blockers. Explain missing options and hard matching requirements separately. Restore the timetable after every trial. See [diagnostic design](../doc/infeasibility.md) and [UI guidance](../doc/solver-interaction.md#presenting-a-partial-timetable).
 
 
 Result staging and save

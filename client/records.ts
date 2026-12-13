@@ -5,7 +5,7 @@ type Affiliated = Named & { department: string };
 type Window = { days: number; start: number; end: number };
 type Preference = {
     kind: number; section: string | null; slot: string | null; other_faculty: string | null;
-    minutes: number | null; targets: string[]; effective_priority: number | null;
+    minutes: number | null; targets: string[]; meetings?: string[]; effective_priority: number | null;
 };
 
 export interface Records {
@@ -23,7 +23,10 @@ export interface Records {
     };
     section: {
         code: string; course: string; department: string; faculty: string[]; rooms: string[]; slots: string[];
-        room_tags: string[]; slot_tags: string[]; primary_section: string | null; supplemental_for: string | null;
+        room_tags: string[]; slot_tags: string[]; primary_section: string | null; meeting_of: string | null;
+        shared_from: string | null; attending_faculty: { names: string[] } | null;
+        counts_toward_contact: boolean | null; participates_in_curriculum: boolean | null;
+        overlaps: { faculty: string; other: string; reason: string }[]; listings: string[];
         contact_hours: number | null; schedule_type: string | null; enrollment_classification: string | null; delivery_method: string | null;
         requires_room: boolean; unscheduled: boolean; credit_hours: number | null; campus: string | null;
         workload_credits: number | null; seats_capacity: number | null; waitlist_capacity: number | null;
@@ -44,7 +47,7 @@ export interface Records {
         program: string; priority: number; reduction: number | null; courses: string[]; sections: string[]; includes: string[];
     };
     anti_conflict: { section: string; priority: number; courses: string[]; sections: string[] };
-    section_conflict: { first: string; second: string; priority: number };
+    section_conflict: { first: string; second: string; priority: number; first_meetings: string[]; second_meetings: string[] };
     assignment: { section: string; slot: string; room: string | null };
     placement: object;
     preference_report: { text: string };

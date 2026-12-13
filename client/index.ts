@@ -9,7 +9,7 @@ import { encodePolicyChanges, type PolicyChange, type PolicyReview, type PolicyS
 import { type LoginStorage, RpcError, Transport } from "./transport";
 
 export type { PolicyChange, PolicyReview, PolicyScope, PolicyState } from "./policy";
-export { sectionDetails } from "./section";
+export { sectionDetails, supplementalInstruction } from "./section";
 export { inputKinds, inputLabel } from "./inputs";
 export type { InputKind, InputPatch, InputRef, InputValue, InputWrite } from "./inputs";
 export type { DraftEntry, DraftPreview, PlacementDraftEntry, PlacementEdit, WriteResult } from "./draft";
@@ -110,7 +110,32 @@ export interface SolverWorker {
     readonly active_run: { readonly id: string } | null;
 }
 
+export interface CoverageReport {
+    readonly total: number;
+    readonly placed: number;
+    readonly optimal: boolean;
+    readonly fixed_absences: readonly { readonly section: string; readonly reason: string }[];
+    readonly omissions: readonly {
+        readonly section: string;
+        readonly restricted_rooms: readonly string[];
+        readonly trials: readonly PlacementTrial[];
+    }[];
+}
+
+export interface PlacementTrial {
+    readonly options: readonly { readonly slot: string; readonly room: string | null }[];
+    readonly displaced: readonly {
+        readonly section: string;
+        readonly slot: string;
+        readonly room: string | null;
+        readonly fixed: boolean;
+        readonly reasons: readonly string[];
+    }[];
+    readonly required_matches: readonly { readonly source: string; readonly targets: readonly string[] }[];
+}
+
 export interface SolveStatus {
+    readonly coverage: CoverageReport | null;
     readonly run: { readonly id: string };
     readonly phase: string;
     readonly elapsed_ms: number;
@@ -262,7 +287,7 @@ class ClientSession implements Session {
         return {
             term, root: this.publishedRoot, departments: this.data.values("department").length,
             programs: this.data.values("program").length, courses: this.data.values("course").length,
-            sections: this.data.values("section").length, faculty: this.data.values("faculty").length,
+            sections: this.data.values("section").filter(s => !s.meeting_of).length, faculty: this.data.values("faculty").length,
             rooms: this.data.values("room").length, timeslots: this.data.values("slot").length,
             diagnostics: this.data.values("diagnostic").length,
             placement: this.data.values("placement").length ? "active" : "absent",
@@ -378,6 +403,20 @@ class ClientSession implements Session {
         return decision;
     }
 
+    private activity(key: string, draft: Draft | null | undefined = this.draft): string {
+        const code = key.replace(/\.1$/, "");
+        const ref = {kind: "section", key: code} as const;
+        const input = draft ? draft.value(ref, this.lookup) : this.lookup(ref);
+        if (input?.kind !== "section") return code;
+        const { shared_from, primary_section } = input.value;
+        if (primary_section) {
+            const primary = {kind: "section", key: primary_section} as const;
+            const target = draft ? draft.value(primary, this.lookup) : this.lookup(primary);
+            return target?.kind === "section" ? target.value.shared_from ?? primary_section : primary_section;
+        }
+        return shared_from ?? code;
+    }
+
     reviewMove(edit: PlacementEdit): PlacementReview {
         this.abort.signal.throwIfAborted();
         this.draft?.requireOpen();
@@ -385,7 +424,7 @@ class ClientSession implements Session {
             ? encode_commit(this.draft.term, new Uint8Array([1]), this.draft.changes()) : undefined;
         let edits: readonly PlacementEdit[];
         try {
-            edits = JSON.parse(this.cache.propose_move(edit.section, edit.slot ?? undefined, edit.room ?? undefined, draft)) as readonly PlacementEdit[];
+            edits = JSON.parse(this.cache.propose_move(this.activity(edit.section), edit.slot ?? undefined, edit.room ?? undefined, draft)) as readonly PlacementEdit[];
         } catch (error) {
             return { root: this.publishedRoot, edits: [structuredClone(edit)], decision: { status: "invalid", message: String(error) } };
         }
@@ -399,6 +438,7 @@ class ClientSession implements Session {
     ): PlacementReview {
         this.abort.signal.throwIfAborted();
         const original = this.draft;
+        edits = edits.map(edit => ({...edit, section: this.activity(edit.section)}));
         const draft = (original ?? new Draft("batch", this.term())).withPlacement(edits, this.assignment, initialize);
         const request = encode_commit(draft.term, new Uint8Array([1]), draft.changes());
         const decision = this.previewCommit(request, options?.forSolve ?? false);
@@ -448,7 +488,7 @@ class ClientSession implements Session {
         };
         const draftBytes = encode_commit(this.term(), crypto.getRandomValues(new Uint8Array(16)),
             request.source === "draft" ? draft!.changes() : "[]");
-        const bytes = this.cache.encode_start_solve(draftBytes, request.worker, [...(request.sections ?? [])],
+        const bytes = this.cache.encode_start_solve(draftBytes, request.worker, (request.sections ?? []).map(key => this.activity(key, request.source === "draft" ? draft : null)),
             request.personal ?? false, JSON.stringify({
                 engine: request.settings.engine, improve: request.settings.improve ?? false,
                 dfs_depth: request.settings.dfsDepth ?? 0,

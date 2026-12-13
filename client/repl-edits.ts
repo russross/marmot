@@ -103,7 +103,16 @@ const fields: Record<InputKind, Record<string, Field>> = {
         enrollment_classification: optionalText, delivery_method: optionalText, required_course: optionalBoolean,
         rotation_details: names, rotation_hiatus: optionalBoolean },
     section: { course: text, department: text, faculty: names, rooms: names, slots: names, room_tags: names,
-        slot_tags: names, primary_section: optionalText, supplemental_for: optionalText, requires_room: boolean,
+        slot_tags: names, primary_section: optionalText, meeting_of: optionalText, shared_from: optionalText, requires_room: boolean,
+        counts_toward_contact: optionalBoolean, participates_in_curriculum: optionalBoolean,
+        attending_faculty: { usage: "inherit|name[,name...]|-", parse: values =>
+            values.length === 1 && values[0] === "inherit" ? null : { names: list(values) } },
+        overlaps: { usage: "faculty|other meeting|reason ...|-", parse: values =>
+            values.length === 1 && values[0] === "-" ? [] : values.map(item => {
+                const [faculty, other, reason, extra] = item.split("|");
+                if (!faculty || !other || !reason || extra !== undefined) throw new Error("Expected faculty|other meeting|reason.");
+                return {faculty, other, reason};
+            }) },
         contact_hours: optionalNumber, schedule_type: optionalText, enrollment_classification: optionalText, delivery_method: optionalText,
         unscheduled: boolean, credit_hours: optionalNumber, campus: optionalText, workload_credits: optionalNumber,
         seats_capacity: optionalCount, waitlist_capacity: optionalCount },

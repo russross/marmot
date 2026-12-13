@@ -45,7 +45,7 @@ function checkOfferings(data: Dataset, emit: Emit) {
     const sections = data.values("section");
     const courses = data.values("course");
     const season = data.values("term")[0]?.name.split(" ")[0].toLowerCase();
-    const offered = new Set(sections.filter(s => !s.supplemental_for).map(s => s.course));
+    const offered = new Set(sections.filter(s => !s.meeting_of).map(s => s.course));
     for (const course of courses) {
         if (!offered.has(course.code) && course.rotations.some(r => r.toLowerCase() === season)) {
             emit("course.missing_offering", 50, ref("course", course.code), `${course.code} has no ${season} section.`);
@@ -58,7 +58,7 @@ function checkWorkloads(data: Dataset, emit: Emit) {
     const courses = new Map(data.values("course").map(c => [c.code, c]));
     const loads = new Map<string, { known: number; incomplete: boolean; sections: LintRef[] }>();
     for (const s of sections) {
-        if (s.primary_section || s.supplemental_for) continue;
+        if (s.primary_section || s.meeting_of) continue;
         const workload = s.workload_credits ?? courses.get(s.course)?.workload_credits;
         const teachers = new Set(s.faculty);
         for (const name of teachers) {
@@ -105,22 +105,26 @@ function checkPreferences(data: Dataset, emit: Emit) {
             const prepared = effective.get(p.faculty)?.[i];
             const active = prepared?.effective_priority != null;
             if (r.kind === 7 && active && r.slot) {
-                for (const d of domains.values()) if (d.faculty.includes(p.faculty)) penalize(d.code, [r.slot]);
+                for (const d of domains.values()) if (d.faculty.includes(p.faculty) && !d.overlaps.some(e => e.faculty === p.faculty)) penalize(d.code, [r.slot]);
             }
             let unmatched = false;
             if (r.section && (r.kind === 8 || r.kind === 9)) {
-                const code = raw.get(r.section)?.primary_section ?? r.section;
-                const d = domains.get(code);
+                const selector = r.section.replace(/\.1$/, "");
+                const code = raw.get(selector)?.primary_section ?? selector;
+                const selected = prepared?.meetings ?? [code];
                 const rooms = r.kind === 8;
                 for (const tag of r.targets) {
                     const members = (rooms ? roomTags : slotTags).get(tag) ?? [];
-                    const matches = members.filter(m => (rooms ? d?.rooms : d?.slots)?.includes(m));
+                    const matches = selected.filter(name => {
+                        const d = domains.get(name);
+                        return members.some(m => (rooms ? d?.rooms : d?.slots)?.includes(m));
+                    });
                     if (!matches.length) {
                         unmatched = true;
                         emit("preference.unmatched_target", 30, section(code),
                             `${p.faculty}'s preference for ${r.section} matches no eligible ${rooms ? "room" : "time"} in ${tag}.`,
                             [ref("faculty", p.faculty), ref(rooms ? "room_tag" : "slot_tag", tag)], JSON.stringify([p.faculty, i, tag]));
-                    } else if (!rooms && active) penalize(code, matches);
+                    } else if (!rooms && active) for (const name of matches) penalize(name, members);
                 }
             }
             if (prepared && !active && !unmatched && !deferred.has(p.faculty)) {
@@ -148,10 +152,34 @@ function checkContactTime(data: Dataset, emit: Emit) {
     const domains = new Map(data.values("section", true).map(s => [s.code, s]));
     const slots = new Map(data.values("slot").map(s => [s.name, s]));
     const tagSlots = new Map(data.values("slot_tag").map(t => [t.name, new Set(t.slots)]));
+    const children = new Map<string, typeof sections>();
+    for (const s of sections) {
+        if (s.meeting_of) {
+            const group = children.get(s.meeting_of) ?? [];
+            group.push(s);
+            children.set(s.meeting_of, group);
+        }
+        for (const e of s.overlaps) emit("section.faculty_overlap", 50, section(s.code),
+            `${e.faculty} may overlap ${s.code} with ${e.other} and ignores ${s.code} for preferences. ${e.reason}`,
+            [ref("faculty", e.faculty), section(e.other)], JSON.stringify([e.faculty, e.other]));
+    }
+    const unplaced = new Set(data.values("placement_score", true)[0]?.unplaced);
+    const raw = new Map(sections.map(s => [s.code,s]));
+    const capacity = new Map(data.values("room").map(r => [r.name, r.capacity]));
+    for (const domain of domains.values()) {
+        const members = domain.listings.filter(code => !raw.get(code)?.primary_section);
+        if (members.length < 2) continue;
+        const seats = members.reduce((n, code) => n + (raw.get(code)?.seats_capacity ?? 0), 0);
+        for (const room of domain.rooms) {
+            const limit = capacity.get(room);
+            if (limit != null && seats > limit) emit("section.shared_capacity", 65, section(domain.code),
+                `${members.join(", ")} total ${seats} seats. ${room} has ${limit}.`, [ref("room", room), ...members.map(section)], room);
+        }
+    }
     for (const s of sections) {
         const c = courses.get(s.course);
         const d = sectionDetails(s, c);
-        if (!s.supplemental_for) {
+        if (!s.meeting_of) {
             const review = (field: string, value: number | string | null, baseline: number | string | null | undefined, upper = baseline) => {
                 const choice = baseline !== upper || baseline === "in_person_and_online";
                 if (value == null) {
@@ -175,10 +203,16 @@ function checkContactTime(data: Dataset, emit: Emit) {
             review("delivery_method", s.delivery_method, c?.delivery_method);
         }
         if (s.primary_section) continue;
+        const group = [s, ...children.get(s.code) ?? []];
+        const owners = group.map(m => m.shared_from ?? m.code);
+        if (group.length > 1 && owners.some(k => unplaced.has(k))) {
+            const missing = owners.filter(k => unplaced.has(k));
+            emit("section.incomplete", 80, section(s.code), `${s.code} needs placement of ${missing.join(", ")}.`, missing.map(section));
+        }
         const expected = d.minutes;
         // Check authored breadth before faculty availability narrows the prepared domain.
         const preferred = Object.values(d.tags).flat();
-        if (!s.unscheduled && preferred.length) {
+        if (!s.unscheduled && !s.shared_from && !group.slice(1).some(m => m.counts_toward_contact !== false) && preferred.length) {
             const selected = new Set(s.slots);
             for (const tag of s.slot_tags) for (const name of tagSlots.get(tag) ?? []) selected.add(name);
             const names = [...selected];
@@ -197,14 +231,24 @@ function checkContactTime(data: Dataset, emit: Emit) {
                     : `${s.code} uses times outside the standard patterns. Check the exception.`);
             }
         }
-        const groups = new Map<number, LintRef[]>();
-        for (const name of domains.get(s.code)?.slots ?? []) {
-            const slot = slots.get(name);
-            if (!slot) continue;
-            const minutes = slot.duration * slot.days.toString(2).replaceAll("0", "").length;
-            const group = groups.get(minutes) ?? [];
-            group.push(ref("slot", name));
-            groups.set(minutes, group);
+        // Accumulate distinct weekly totals without enumerating slot combinations.
+        const counted = s.meeting_of ? [s] : group.filter(m => m.counts_toward_contact !== false);
+        let groups = new Map<number, LintRef[]>([[0, []]]);
+        for (const member of counted) {
+            const options = new Map<number, LintRef[]>();
+            for (const name of domains.get(member.shared_from ?? member.code)?.slots ?? []) {
+                const slot = slots.get(name);
+                if (!slot) continue;
+                const minutes = slot.duration * slot.days.toString(2).replaceAll("0", "").length;
+                const refs = options.get(minutes) ?? [];
+                refs.push(ref("slot", name));
+                options.set(minutes, refs);
+            }
+            const sums = new Map<number, LintRef[]>();
+            for (const [total, previous] of groups) for (const [minutes, refs] of options) {
+                sums.set(total + minutes, [...previous, ...refs]);
+            }
+            groups = sums;
         }
         if (groups.size > 1) {
             const values = [...groups.keys()].sort((a,b) => a-b).join(", ");

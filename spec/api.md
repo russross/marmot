@@ -58,7 +58,7 @@ Inspection scopes
 *   **College** includes all term records represented by the inspection kinds.
 *   **Department** includes its courses, sections, faculty, programs, and their owned conflict sets.
 *   **Program** includes its conflict sets and the courses and sections those sets name, including referenced records in other departments. A course selector includes all its sections. A section selector includes that section and its course. Faculty teaching the resulting sections are available in this view.
-*   **Faculty** includes that person, their assigned sections and the courses of those sections. Shared cross-listed and supplemental meetings follow their teaching relationships.
+*   **Faculty** includes that person, their assigned sections and the courses of those sections. Additional and shared meetings follow teaching and attendance relationships.
 *   All scopes include term metadata and the shared rooms, times, tags, and buildings directly used by visible records. Related summaries use the same scope as top-level rows. Prepared pair conflicts are visible within a scope when both sections are present.
 
 All scope descriptors are selectable, and the session holds the complete dataset. The selected view does not authorize edits.
@@ -109,6 +109,17 @@ Solver runs
 When the root and draft still match, a terminal candidate gets staged in the initiating session's draft and the terminal event reports `staged: true`. If the context changed, review the candidate's edits with `reviewPlacement` before staging. Pass `true` for the second argument when creating the first placement. Use the ordinary draft controls to inspect, alter, discard or commit the staged result.
 
 
+### Partial SAT candidates
+
+When the entire selected set cannot fit, SAT automatically searches for the largest feasible subset. Progress may show phase `coverage`. Use the terminal `SolveStatus.coverage` field to identify a partial candidate, including when phase is `complete`. It is null on ordinary runs and when the observer cannot receive the candidate. A short run may skip visible progress events.
+
+*   `total` and `placed` count physical meetings across the whole timetable. Show the maximum as proven only when `optimal` is true. An interrupted run may still return an admissible checkpoint. The solver evaluates the full score but optimizes only coverage. Another candidate can omit different meetings.
+*   `fixed_absences` lists the section key and reason for each already fixed omission, including empty domains and scope restrictions. These do not enter the optimized omission count.
+*   `omissions` gives each omitted movable `section`, any `restricted_rooms`, and grouped `trials`. Counts satisfy `placed + fixed_absences.length + omissions.length === total`.
+*   Each trial lists equivalent `options` with a slot and nullable room. Each `displaced` item supplies the affected section, its candidate slot and room, whether it is fixed and all applicable reasons. `required_matches` gives each violated exact-time rule by source and target keys. The trials are independent previews against this candidate. No displacement from a trial is staged.
+*   Use the captured draft's meeting names to show the report. Candidate edits follow ordinary rename handling. Keep the coverage notice with the draft and review changes to existing placements before saving. Scope, score and authorization checks apply as usual.
+
+
 Account authority
 -----------------
 
@@ -132,6 +143,20 @@ Review `section.override` for conflicts with catalog values and `section.clarifi
 Review `section.contact_time` for weekly minute mismatches and `section.mixed_contact_times` for different weekly totals in the prepared domain. Authored selectors can trigger `section.narrow_slot_tag` for a strict subset of a standard tag, `section.mixed_slot_patterns` for incompatible alternatives and `section.nonstandard_slot_tag` for other nonstandard selections. These findings are advisory.
 
 An authored preference remains editable when it cannot apply to the current timetable. Inspection marks requests with no effective priority as inactive. Show `preference.inactive` with the faculty member, request position and description. A target with no eligible members uses the more specific `preference.unmatched_target`. When balancing is deferred, show the faculty diagnostic instead of one inactive finding per request.
+
+
+Multiple meetings
+-----------------
+
+`summary().sections` counts registrations, including whole-section aliases. The unplaced count and placement edits refer to physical meetings. Keep the first meeting on the ordinary section input. For a split section display its first meeting as `CS 2810-01.1` and address its input as `CS 2810-01`. Use `editInput` to add a section record for `CS 2810-01.2` with `meeting_of: "CS 2810-01"`, matching `department` and `course`, and its own room and time selectors. Leave the roster and registration fields on the base. Numbers need not be consecutive. Rename the base to rename its meetings.
+
+*   Set `attending_faculty` to null to inherit the listing roster, or to `{names: [...]}` for explicit attendees. An empty array frees the entire roster for that meeting. Workload remains on the registration.
+*   Set `counts_toward_contact` and `participates_in_curriculum` independently. Both default to true. Weekly contact lints sum included meetings. Extra meetings with contact hours can also have their own bell rule.
+*   Spread `supplementalInstruction(parent)` into the additional meeting's fields, then supply its room and time choices. Pass the base section value from `readInput`. The preset selects a one-hour SI rule, no attendees, no contact contribution and full curriculum participation. Each setting remains editable.
+*   Set `shared_from` to another physical meeting's key and leave local eligibility, attendance and overlap settings empty. Set explicit attendance on the owner when rosters differ. Use `primary_section` for a whole-section alias. Inspect participating listings before moving the owner.
+*   To waive one automatic faculty conflict, append `{faculty, other, reason}` to `overlaps` on the physical endpoint to omit from that instructor's preferences. Use the other owner's key. Both meetings must have that attendee. This applies at every eligible time, even after the meetings move apart. Room, sibling, other instructor and curriculum rules remain in force. Display `section.faculty_overlap` and `section.incomplete` in review.
+
+Placement review, moves and explicit solve selections resolve first-meeting and shared references to the physical owner. Include each desired meeting in a solve selection. Use a numbered selector for a matching-pattern request or anti-conflict source on a split section. A bare section in room or time avoidance or an anti-conflict target selects all applicable meetings. Curriculum groups take base codes.
 
 
 Course catalog metadata

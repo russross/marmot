@@ -1,9 +1,9 @@
 Input data graph
 ================
 
-A database contains one term. The identity of a listing is its section code. The identity of the meeting shared by cross-listings is its primary section code. A faculty member's assignment view and the instructor list on a section edit the same roster. Catalog identity, teaching responsibility, department affiliation, and curriculum interest are independent relationships. Each program and faculty profile must reference a department in the resulting input graph. Each course references its department, and catalog entries for its prerequisites and corequisites. Each section references a catalog course and a department. A conflict group belongs to a program in its department and includes groups from that same program. Curriculum course and section selectors reference catalog entries and listings in the resulting graph. Renames preserve those references.
+A database contains one term. The identity of a listing is its section code. Each physical meeting has one owner key, even when several listings attend. A faculty member's assignment view and the instructor list on a section edit the same roster. Catalog identity, teaching responsibility, department affiliation, and curriculum interest are independent relationships. Each program and faculty profile must reference a department in the resulting input graph. Each course references its department, and catalog entries for its prerequisites and corequisites. Each section references a catalog course and a department. A conflict group belongs to a program in its department and includes groups from that same program. Curriculum course and section selectors reference catalog entries and listings in the resulting graph. Renames preserve those references.
 
-For a numeric section identifier, a trailing uppercase `A` or `B` denotes the first or second half of the term. All other section codes denote full-term meetings. The suffix stays in the natural key. Preparation derives the block, and a rename can change it. A cross-list shares its primary's block, and an SI meeting inherits its parent's block.
+For a numeric section identifier, a trailing uppercase `A` or `B` denotes the first or second half of the term. All other section codes denote full-term meetings. The suffix stays in the natural key. Preparation derives the block, and a rename can change it. A cross-list shares its primary's block, and each numbered meeting inherits its listing's block.
 
 RPC record layouts
 ------------------
@@ -21,8 +21,8 @@ Each row is a variant of `marmot.sync.v1.Record.value`. Names in parentheses are
 | RoomTag, SlotTag | name, [rooms] or [slots] |
 | Faculty | name, department, employee_number?, phone?, minimum_workload_credits?, maximum_workload_credits? |
 | FacultyAvailability (one per faculty) | faculty, [windows], [blocked_slots]. Each window has days, start, end. |
-| FacultyPreferenceList (one per faculty) | faculty, days, [requests]. Each request has kind, section?, slot?, other_faculty?, minutes?, [targets]. The effective_priority field belongs to preparation. |
-| Section | code, department, course, [rooms], [slots], [faculty], requires_room, [room_tags], [slot_tags], primary_section?, supplemental_for?, unscheduled, credit_hours?, [room_penalties] (prepared), workload_credits?, seats_capacity?, waitlist_capacity?, campus?, contact_hours?, schedule_type?, enrollment_classification?, delivery_method? |
+| FacultyPreferenceList (one per faculty) | faculty, days, [requests]. Each request has kind, section?, slot?, other_faculty?, minutes?, [targets]. Preparation supplies effective_priority? and [meetings]. |
+| Section | code, department, course, [rooms], [slots], [faculty], requires_room, [room_tags], [slot_tags], primary_section?, meeting_of?, unscheduled, credit_hours?, [room_penalties] (prepared), workload_credits?, seats_capacity?, waitlist_capacity?, campus?, contact_hours?, schedule_type?, enrollment_classification?, delivery_method?, shared_from?, attending_faculty? ([names]), counts_toward_contact?, participates_in_curriculum?, [overlaps] (faculty, other, reason), [listings] (prepared) |
 | ConflictGroup | department, program, name (together the key), priority, [courses], [sections], [includes], reduction? |
 | AntiConflict (one per source section) | section, priority, [courses], [sections] |
 | Placement, Assignment | Singleton presence marker with no fields. Each assignment contains section, slot, room?. Absence of an assignment for an existing activity means unplaced. |
@@ -34,7 +34,7 @@ Editable facets
 
 Faculty profile, affiliation, workload range, hard availability, teaching roster, and ordered preference list have distinct edit meanings. A roster edit acts on its section. Separate a section's registration details, delivery and workload, room eligibility, time eligibility, listing links and actual placement. A preference referencing a section belongs to the faculty list. Course catalog details, offering rotations and section-count overrides, facility definitions and named group memberships can have different editors. Each program conflict group and each anti-conflict rule owns its complete membership. Administrative grants and delegated controls are defined in [Authorization](authorization.md).
 
-The RPC currently compares a whole Faculty or Section value. A logical permission boundary can be narrower. A rename updates the addressed natural key and references atomically. The current seeder creates related objects together and leaves placement absent. The planned term import can supply an initial reference placement as part of the same group.
+The RPC currently compares a whole Faculty or Section value. A logical permission boundary can be narrower. A rename updates the addressed natural key and references atomically. The term importer creates related objects together and applies reviewed assignments in a second transaction.
 
 Authoring conventions and preference payloads
 ---------------------------------------------
@@ -55,6 +55,24 @@ The representative day mask belongs to the ordered list. Position zero gives sta
 Course credits and faculty workload bounds require finite, nonnegative values and ordered bounds when both are supplied. Registration seat and waitlist capacities belong to the listing. Shared configuration changes, such as altering a named tag, reprepare all consumers of that tag.
 
 Section credit_hours, workload_credits, contact_hours, schedule_type, enrollment_classification and delivery_method are nullable refinements. A supplied value, including zero, wins. Otherwise inherit the corresponding course field. Equal known credit and weekly contact-hour bounds give a single value. Other bounds require a choice. A course allowing both in-person and online delivery requires a section choice. Section workload is the total for the whole teaching roster. Preserve missing values without estimating one field from another.
+
+
+Multiple meetings per section
+-----------------------------
+
+Keep a registration listing's identity when adding independently placed meetings. Single-meeting interactions remain unchanged. Number the section's meetings starting at 1 and allow direct references to a physical meeting shared with another section. A whole-section alias shares the complete set. Each distinct physical meeting has one placement. Derive the term block from the section. Distinct meetings of the same offering always hard conflict with one another.
+
+The listing record owns the first meeting inline. Reserve a final dot and digits. Store further meetings as Section records named `BASE.N` with `meeting_of: BASE` and a decimal number from 2 through 4294967295 without leading zeroes. Allow gaps. Copy the listing's course and department. Keep registration fields and the teaching roster on the listing. Optional contact hours and schedule type on an extra meeting describe its own bell rule. A listing rename carries its meetings and all references with it.
+
+Use `shared_from` to refer directly to another physical owner in the same block. A reference has no room, time, attendance or overlap settings of its own. Require explicit attendance on the owner when teaching rosters differ. Reject chains and duplicate participation. A whole-section alias uses `primary_section` and inherits every meeting of that primary.
+
+Use the bare code for the first physical owner and `.1` for an explicit first selector. A bare listing selects the complete offering in curriculum groups, anti-conflict targets and section avoidance. Conflict groups take listing keys only. Require one meeting per anti-conflict source and per matching-pattern target.
+
+Keep workload and teaching assignments on the section. A physical meeting inherits attending faculty or specifies an explicit list, which may be empty. Each section's meeting reference independently controls inclusion in contact minutes and curriculum conflicts. Both default to true. Keep actual room and time requirements independent of those settings.
+
+Presets supply editable values. The SI preset sets empty faculty attendance, excludes minutes from the section's contact total, applies the one-hour SI bell rule and includes the meeting in curriculum conflicts. Students qualify for the SI section and are expected to attend. Its extra meeting adds no registration choice. Preserve distinct sections when they share a lecture and have different supplementary meetings.
+
+Allow a faculty-specific exception to the automatic conflict between two physical meetings at any eligible time. Attach an overlap entry with the attending faculty member, other physical key and nonblank reason to the endpoint excluded from that instructor's preference roster. Require both meetings to have that attendee. Reject duplicate unordered pairs per faculty. The exclusion lasts for the life of the exception, including when the two meetings move apart. Preserve all independent constraints. See the [meeting design](../doc/meeting-design.md) for preparation, scoring and implementation details.
 
 
 Course catalog metadata

@@ -119,7 +119,9 @@ impl SolverSnapshot {
         for section in sections.values() {
             let teachers: Vec<_> = section.faculty.iter().map(|name| faculty_index[name.as_str()]).collect();
             for &teacher in &teachers {
-                faculty[teacher].sections.push(runtime_sections.len());
+                if !section.overlaps.iter().any(|e| e.faculty == faculty[teacher].name) {
+                    faculty[teacher].sections.push(runtime_sections.len());
+                }
             }
             let rooms = section
                 .rooms
@@ -169,6 +171,22 @@ impl SolverSnapshot {
         let section_index = index(sections.keys().map(String::as_str));
         let mut criteria = Vec::new();
         for conflict in conflicts {
+            if !conflict.first_meetings.is_empty() || !conflict.second_meetings.is_empty() {
+                let resolve = |keys: Vec<String>| {
+                    keys.into_iter()
+                        .map(|key| section_index.get(key.as_str()).copied().ok_or("unknown conflict meeting"))
+                        .collect::<Result<Vec<_>, _>>()
+                };
+                if conflict.first_meetings.is_empty() || conflict.second_meetings.is_empty() || conflict.priority == 0 {
+                    return Err("invalid offering conflict".into());
+                }
+                criteria.push(crate::score::Criterion::OfferingConflict {
+                    priority: u8::try_from(conflict.priority)?,
+                    first: resolve(conflict.first_meetings)?,
+                    second: resolve(conflict.second_meetings)?,
+                });
+                continue;
+            }
             let first = *section_index.get(conflict.first.as_str()).ok_or("unknown first conflict section")?;
             let second = *section_index.get(conflict.second.as_str()).ok_or("unknown second conflict section")?;
             if conflict.priority == 0 {
@@ -225,7 +243,7 @@ impl SolverSnapshot {
             time_slots,
             faculty,
             section_blocks: Input::derive_section_blocks(
-                sections.values().map(|section| section.supplemental_for.as_deref().unwrap_or(&section.code)),
+                sections.values().map(|section| section.meeting_of.as_deref().unwrap_or(&section.code)),
             ),
             sections: runtime_sections,
             criteria,
@@ -322,16 +340,12 @@ pub(crate) fn write_viewer(
 
     let schedule = source.active_schedule()?;
     let input = &source.input;
-    let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for leaf in snapshot
-        .leaves
-        .iter()
-        .filter(|leaf| leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|key| key == b"section")))
-    {
-        if let Some(Value::Section(section)) = Record::decode(leaf.value.as_slice())?.value
-            && let Some(primary) = section.primary_section
+    let mut listings = BTreeMap::new();
+    for leaf in &snapshot.leaves {
+        if leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|key| key == b"prepared_section"))
+            && let Some(Value::Section(activity)) = Record::decode(leaf.value.as_slice())?.value
         {
-            aliases.entry(primary).or_default().push(section.code);
+            listings.insert(activity.code, activity.listings);
         }
     }
 
@@ -363,8 +377,11 @@ pub(crate) fn write_viewer(
                 slot.duration.minutes,
             );
             let room = &input.rooms[placement.room?].name;
-            let names: Vec<_> =
-                std::iter::once(&section.name).chain(aliases.get(&section.name).into_iter().flatten()).collect();
+            let names: Vec<_> = std::iter::once(&section.name)
+                .chain(listings.get(&section.name).into_iter().flatten().filter(|name| {
+                    **name != section.name && Some(name.as_str()) != section.name.rsplit_once('.').map(|(base, _)| base)
+                }))
+                .collect();
             let prefixes: BTreeSet<_> =
                 names.iter().map(|name| name.split_whitespace().next().unwrap_or(name)).collect();
             let instructors: Vec<_> = section.faculty.iter().map(|&index| &input.faculty[index].name).collect();

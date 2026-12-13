@@ -1,5 +1,5 @@
 //! Authorize explicit edits and effects on effective placements and room domains.
-use super::{Change, CommitError, Records};
+use super::{Change, CommitError, Records, shared_participants};
 use super::{Rename, decode, invalid, prepare, published_score};
 use crate::authorization::{
     Action, GrantBook, GrantScope, RecordResource, changed_facets, record_key, record_resource, scope_resource,
@@ -67,8 +67,13 @@ impl CommitAuthority<'_> {
             }
             let sections = base.iter().filter_map(|(key, bytes)| {
                 if key.starts_with(b"section/")
-                    && let Ok(Value::Section(section)) = decode(bytes)
+                    && let Ok(Value::Section(mut section)) = decode(bytes)
                 {
+                    if let Some(parent) = &section.meeting_of {
+                        let record = base.get(format!("section/{parent}").as_bytes())?;
+                        let Value::Section(listing) = decode(record).ok()? else { return None };
+                        section.faculty = listing.faculty;
+                    }
                     Some(section)
                 } else {
                     None
@@ -93,6 +98,7 @@ impl CommitAuthority<'_> {
         let renamed: BTreeMap<_, _> = renames.iter().map(|(old, new)| (old.as_bytes(), new.as_bytes())).collect();
         let destinations: BTreeSet<_> = renamed.values().copied().collect();
         let mut personal = false;
+        let participants = if self.college_admin { BTreeMap::new() } else { shared_participants(next)? };
         for change in changes {
             let key = change.key.as_slice();
             if destinations.contains(key) {
@@ -134,6 +140,21 @@ impl CommitAuthority<'_> {
                 {
                     personal |= self.check_facet(base, action, resource)?;
                 }
+                if let Some(Value::Section(s)) = &after_final
+                    && let Some(linked) = participants.get(&s.code)
+                    && matches!(
+                        action,
+                        Action::SectionRoomOptions
+                            | Action::SectionTimeOptions
+                            | Action::SectionRoster
+                            | Action::SectionListings
+                    )
+                {
+                    for member in linked {
+                        let target = self.target(next, format!("section/{member}"))?;
+                        self.check(action, &prior_resource(target, renames, implicit_renames))?;
+                    }
+                }
                 if action == Action::SectionRoomOptions && !self.college_admin {
                     let old_rooms = specified_rooms(base, before.as_ref())?;
                     for room in specified_rooms(next, after_final.as_ref())? {
@@ -167,11 +188,8 @@ impl CommitAuthority<'_> {
                     continue;
                 }
                 let section = change.key.strip_prefix(b"assignment/").ok_or(CommitError::Forbidden)?;
-                let mut key = b"section/".to_vec();
-                key.extend_from_slice(section);
-                if !matches!(base.get(&key).map(|value| decode(value)).transpose()?,
-                    Some(Value::Section(section)) if section.faculty.iter().any(|faculty| faculty == self.actor))
-                {
+                let code = std::str::from_utf8(section).map_err(|_| invalid("invalid assignment key"))?;
+                if !self.target(base, format!("assignment/{code}"))?.instructors.iter().any(|f| f == self.actor) {
                     return Err(CommitError::Forbidden);
                 }
             }
@@ -289,6 +307,8 @@ impl CommitAuthority<'_> {
                 old_to_new.insert(old, new);
             }
         }
+        let previous_members = shared_participants(base)?;
+        let members = shared_participants(records)?;
         let mut old_effective = BTreeMap::new();
         for (code, assignment) in old.assignments.iter().filter(|(code, _)| !old.invalid_assignments.contains(*code)) {
             let mut assignment = assignment.clone();
@@ -315,6 +335,14 @@ impl CommitAuthority<'_> {
                 continue;
             }
             if let Some((source, _)) = before {
+                for member in previous_members.get(source.as_str()).into_iter().flatten() {
+                    let resource = self.target(base, format!("assignment/{member}"))?;
+                    if personal {
+                        self.check_placement(&resource)?;
+                    } else {
+                        self.check(Action::Placement, &resource)?;
+                    }
+                }
                 let target = self.target(base, format!("assignment/{source}"))?;
                 if personal {
                     self.check_placement(&target)?;
@@ -323,6 +351,15 @@ impl CommitAuthority<'_> {
                 }
             }
             if let Some(after) = after {
+                for member in members.get(code.as_str()).into_iter().flatten() {
+                    let resource =
+                        prior_resource(self.target(records, format!("assignment/{member}"))?, policy_renames, &[]);
+                    if personal {
+                        self.check_placement(&resource)?;
+                    } else {
+                        self.check(Action::Placement, &resource)?;
+                    }
+                }
                 let target = prior_resource(self.target(records, format!("assignment/{code}"))?, policy_renames, &[]);
                 if personal {
                     self.check_placement(&target)?;
@@ -424,7 +461,11 @@ fn check_listing_targets(
     implicit: &[(String, String)],
 ) -> Result<(), CommitError> {
     if let Some(Value::Section(section)) = value {
-        for primary in [&section.primary_section, &section.supplemental_for].into_iter().flatten() {
+        for primary in [&section.primary_section, &section.meeting_of, &section.shared_from]
+            .into_iter()
+            .flatten()
+            .chain(section.overlaps.iter().map(|e| &e.other))
+        {
             let resource = authority.target(records, format!("section/{primary}"))?;
             authority.check(Action::SectionListings, &prior_resource(resource, explicit, implicit))?;
         }

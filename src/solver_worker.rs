@@ -1,13 +1,17 @@
 //! Native solver attachment and isolated job supervision.
+mod coverage;
 use crate::options::{MinimumHallpasses, SatOpts};
 use crate::prepared_input::{Error, SolverSnapshot};
-use crate::sat_solver::{PlacementPins, RestrictedRooms, SatControl, SatProbe, generate_observed_schedule};
+use crate::sat_solver::{
+    HardInfeasible, PlacementPins, RestrictedRooms, SatControl, SatProbe, generate_observed_schedule, maximize_coverage,
+};
 use crate::score::check_personal_placement;
 use crate::solver::Schedule;
 use crate::wire::solver_runs_client::SolverRunsClient;
 use crate::wire::worker_command::Command;
 use crate::wire::worker_event::Event;
 use crate::wire::{Empty, ProposedPlacement, Snapshot, SolveJob, SolvePreview, SolveStatus, SolverWorker, WorkerEvent};
+use coverage::diagnose;
 use prost::Message;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -191,7 +195,9 @@ async fn supervise(
     outcome.memory_bytes = resident;
     outcome.phase = stop.map_or_else(
         || {
-            if exit.success() {
+            if outcome.phase == "rejected" {
+                "rejected".into()
+            } else if exit.success() {
                 "complete".into()
             } else if outcome.phase == "infeasible" {
                 "infeasible".into()
@@ -365,7 +371,7 @@ fn run_job(path: &Path) -> Result<(), Error> {
                 };
                 let _ = write_status(path, "probe", &status);
             };
-            generate_observed_schedule(
+            let normal = generate_observed_schedule(
                 &config,
                 &source.input,
                 &pins,
@@ -384,7 +390,39 @@ fn run_job(path: &Path) -> Result<(), Error> {
                     write_status(path, "checkpoint", &report).map_err(|error| error.to_string().into())
                 },
             )
-            .map(|_| ())
+            .map(|_| ());
+            if normal.as_ref().is_err_and(|e| e.is::<HardInfeasible>()) && !stop.load(Ordering::Relaxed) {
+                report.phase = "coverage".into();
+                report.detail = "A complete timetable is impossible. Finding the most meetings that fit.".into();
+                write_status(path, "checkpoint", &report)?;
+                maximize_coverage(&config, &source.input, &pins, &restricted, &stop, &probe, |schedule, optimal| {
+                    if !acceptable(schedule) || (settings.improve && schedule.score > start.score) {
+                        if optimal {
+                            report.detail =
+                                "The maximum-coverage timetable failed the score or improvement checks.".into();
+                            if report.candidate.is_none() {
+                                report.phase = "rejected".into();
+                            }
+                            write_status(path, "checkpoint", &report).map_err(|e| e.to_string())?;
+                        }
+                        return Ok(());
+                    }
+                    let coverage = diagnose(&source.input, schedule, &pins, optimal);
+                    report.detail = format!(
+                        "{} of {} meetings placed. {} Curriculum and faculty preferences were not optimized.",
+                        coverage.placed,
+                        coverage.total,
+                        if optimal { "Maximum coverage proven." } else { "Coverage may improve." }
+                    );
+                    report.coverage = Some(coverage);
+                    save(schedule, &mut report)?;
+                    // A final unsatisfiable probe can certify the last checkpoint
+                    // without changing its assignments or score.
+                    write_status(path, "checkpoint", &report).map_err(|e| e.to_string().into())
+                })
+            } else {
+                normal
+            }
         }
         "search" | "dfs" => {
             let fixed: Vec<_> = pins.keys().copied().collect();
@@ -433,7 +471,7 @@ fn run_job(path: &Path) -> Result<(), Error> {
     if let Err(error) = result
         && !stop.load(Ordering::Relaxed)
     {
-        report.phase = "infeasible".into();
+        report.phase = if error.is::<HardInfeasible>() { "infeasible" } else { "failed" }.into();
         report.detail = error.to_string();
         write_status(path, "checkpoint", &report)?;
         return Err(error.to_string().into());

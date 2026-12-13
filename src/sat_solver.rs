@@ -7,6 +7,8 @@ use super::score::*;
 use super::solver::*;
 use crate::options::{SatOpts, Search};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::error::Error;
+use std::fmt;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -40,6 +42,16 @@ pub(crate) struct SatControl<'a, 'filter> {
     pub filter: Option<&'filter mut CandidateFilter<'filter>>,
     pub probe: Option<&'a dyn Fn(SatProbe)>,
 }
+
+#[derive(Debug)]
+pub(crate) struct HardInfeasible;
+
+impl fmt::Display for HardInfeasible {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("No solution using only hard constraints")
+    }
+}
+impl Error for HardInfeasible {}
 
 struct SatRun<'a, 'filter> {
     config: &'a SatOpts,
@@ -374,7 +386,10 @@ fn solve_at_priority_level(
             Ok(None) => {
                 // quit early if we fail to handle hard constraints
                 if priority == 0 {
-                    return err("No solution using only hard constraints");
+                    if run.excluded.is_empty() {
+                        return Err(Box::new(HardInfeasible));
+                    }
+                    return err("No complete timetable passed the candidate acceptance checks");
                 }
 
                 // Once all hallpasses are allowed, a larger limit cannot change the result.
@@ -430,7 +445,10 @@ fn solve_binary(
             }
             None => {
                 if priority == 0 {
-                    return err("No solution using only hard constraints");
+                    if run.excluded.is_empty() {
+                        return Err(Box::new(HardInfeasible));
+                    }
+                    return err("No complete timetable passed the candidate acceptance checks");
                 }
                 if probe == upper {
                     return Ok(None);
@@ -472,10 +490,28 @@ pub(super) fn create_basic_variables(input: &Input, encoding: &mut Encoding) -> 
     Ok(())
 }
 
+// A single absence literal disables both requirements and prevents
+// an omitted meeting from occupying a time or a room.
+fn require_choice(encoding: &mut Encoding, choices: &[i32], absent: Option<&i32>) {
+    let mut clause = choices.to_vec();
+    if let Some(&absent) = absent {
+        clause.push(absent);
+        for &choice in choices {
+            encoding.add_clause(vec![-absent, -choice]);
+        }
+    }
+    encoding.add_clause(clause);
+}
+
 // Encode the basic constraints of the timetabling problem:
 // 1. Each section must be assigned exactly one time slot
 // 2. Each section must be assigned exactly one room (if it has available rooms)
-pub(super) fn encode_basic_constraints(input: &Input, encoding: &mut Encoding, pins: &PlacementPins) -> Result<()> {
+pub(super) fn encode_basic_constraints(
+    input: &Input,
+    encoding: &mut Encoding,
+    pins: &PlacementPins,
+    absences: &BTreeMap<usize, i32>,
+) -> Result<()> {
     // Group variables by section for easier processing
     let mut section_to_rooms: HashMap<usize, Vec<i32>> = HashMap::new();
     let mut section_to_times: HashMap<usize, Vec<i32>> = HashMap::new();
@@ -526,7 +562,7 @@ pub(super) fn encode_basic_constraints(input: &Input, encoding: &mut Encoding, p
         }
 
         // At least one room must be assigned
-        encoding.add_clause(room_vars.clone());
+        require_choice(encoding, &room_vars, absences.get(&section));
 
         // At most one room must be assigned
         encoding.pairwise_at_most_one(&room_vars);
@@ -542,7 +578,7 @@ pub(super) fn encode_basic_constraints(input: &Input, encoding: &mut Encoding, p
         }
 
         // At least one time slot must be assigned
-        encoding.add_clause(time_vars.clone());
+        require_choice(encoding, &time_vars, absences.get(&section));
 
         // At most one time slot must be assigned
         encoding.pairwise_at_most_one(&time_vars);
@@ -678,6 +714,65 @@ pub(super) fn encode_room_occupancy(input: &Input, encoding: &mut Encoding) {
             }
         }
     }
+}
+
+// The complete problem has already failed at priority zero. Search
+// increasing omission budgets, then close the gap to the smallest feasible
+// count. Only hard constraints participate, regardless of soft SAT hints.
+#[cfg(feature = "worker")]
+pub(crate) fn maximize_coverage(
+    config: &SatOpts,
+    input: &Input,
+    pins: &PlacementPins,
+    rooms: &RestrictedRooms,
+    stop: &AtomicBool,
+    probe: &dyn Fn(SatProbe),
+    mut checkpoint: impl FnMut(&mut Schedule, bool) -> Result<()>,
+) -> Result<()> {
+    let prepared = PreparedCnf::coverage(input, config, pins, rooms)?;
+    let count = prepared.hallpass_count(0);
+    let mut lower = 1;
+    let mut upper = count + 1;
+    let mut bound = 1;
+    let mut best = None;
+    while lower < upper {
+        if stop.load(Ordering::Relaxed) {
+            return err("Coverage interrupted");
+        }
+        let mut limit = Score::new();
+        limit.levels[0] = ScoreLevel::try_from(bound)?;
+        let encoding = prepared.instance(&limit, 0);
+        probe(SatProbe {
+            priority: 0,
+            hallpasses: limit.levels[0],
+            variables: encoding.last_var,
+            clauses: encoding.clauses.len(),
+        });
+        match encoding.solve_interruptible(config.kissat, Some(stop))? {
+            Some(model) => {
+                let mut schedule = decode_solution(input, &encoding, &model)?;
+                upper = schedule
+                    .placements
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, p)| {
+                        p.time_slot.is_none() && !pins.contains_key(i) && !input.sections[*i].time_slots.is_empty()
+                    })
+                    .count();
+                if upper < lower || upper > bound {
+                    return err("Inconsistent coverage model");
+                }
+                if upper > lower {
+                    checkpoint(&mut schedule, false)?;
+                }
+                best = Some(schedule);
+            }
+            None => lower = bound + 1,
+        }
+        bound = if best.is_some() { lower.midpoint(upper) } else { (bound * 2).min(count) };
+    }
+    let mut best = best.ok_or("No feasible partial placement with the current pins")?;
+    checkpoint(&mut best, true)
 }
 
 // Decode a SAT solution into a schedule.

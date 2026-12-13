@@ -4,7 +4,8 @@ use crate::authorization::{Action, GrantScope, scope_resource};
 use crate::prepared_input::{SolverSnapshot, objective_kind};
 use crate::store::{CommitError, accounts};
 use crate::transactions::{
-    CommitAuthority, SchedulingTransaction, apply_changes, decode, invalid, preview_commit, snapshot_records,
+    CommitAuthority, Records, SchedulingTransaction, apply_changes, decode, explain_coverage, invalid, preview_commit,
+    shared_participants, snapshot_records,
 };
 use crate::wire::record::Value;
 use crate::wire::solver_runs_server::SolverRuns;
@@ -65,6 +66,8 @@ struct Run {
 
 struct Review {
     base: Snapshot,
+    edited: Records,
+    unavailable: BTreeMap<String, String>,
     draft: CommitRequest,
     movable: BTreeSet<String>,
     renamed_sections: BTreeMap<String, String>,
@@ -132,6 +135,7 @@ impl SchedulingService {
             }
             Ok::<_, CommitError>(resource)
         };
+        let participants = shared_participants(&edited)?;
         let mut general = BTreeMap::new();
         let mut personal = BTreeMap::new();
         let requested: BTreeSet<_> = request.sections.iter().collect();
@@ -142,22 +146,39 @@ impl SchedulingService {
             if !requested.is_empty() && !requested.contains(&section.name) {
                 continue;
             }
-            let target = target(format!("assignment/{}", section.name))?;
-            let resource = target.in_term(&draft.term);
-            let on_roster = section.faculty.iter().any(|&faculty| source.input.faculty[faculty].name == owner);
-            let chain = |action| {
-                if admin {
-                    Ok(book.allows(owner, true, action, resource).map_err(invalid)?.then(BTreeSet::new))
+            let mut all = Some(BTreeSet::new());
+            let mut own = Some(BTreeSet::new());
+            for member in std::iter::once(&section.name).chain(participants.get(&section.name).into_iter().flatten()) {
+                let assignment = target(format!("assignment/{member}"))?;
+                let resource = assignment.in_term(&draft.term);
+                let on_roster = assignment.instructors.iter().any(|name| name == owner);
+                let chain = |action| {
+                    if admin {
+                        Ok(book.allows(owner, true, action, resource).map_err(invalid)?.then(BTreeSet::new))
+                    } else {
+                        book.issuers(owner, action, resource).map_err(invalid)
+                    }
+                };
+                let general_chain = chain(Action::Placement)?;
+                let personal_chain = if !on_roster {
+                    None
+                } else if general_chain.is_some() {
+                    general_chain.clone()
                 } else {
-                    book.issuers(owner, action, resource).map_err(invalid)
+                    chain(Action::PersonalPlacement)?
+                };
+                for (result, grant) in [(&mut all, general_chain), (&mut own, personal_chain)] {
+                    if let (Some(current), Some(grant)) = (result.as_mut(), grant) {
+                        current.extend(grant);
+                    } else {
+                        *result = None;
+                    }
                 }
-            };
-            if let Some(issuers) = chain(Action::Placement)? {
-                if on_roster {
-                    personal.insert(section.name.clone(), issuers.clone());
-                }
+            }
+            if let Some(issuers) = all {
                 general.insert(section.name.clone(), issuers);
-            } else if on_roster && let Some(issuers) = chain(Action::PersonalPlacement)? {
+            }
+            if let Some(issuers) = own {
                 personal.insert(section.name.clone(), issuers);
             }
         }
@@ -232,6 +253,23 @@ impl SchedulingService {
                 .map(|&count| i32::from(count))
                 .collect()
         };
+        let mut unavailable = BTreeMap::new();
+        for leaf in &evaluated.published.snapshot().leaves {
+            if leaf.path.as_ref().and_then(|p| p.keys.first()).is_some_and(|k| k == b"prepared_section")
+                && let Value::Section(section) = decode(&leaf.value)?
+                && selected.contains_key(&section.code)
+                && !movable.contains(&section.code)
+            {
+                let reason = if section.requires_room && section.rooms.is_empty() {
+                    "No eligible room"
+                } else if section.slots.is_empty() {
+                    "No eligible time"
+                } else {
+                    "No permitted room in this run"
+                };
+                unavailable.insert(section.code, reason.into());
+            }
+        }
         let prepared = evaluated
             .published
             .snapshot()
@@ -277,6 +315,8 @@ impl SchedulingService {
             job,
             Review {
                 base,
+                edited,
+                unavailable,
                 draft,
                 movable,
                 renamed_sections,
@@ -834,6 +874,7 @@ impl SchedulingService {
         }
         let mut report = run.status.clone();
         if !owns || !current {
+            report.coverage = None;
             report.candidate = None;
         }
         Ok(report)
@@ -857,6 +898,7 @@ impl SchedulingService {
             };
             report.limits.clone_from(&run.status.limits);
             if !report.terminal {
+                report.coverage = None;
                 report.candidate = None;
                 run.status = report;
                 return;
@@ -875,6 +917,9 @@ impl SchedulingService {
         if let Some((review, owner, token, admin, issuers, authority_lost)) = review {
             let service = self.clone();
             report = tokio::task::spawn_blocking(move || {
+                if report.candidate.is_none() {
+                    report.coverage = None;
+                }
                 if let Some(candidate) = &mut report.candidate {
                     let result = if authority_lost
                         || service.solver_account(&token, admin).ok().as_deref() != Some(owner.as_str())
@@ -882,9 +927,22 @@ impl SchedulingService {
                     {
                         Err(CommitError::Forbidden)
                     } else {
-                        review_candidate(&review, candidate, &owner, admin)
+                        review_candidate(&review, candidate, &owner, admin).and_then(|()| {
+                            if let Some(coverage) = &mut report.coverage {
+                                for absence in &mut coverage.fixed_absences {
+                                    absence.reason = review
+                                        .unavailable
+                                        .get(&absence.section)
+                                        .cloned()
+                                        .unwrap_or_else(|| "Outside this run’s scope".into());
+                                }
+                                explain_coverage(&review.edited, coverage)?;
+                            }
+                            Ok(())
+                        })
                     };
                     if let Err(error) = result {
+                        report.coverage = None;
                         report.candidate = None;
                         report.phase = "rejected".into();
                         report.detail = status(error).message().into();
@@ -900,6 +958,7 @@ impl SchedulingService {
                 ..Default::default()
             });
         } else {
+            report.coverage = None;
             report.candidate = None;
         }
         self.solvers.lock().unwrap().finish(&id, report);

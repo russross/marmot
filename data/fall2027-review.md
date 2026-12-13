@@ -1,7 +1,7 @@
 Fall 2027 scheduling decisions
 ==============================
 
-This handoff tracks the December 12, 2026 seed. See the [project roadmap](../TODO.md) for project-wide work. The seed is the final Fall 2026 university schedule carried forward as the Fall 2027 pre-draft. The importer filters to the college's prefixes and excludes administrative and off-site listings according to the current suffix rules. See [the import notes](README.md) for sources, commands, and override formats.
+**Seed preparation complete.** The December 12, 2026 seed is frozen for department review. Chairs will review the remaining exceptions case by case. See the [project roadmap](../TODO.md) for project-wide work. The seed is the final Fall 2026 university schedule carried forward as the Fall 2027 pre-draft. The importer filters to the college's prefixes and excludes administrative and off-site listings according to the current suffix rules. See [the import notes](README.md) for sources, commands, and override formats.
 
 Regenerate the review from the repository root with the current working tree.
 
@@ -13,24 +13,82 @@ The JSON contains `issues` grouped by finding, the proposed input records, and t
 Placement omissions
 -------------------
 
-Of 598 listings, 120 are unscheduled and seven are cross-list aliases. Of 471 independent meetings, 437 have placements. The planner withholds both endpoints of 20 overlapping pairs covering 34 distinct meetings (13 faculty only, five faculty and room, two room only). All required rooms are present.
+### Fall 2026 reproduction
 
-The five listings below have no selected primary meeting and count as unscheduled. They fall outside the 34 unplaced meetings.
+Require all historical rooms and times simultaneously. Resolve sharing, attendance and exceptions from campus evidence. A different eligible placement cannot resolve a historical discrepancy.
+
+Of 585 registrations, 115 have no scheduled meeting and seven are whole-section aliases. The 18 additional meetings include 13 SI meetings. Six pairs share one component each. All split registrations have complete placements. Of 475 physical meetings, 453 have placements. The planner withholds both endpoints of 14 overlapping pairs covering 22 distinct meetings (12 faculty only, one faculty and room, one room only). All required rooms are present.
+
+All 475 historical placements are individually eligible. The 453 deployed assignments match their historical rooms and times. At most 465 can coexist unchanged under current rules. The minimum set touching every conflicting pair has ten meetings. Withholding both endpoints avoids choosing winners. The remaining discrepancies document where the model needs input from chairs.
+
+| Historical collisions                                      | Pairs | Evidence to verify                                              |
+|------------------------------------------------------------|------:|-----------------------------------------------------------------|
+| BIOL 1610 with BIOL 3160 and 4910                           |     2 | Which instructors actually attend each 08:00 meeting             |
+| CHEM 4800R-02, -03, -04, -06 and -07B with lectures or labs |     6 | Actual attendance requirements for daily research bookings       |
+| SCI 4710 and 4730 with each other, PHYS 2210 and ECE 3735   |     4 | Friday teaching duties and actual meeting dates                  |
+| BIOL 3030 and ENVS 2990R in SET 524                         |     1 | Tuesday 15:00 room sharing or differing dates                    |
+| BIOL 4310 and BIOL 6910 in SET 501                          |     1 | Tuesday 13:30 room sharing, common instructor and meeting dates  |
+
+The two room collisions require more than faculty exceptions. Preserve the original evidence until the department explains the overlaps.
+
+
+### Fall 2027 flexibility
+
+Treat inferred tags as proposed scheduling options. Verify that they retain the historical room and time and review the evidence for alternatives independently of the reproduction check.
+
+A full-college SAT run on the frozen seed automatically falls back to [maximum coverage](../spec/solver.md#automatic-infeasibility-diagnosis). Marmot verified 470 of 475 with flexible times and 465 of 475 in an isolated draft restricted to the original times. Both candidates passed review and were discarded. The fallback gives no preference to keeping historical assignments.
+
+A separate weighted MaxSAT check of the prepared snapshot maximized placed meetings using eligible slots, exclusive rooms, term blocks and all hard conflicts. The only anti-conflict is soft. Every room-required meeting has one room option. The check preferred keeping existing placements, then historical times. It did not optimize curriculum or preferences. Marmot accepted both candidates in placement review. Neither candidate was saved.
+
+*   Holding all 453 assignments fixed allows 469 placements. The 16 additions include 12 historical times and four changed times. BIOL 3030-01 and BIOL 6910-01 can move away from ENVS 2990R-01 and BIOL 4310-01 respectively. CHEM 1210-03 and CHEM 1225-02 can move away from CHEM 4800R-06 and -03.
+*   Moving CHEM 2315-05 in SET 404 from Wednesday noon to Friday 09:00 lets CHEM 2315-01 take Wednesday noon, avoiding CHEM 4800R-07B. This adds a 17th meeting and reaches the maximum of 470. The 115 registrations with no scheduled meeting stay outside that count.
+
+The four independent constraints below force at least five omissions even with all placements movable. Which meeting to omit can vary.
+
+| Meetings                                          | Obstacle                                                                                                    | Minimum omitted |
+|---------------------------------------------------|-------------------------------------------------------------------------------------------------------------|----------------:|
+| BIOL 1610-01, 3160-01 and 4910-01                 | Daily 08:00 course lists nine instructors, including Wednesday and Monday instructors of the other two.      |               1 |
+| CHEM 1210-01 and 4800R-02                         | Wendy Schatzberg has both at 08:00 Monday through Thursday.                                                  |               1 |
+| CHEM 3515-03, 3515-04 and 4800R-04                | Jennifer Meyer's daily 15:00 research booking covers every permitted lab start.                              |               1 |
+| SCI 4710-01, 4730-01 and PHYS 2210-01             | Samuel Tobler appears on all three at 13:00 Friday. SCI 4730 also overlaps Bing Jiang's ECE 3735 at 15:00. |               2 |
+
+Review actual faculty attendance for team-taught courses and research bookings. These changes need departmental input.
 
 
 Meeting patterns and seed conflicts
 -----------------------------------
 
-Multi-pattern slots were deferred. Keep the current weekly slot and placement representation until there is agreement on how to model these cases:
+The [multiple-meeting model](../spec/input.md#multiple-meetings-per-section) keeps one weekly slot per physical activity. The following seed relationships still need review.
 
-| Listing                           | Argos meeting rows                                                                                                  | Decision needed                                                                              |
-|-----------------------------------|---------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------|
-| `BTEC 2050-01`, `BTEC 2050-02`    | Both Tue 11:00–12:50 in SET 303. Other rows are Tue 09:00–09:50 and Tue 10:00–10:50 respectively, in the same room. | Confirm whether the common component is a single shared activity.                            |
-| `BTEC 4800-01`                    | Mon/Wed 16:00–18:50 and Fri 14:00–16:50 in SET 312                                                                  | Verify both components and weekly contact hours.                                             |
-| `CHEM 3100-01`                    | Mon/Tue/Wed 10:00–10:50 in SET 420 and Tue 16:00–18:50 in SNOW 103                                                  | Decide whether to model linked activities, rooms per meeting pattern, or an exact exception. |
-| `GEO 3550-01`                     | Mon/Wed 11:00–11:50 and Wed 12:00–14:45 in SET 527                                                                  | Verify both components and review single-activity representation.                            |
+| Listing                        | Argos meeting rows                                                                                                  | Decision needed                                                   |
+|--------------------------------|---------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------|
+| `BTEC 2050-01`, `BTEC 2050-02` | Both Tue 11:00–12:50 in SET 303. Other rows are Tue 09:00–09:50 and Tue 10:00–10:50 respectively, in the same room. | Review provisional sharing of the 11:00 component.               |
+| `BTEC 4800-01`                 | Mon/Wed 16:00–18:50 and Fri 14:00–16:50 in SET 312                                                                  | Verify both components and weekly contact hours.                  |
+| `CHEM 3100-01`                 | Mon/Tue/Wed 10:00–10:50 in SET 420 and Tue 16:00–18:50 in SNOW 103                                                  | Confirm the two required components and their room restrictions.  |
+| `GEO 3550-01`                  | Mon/Wed 11:00–11:50 and Wed 12:00–14:45 in SET 527                                                                  | Verify both components and weekly contact hours.                  |
 
-The current report identifies 20 overlapping seed pairs. None is an A-versus-B pair. In particular, `CHEM 2315-01` overlaps `CHEM 4800R-07B` during B, so block support does not resolve it. Review the source dates, rooms, instructor rosters and possible shared meetings before overriding an overlap.
+The ten Argos rows represent nine physical activities under the provisional BTEC 2050 decision. Each listing has one historical CRN across its two rows. All ten rows have placements.
+
+All five listings inherit a combined lecture/lab format. Summing the observed minutes still leaves differences from current bell rules.
+
+| Listing      | Historical CRN | Weekly minutes  | Expected |
+|--------------|----------------|----------------:|---------:|
+| BTEC 2050-01 | 42068          |  50 + 110 = 160 |      200 |
+| BTEC 2050-02 | 42069          |  50 + 110 = 160 |      200 |
+| BTEC 4800-01 | 43647          | 340 + 170 = 510 |      450 |
+| CHEM 3100-01 | 43461          | 150 + 170 = 320 |      300 |
+| GEO 3550-01  | 43534          | 100 + 165 = 265 |      300 |
+
+The Biological Sciences chair will make final determinations at rollout. The provisional seed keeps each registration, workload and curriculum choice independent.
+
+*   BTEC 2050-01 and -02 keep separate 09:00 and 10:00 meetings and share the 11:00 meeting through `BTEC 2050-01.2`. Both list the same two instructors. Six seats each fit SET 303's 12 seats. Verify the workload allocation.
+*   BIOL 2320-01/06, -02/09, -03/05 and BIOL 2420-02/05 share each pair's lecture and retain separate SI meetings. Assume both Jennifer Ciaccio and Scott Griffin attend the first shared lecture because the supplemented rosters differ. The two COE 121 pairs each total 66 seats against 60. The SET 301 pair totals 66 against 65. Keep the original caps and review all three capacity warnings. Eleven of the 13 registrations with SI have explicit SI text in the source message. Confirm BIOL 2320-02 and BIOL 2420-02 separately.
+
+SD 6110-01 owns the provisional shared meeting with UXD 6180-01 on Mondays 16:30–19:00 in Smith 117. Both instructors attend. Ryan Day retains three workload credits for SD and Andrew Wilson retains three for UXD. Argos has no cross-list ID. Wilson taught [SD 6110 in Fall 2025](../archive/fall2025/data/computing.py#L174) in the same room and slot. Review the combined caps of 38 and 20 against 38 seats. Fall 2026 enrollment was three and five respectively.
+
+Eric Pedersen has an approved [pair exception](../doc/meeting-design.md#faculty-overlap-exceptions) for SE 4990-01 and UXD 6650-01. Both are placed Thursday 16:30–19:00 in Smith 112 and Smith 116 respectively. Exclude SE 4990-01 from his preference accounting even when they move apart. Retain both bookings for workload, room use and all other faculty conflicts.
+
+None of the remaining 14 overlapping pairs is an A-versus-B pair. In particular, `CHEM 2315-01` overlaps `CHEM 4800R-07B` during B, so block support does not resolve it. Review the source dates, rooms, instructor rosters and possible shared meetings before overriding an overlap.
 
 Borrowed rooms
 --------------
@@ -42,24 +100,24 @@ Use the largest active Fall 2026 Argos section cap in each room as its provision
 | Room    | Affected meetings              | Highest section cap |
 |---------|--------------------------------|--------------------:|
 | COE 118 | SCI 4750-01                    |                  20 |
-| GCB 320 | BIOL 2320-03si, BIOL 2320-05si |                  40 |
-| GCB 322 | BIOL 2420-02si, BIOL 2420-05si |                  40 |
-| UHB 242 | BIOL 2320-01si, BIOL 2320-06si |                  40 |
+| GCB 320 | BIOL 2320-03.2, BIOL 2320-05.2 |                  40 |
+| GCB 322 | BIOL 2420-02.2, BIOL 2420-05.2 |                  40 |
+| UHB 242 | BIOL 2320-01.2, BIOL 2320-06.2 |                  40 |
 
 
 CourseLeaf and Argos review
 ---------------------------
 
-The development seed has 623 courses, 585 Argos listings, 13 generated SI meetings and 437 placements. Of the Argos listings, 508 inherit credits, workload, contact hours, schedule type and classification together. Including delivery reduces that count to 209. Of 339 explicit delivery decisions, 235 fill missing values, 99 choose between allowed methods and five conflict. The other conflicts are BTEC 4060R-50 (schedule type) and ENGR 4880R-40 (zero workload).
+The development seed has 623 courses, 585 Argos listings, 18 additional meetings and 453 placements. Of the Argos listings, 508 inherit credits, workload, contact hours, schedule type and classification together. Including delivery reduces that count to 209. Of 339 explicit delivery decisions, 235 fill missing values, 99 choose between allowed methods and five conflict. The other conflicts are BTEC 4060R-50 (schedule type) and ENGR 4880R-40 (zero workload).
 
-Live client findings include 483 clarifications and seven overrides. Missing decisions include 39 contact-hour values, seven delivery methods and one classification. There are 22 weekly-minute mismatches and 47 nonstandard tag selections. Findings can overlap. The importer checks historical meetings. The client checks all eligible slots after preparation, so the counts differ.
+Live client findings include 483 clarifications and seven overrides. Missing decisions include 39 contact-hour values, seven delivery methods and one classification. There are 27 weekly-minute mismatches and 47 nonstandard tag selections. Findings can overlap. The importer checks historical meetings. The client checks all eligible slots after preparation, so the counts differ.
 
 The 483 clarifications span 371 listings. Missing course values account for 235 delivery methods (208 in person and 27 online) and 75 workloads (74 at zero credits and one at three credits). Choices account for 99 delivery methods (71 in person and 28 online), 63 credits (60 one-credit and three half-credit) and 11 weekly contact-hour values.
 
 
 *   Confirm SUP for ENGR 4880R-40, V for five DES listings and E for two MATH 0900 listings. Until then the import report retains those codes and the corresponding field inherits. Argos supplies no classification. Only confirmed mappings can be inverted for a future export.
-*   Review the 22 weekly-minute mismatches against the [time slot specification](../spec/time-slots.md). Check BIOL 3230R, the BTEC combined meetings, and the 180-minute CHEM 1215 meeting first.
-*   Check mixed lecture/lab, SI, long and split meetings before expanding the rules. Keep credits, workload and contact hours independent. Review the five unresolved multiple-meeting groups from the seed report.
+*   Review the 27 weekly-minute mismatches against the [time slot specification](../spec/time-slots.md). Check BIOL 3230R, the BTEC combined meetings, and the 180-minute CHEM 1215 meeting first.
+*   Check mixed lecture/lab, SI, long and split meetings before expanding the rules. Keep credits, workload and contact hours independent. Review the five combined minute discrepancies above.
 
 
 Faculty and curriculum
@@ -82,7 +140,9 @@ Eligibility and numbering
 Time slot evidence
 ------------------
 
-The December 12 dry run retains the original 430 assignments and adds seven borrowed-room placements. The 471 resolved physical meetings include 387 with semantic tags. The live audit checks prepared domains after faculty filtering. The importer reports 14 listings without tag rules, 37 without a covering tag and 26 weekly-minute mismatches before alias removal. Four mismatch rows are secondary listings.
+The current seed has 382 meetings with semantic tags and 93 with exact times. The nine split lecture/lab components keep six core, two late and one Friday spillover meeting exact. The importer reports 14 listings without tag rules, 37 without a covering tag and 31 weekly-minute mismatches before alias removal. Four mismatch rows are secondary listings.
+
+The historical December 12 comparison below includes the seven borrowed-room placements and predates the ten additional lecture/lab rows. Its option counts and immediate moves apply to those 471 meetings.
 
 | Band             | Meetings | Exact before | Exact now | Choices before | Choices now |
 |------------------|---------:|-------------:|----------:|---------------:|------------:|
@@ -106,7 +166,7 @@ Seven exact core meetings use [borrowed rooms](#borrowed-rooms). The remaining 1
 SAT comparison
 --------------
 
-This historical December 12 comparison predates the seven borrowed-room placements. The scores and coverage bound below apply to the earlier seed only. Compare score vectors from priority 0 upwards. A reduction at the first differing level outweighs all later increases. The counts below describe the published seed and two isolated runs. Neither run replaces the historical assignments.
+This historical December 12 comparison predates both the seven borrowed-room placements and the split lecture/lab import. The scores and coverage bound below apply to the earlier seed only. Compare score vectors from priority 0 upwards. A reduction at the first differing level outweighs all later increases. The counts below describe the published seed and two isolated runs. Neither run replaces the historical assignments.
 
 *   The first run reschedules the 430 meetings with historical placements and leaves the other 41 unplaced. This isolates the effect of moving the same meetings.
 *   The second run chooses the largest feasible set of meetings with a separate weighted MaxSAT model. Each meeting with an eligible room or no room requirement gets at most one slot. Forbid simultaneous use of a room and overlaps on prepared hard conflict edges within intersecting term blocks. The single anti-conflict is soft. Weight placement by 500 plus one for an existing assignment, so one more placement dominates every tie-break. Then run Marmot SAT for that fixed set. This establishes maximum coverage. It does not compare curriculum costs across all equally large subsets.
@@ -128,7 +188,7 @@ At fixed coverage, SAT removes 32 P1 conflicts and introduces one. ECE 2705-01 a
 
 The larger run keeps all 430 previously placed meetings and adds 28. This wins at P0 even with 15 more curriculum conflicts and six more faculty violations than the fixed-coverage run. Ten of its P6 conflicts involve newly placed meetings.
 
-The earlier inputs forced thirteen omissions. Adding four rooms has since resolved seven of them. These five independent restrictions account for at least six more omissions. Other choices of omissions may work equally well. Review the assignments before considering cancellations.
+The earlier inputs forced thirteen omissions. Adding four rooms resolved seven of them. The [current coverage check](#placement-omissions) confirms five remaining omissions after sharing SD 6110 and UXD 6180. The omissions below belong to the historical run.
 
 | Constraint                                                                                                                         | Omitted in this run       |
 |------------------------------------------------------------------------------------------------------------------------------------|---------------------------|
@@ -138,12 +198,9 @@ The earlier inputs forced thirteen omissions. Adding four rooms has since resolv
 | SCI 4710-01, SCI 4730-01 and PHYS 2210-01 share an instructor at 13:00 Friday. At most one can meet.                                 | SCI 4710-01, SCI 4730-01 |
 | SD 6100, 6110, 6400, 6450 and UXD 6180 need Smith 117 at 16:30 for 150 minutes. Only four weekday starts are available.              | UXD 6180-01               |
 
-Check the co-instructor rosters and the individualized research meetings before changing bell eligibility. Smith 117 is a separate room availability issue. A second suitable room would remove the five-for-four restriction.
-
-
 Inactive preferences
 --------------------
 
-The seed preserves 135 requests. Of these, 35 have no effective priority. The client shows 28 inactive request findings and eight unmatched target findings. Target findings count individual tags. Multiple tags can belong to one request.
+The seed preserves 135 requests. Of these, 37 have no effective priority. The client shows 27 inactive request findings and 11 unmatched target findings. Target findings count individual tags. Multiple tags can belong to one request.
 
-Three spread requests, five room-switch requests, three room-count requests and ten interval requests became inactive under the structural checks. For example, Eric Pedersen teaches SE 4930R on TR and has two 16:30 sections that must take different weekdays. He can have at most two classes on any day. No two occupied days can differ by more than one. The long-cluster preference can still affect his schedule. Keep both requests editable.
+Three spread requests, five room-switch requests, three room-count requests and ten interval requests became inactive under the structural checks. For example, Eric Pedersen's preference roster includes SE 4930R-01 on TR and UXD 6650-01 on one weekday at 16:30. SE 4990-01 is excluded. At most two classes count on any day. The long-cluster preference can still affect his schedule. Keep both requests editable.

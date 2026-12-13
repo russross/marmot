@@ -3,7 +3,6 @@
 import csv
 import json
 import re
-import runpy
 import subprocess
 import sys
 from collections import Counter, defaultdict
@@ -12,12 +11,11 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any, TypedDict
 
+from argos import catalog_capture, course_number, excluded_section
 from bell import Pattern, pattern_for, read_bell
 
 DATA = Path(__file__).resolve().parent
 DAYS = "MTWRFSU"
-EXCLUDED_SUFFIX_LETTERS = frozenset("DFIJKQSVXZ")
-
 
 
 class Meeting(TypedDict):
@@ -110,11 +108,7 @@ def read_json(name: str) -> Any:
 
 
 def plan() -> dict[str, Any]:
-    extractor = runpy.run_path(str(DATA / "courseleaf" / "extract"))
-    captured = [extractor["read_course"](path) for path in sorted((DATA / "courseleaf").glob("*/*.xml"))]
-    if not captured:
-        raise ValueError("CourseLeaf capture is empty")
-    renumberings = extractor["renumberings"](captured)
+    extractor, captured, renumberings = catalog_capture()
     excluded = {row["code"] for row in captured if not extractor["include_course"](row)}
 
     def update_codes(value: Any) -> Any:
@@ -209,17 +203,11 @@ def plan() -> dict[str, Any]:
             row = {key: value.strip() for key, value in raw.items()}
             if row["Subject"] not in prefixes or row["Active or Cncld"] != "A":
                 continue
-            # Spreadsheet exports can strip the leading zero from Math course numbers.
-            if row["Subject"] == "MATH" and row["Course"] in {"900", "980"}:
-                row["Course"] = row["Course"].zfill(4)
-            historical_course = f"{row['Subject']} {row['Course']}"
-            if historical_course in renumberings:
-                row["Course"] = renumberings[historical_course].split()[1]
-            elif historical_course in excluded:
+            row["Course"] = course_number(row["Subject"], row["Course"], renumberings)
+            if f"{row['Subject']} {row['Course']}" in excluded:
                 issues["excluded course sections"].append(section_code(row))
                 continue
-            suffix = re.search(r"[A-Z]+$", row["Section"])
-            if suffix and EXCLUDED_SUFFIX_LETTERS.intersection(suffix.group()):
+            if excluded_section(row["Section"]):
                 continue
             code = section_code(row)
             expected_block = {"6": "A", "7": "B"}.get(row["Session"], "")
@@ -365,6 +353,11 @@ def plan() -> dict[str, Any]:
             issues["invalid meeting"].append(f"{code}: {error}")
             patterns = {}
         primary = None
+        supplemental = any("Supplemental Instruction" in row["Message"] for row in rows)
+        if code in overrides["si_without_message"]:
+            issues["SI without source message"].append(code)
+            supplemental = True
+        multiple = len(patterns) > 1 and not supplemental
         if len(patterns) == 1:
             primary = next(iter(patterns))
         elif patterns:
@@ -375,16 +368,21 @@ def plan() -> dict[str, Any]:
             selection = overrides["meeting_primaries"].get(code)
             if selection:
                 candidates = [key for key, slot in patterns.items() if slot and slot.name == selection]
-            if len(candidates) == 1 and len(rosters) == 1 and all(patterns.values()):
+            if len(candidates) == 1 and len(rosters) == 1 and all(patterns.values()) and (supplemental or selection):
                 primary = candidates[0]
+                if multiple:
+                    total = sum(slot.weekly_minutes for slot in patterns.values() if slot)
+                    if expected is not None and total != expected:
+                        issues["weekly minute mismatch"].append(f"{code} combined {total} min (expected {expected})")
             else:
                 issues["multiple meetings need review"].append(f"{code}: {list(patterns)}")
 
         extras = sorted(key for key in patterns if primary is not None and key != primary)
         for index, key in enumerate([primary, *extras]):
-            current = code if index == 0 else f"{code}si{index if index > 1 else ''}"
+            si = supplemental and index > 0
+            current = code if index == 0 else f"{code}.{index + 1}"
             if index and current in sections:
-                raise ValueError(f"SI suffix duplicates listing {current}")
+                raise ValueError(f"meeting suffix duplicates listing {current}")
             slot = patterns[key] if key is not None else None
             room = None
             requires_room = False
@@ -402,16 +400,16 @@ def plan() -> dict[str, Any]:
             eligible_tags: list[str] = []
             if slot:
                 slots[slot.name] = slot.record()
-                current_rule = si_rule if index else pattern
-                current_kind = "si" if index else kind
-                current_hours = 1 if index else hours
-                observations[current] = dict(section=current, course=course, room=room, slot=slot.name, band=slot.band,
-                    classification=baseline.get("enrollment_classification"), credits=0 if index else historical_credits,
+                current_rule = si_rule if si else pattern
+                current_kind = "si" if si else kind
+                current_hours = 1 if si else hours
+                observations[current] = dict(section=current, crn=first["CRN"], listing=code, course=course, room=room, slot=slot.name, band=slot.band,
+                    classification=baseline.get("enrollment_classification"), credits=0 if si else historical_credits,
                     schedule_type=current_kind, contact_hours=current_hours, weekly_minutes=slot.weekly_minutes,
                     expected_minutes=(current_rule["minutes"] * (2 if section_block(code) else 1)
-                                      if current_rule["minutes"] is not None else None))
+                                      if not multiple and current_rule["minutes"] is not None else None))
                 # A borrowed room was available only for the observed meeting.
-                if room in borrowed_rooms or hurricane or section_block(code) or (delivery or baseline.get("delivery_method")) == "online":
+                if multiple or room in borrowed_rooms or hurricane or section_block(code) or (delivery or baseline.get("delivery_method")) == "online":
                     eligible_slots = [slot.name]
                 else:
                     eligible_slots, eligible_tags = eligibility(
@@ -423,14 +421,19 @@ def plan() -> dict[str, Any]:
             inputs[current] = dict(code=current, course=course, department=department,
                 faculty=[] if index else sorted(names[emp] for emp in instructor_ids(rows) if emp in names),
                 rooms=[room] if room else [], slots=eligible_slots, slot_tags=eligible_tags,
-                credit_hours=0 if index else credits, workload_credits=0 if index else None if workload == baseline.get("workload_credits") else workload,
-                contact_hours=1 if index else None if contact == fixed_hours else contact,
-                schedule_type=None if index or kind == baseline.get("schedule_type") else kind or None,
-                delivery_method=None if delivery == baseline.get("delivery_method") else delivery,
-                seats_capacity=int(first["Seats CAP"]), waitlist_capacity=int(first["Waitlist Capacity"] or 0),
-                campus=first["Campus"] or None, requires_room=requires_room,
-                unscheduled=slot is None, supplemental_for=code if index else None)
-            if index == 0 and slot and key and key[3] not in ("", "ONLINE", "VIRT") and key[4]:
+                requires_room=requires_room, unscheduled=slot is None, meeting_of=code if index else None)
+            if si:
+                inputs[current].update(attending_faculty={"names": []}, counts_toward_contact=False,
+                                       participates_in_curriculum=True, contact_hours=1, schedule_type="si")
+            elif not index:
+                inputs[current].update(credit_hours=credits,
+                    workload_credits=None if workload == baseline.get("workload_credits") else workload,
+                    contact_hours=None if contact == fixed_hours else contact,
+                    schedule_type=None if kind == baseline.get("schedule_type") else kind or None,
+                    delivery_method=None if delivery == baseline.get("delivery_method") else delivery,
+                    seats_capacity=int(first["Seats CAP"]), waitlist_capacity=int(first["Waitlist Capacity"] or 0),
+                    campus=first["Campus"] or None)
+            if len(patterns) == 1 and slot and key and key[3] not in ("", "ONLINE", "VIRT") and key[4]:
                 cross_candidates[slot.name, room or f"{key[3]} {key[4]}", section_block(code)].append(code)
 
     aliases: dict[str, str] = {}
@@ -491,23 +494,29 @@ def plan() -> dict[str, Any]:
             faculty.setdefault(name, dict(name=name, department=inputs[code]["department"]))
         primary["faculty"] = sorted(set(primary["faculty"]).union(additional))
 
-    for record in inputs.values():
-        parent = record["supplemental_for"]
-        if parent in aliases:
-            # A duplicated SI row for a secondary listing belongs to the
-            # physical primary meeting. Suppress duplicates below.
-            record["supplemental_for"] = aliases[parent]
-    seen_si: set[tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = set()
-    for code, record in list(inputs.items()):
-        if record["supplemental_for"] is None:
-            continue
-        assignment = assignments.get(code)
-        key = (record["supplemental_for"], tuple(record["rooms"]), tuple(record["slots"]),
-               (assignment["slot"],) if assignment else tuple(record["slot_tags"]))
-        if key in seen_si:
-            del inputs[code]
-            assignments.pop(code, None)
-        seen_si.add(key)
+    def listing_for(code: str) -> str:
+        return inputs[code]["meeting_of"] or code
+
+    def attendees(code: str) -> set[str]:
+        roster = inputs[code].get("attending_faculty")
+        return set(roster["names"] if roster is not None else inputs[listing_for(code)]["faculty"])
+
+    participants: dict[str, set[str]] = {code: {listing_for(code)} for code in inputs}
+    for code, attending in overrides["meeting_attendance"].items():
+        inputs[code]["attending_faculty"] = dict(names=attending)
+    for code, owner in overrides["shared_meetings"].items():
+        if (code not in assignments or owner not in assignments or owner in overrides["shared_meetings"]
+                or assignments[code]["slot"] != assignments[owner]["slot"]
+                or assignments[code]["room"] != assignments[owner]["room"]
+                or listing_for(code) in participants[owner]):
+            raise ValueError(f"invalid shared meeting {code} with {owner}")
+        if "attending_faculty" not in inputs[owner] and attendees(code) != attendees(owner):
+            raise ValueError(f"shared meeting {owner} needs explicit attendance")
+        inputs[code].update(shared_from=owner, rooms=[], slots=[], slot_tags=[], requires_room=False, attending_faculty=None)
+        participants[owner].add(listing_for(code))
+        del assignments[code]
+    for code, exceptions in overrides["faculty_overlaps"].items():
+        inputs[code]["overlaps"] = exceptions
 
     # Keep the original curated definitions on disk, and defer only their
     # unavailable section selectors in this term's edit plan.
@@ -547,14 +556,16 @@ def plan() -> dict[str, Any]:
     disputed: set[str] = set()
     for first, second in combinations(assignments.values(), 2):
         a, b = inputs[first["section"]], inputs[second["section"]]
-        a_block = section_block(a["supplemental_for"] or a["code"])
-        b_block = section_block(b["supplemental_for"] or b["code"])
+        a_block = section_block(a["meeting_of"] or a["code"])
+        b_block = section_block(b["meeting_of"] or b["code"])
         if (a_block and b_block and a_block != b_block
                 or not slot_named(first["slot"]).overlaps(slot_named(second["slot"]))):
             continue
+        shared = attendees(a["code"]) & attendees(b["code"])
+        for src, other in ((a, b), (b, a)):
+            shared.difference_update(e["faculty"] for e in src.get("overlaps", []) if e["other"] == other["code"])
         if (first["room"] and first["room"] == second["room"]
-                or set(a["faculty"]) & set(b["faculty"])
-                or a["supplemental_for"] == b["code"] or b["supplemental_for"] == a["code"]):
+                or shared or participants[a["code"]] & participants[b["code"]]):
             issues["overlapping assignments"].append(f"{a['code']} / {b['code']}")
             disputed.update((a["code"], b["code"]))
 
@@ -563,9 +574,9 @@ def plan() -> dict[str, Any]:
     # only to tagged patterns evidenced by one of their seed assignments.
     windows_by_faculty: dict[str, set[tuple[int, int, int]]] = {}
     for record in inputs.values():
-        if record["unscheduled"]:
+        if record["unscheduled"] or record.get("shared_from"):
             continue
-        for name in record["faculty"]:
+        for name in attendees(record["code"]):
             windows = windows_by_faculty.setdefault(name, {(15, 540, 990), (16, 540, 720)})
             for tag in record["slot_tags"]:
                 for member in tags[tag]["slots"]:
@@ -582,7 +593,7 @@ def plan() -> dict[str, Any]:
     records.update(course=list(catalog.values()), faculty=list(faculty.values()), slot=list(slots.values()),
                    slot_tag=list(tags.values()), section=list(inputs.values()))
     patterns_report = [dict(observations[code], tags=record["slot_tags"])
-                       for code, record in inputs.items() if not record["unscheduled"]]
+                       for code, record in inputs.items() if not record["unscheduled"] and not record.get("shared_from")]
     return dict(records=records, patterns=patterns_report, assignments=[value for code, value in assignments.items() if code not in disputed],
                 issues={kind: sorted(set(details)) for kind, details in sorted(issues.items())})
 
