@@ -130,16 +130,23 @@ impl Cache {
             return Ok(true);
         }
         if action == Action::FacultyPreferences {
-            let sections = values.values().filter_map(|value| match value {
-                SharedValue::Section(section) => Some(section),
-                _ => None,
+            let sections = values.keys().filter_map(|key| {
+                let selector = key.strip_prefix("section_meeting/")?;
+                scope_resource(&GrantScope::Resource(format!("assignment/{selector}")), |key| values.get(key).cloned())
+                    .ok()
             });
             return book.allows_personal_preferences(actor, resource, sections);
         }
         Ok(false)
     }
 
-    pub fn preview_transaction(&self, actor: &str, college_admin: bool, bytes: &[u8], defer_score: bool) -> Result<String> {
+    pub fn preview_transaction(
+        &self,
+        actor: &str,
+        college_admin: bool,
+        bytes: &[u8],
+        defer_score: bool,
+    ) -> Result<String> {
         let request = SharedCommitRequest::decode(bytes).map_err(display)?;
         let snapshot = self.snapshot();
         let preview = match preview_commit_with_score_guard(&snapshot, &request, actor, college_admin, !defer_score) {
@@ -216,9 +223,9 @@ impl Cache {
             sections,
             personal,
             settings: Some(serde_json::from_str(settings).map_err(display)?),
-        }.encode_to_vec())
+        }
+        .encode_to_vec())
     }
-
 
     pub fn encode_policy(&self, term: String, operation_id: &[u8], changes: &str) -> Result<Vec<u8>> {
         let leaf = self.leaves.get(&vec![b"authorization".to_vec()]).ok_or("missing authorization state")?;

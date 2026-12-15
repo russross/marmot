@@ -85,7 +85,7 @@ impl PreparedCnf {
             template.add_clause(clause);
         }
         match config.room_conflict_encoding {
-            RoomConflictEncoding::Proxy => encode_room_occupancy(input, &mut template),
+            RoomConflictEncoding::Proxy => encode_room_occupancy(input, &mut template)?,
             RoomConflictEncoding::Direct => encode_room_conflicts(input, &mut template)?,
         }
 
@@ -580,6 +580,29 @@ mod tests {
                 encoding.add_clause(vec![encoding.section_room_vars[&(0, 0)]]);
                 encoding.add_clause(vec![encoding.section_room_vars[&(1, room_b)]]);
                 assert_eq!(encoding.solve(KissatMode::Default).unwrap().is_some(), feasible);
+            }
+        }
+    }
+
+    #[test]
+    fn room_sharing_preserves_third_party_exclusions() {
+        let mut input = roomless_input();
+        for s in &mut input.sections {
+            s.rooms = vec![RoomWithOptionalPriority { room: 0, priority: None }];
+        }
+        input.sections[0].room_shares.push((0, 1));
+        input.sections[1].room_shares.push((0, 0));
+        input.sections[3].reserves_room = false;
+        for (a, b, allowed) in [(0, 1, true), (1, 0, true), (0, 2, false), (2, 1, false), (3, 2, true), (2, 3, true)] {
+            let mut schedule = Schedule::new(&input);
+            schedule.add_placement(a, 0, &Some(0), &mut Vec::new());
+            assert_eq!(schedule.has_hard_conflict(&input, b, 0, &Some(0), &[a]).is_none(), allowed);
+            for room_conflict_encoding in [RoomConflictEncoding::Proxy, RoomConflictEncoding::Direct] {
+                let config = SatOpts { room_conflict_encoding, ..Default::default() };
+                let pins = PlacementPins::from([(a, (Some(0), Some(0))), (b, (Some(0), Some(0)))]);
+                let prepared =
+                    PreparedCnf::new(&input, &SatCriteria::new(), &config, &pins, &RestrictedRooms::new()).unwrap();
+                assert_eq!(prepared.instance(&Score::new(), 0).solve(KissatMode::Default).unwrap().is_some(), allowed);
             }
         }
     }

@@ -1,9 +1,7 @@
 //! Delegation provenance and Cedar decisions for committed scheduling grants.
-use super::{Action, Authorization, Binding, Effect, Resource, SCHEMA_VERSION, Scope};
-use crate::wire::{
-    AuthorizationState, Empty, PolicyScope, SchedulingGrant, SchedulingRestriction, Section, policy_scope,
-};
-use std::borrow::Borrow;
+use super::{Action, Authorization, Binding, Effect, RecordResource, Resource, SCHEMA_VERSION, Scope};
+use crate::wire::{AuthorizationState, Empty, PolicyScope, SchedulingGrant, SchedulingRestriction, policy_scope};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -168,11 +166,11 @@ impl GrantBook {
         Ok(false)
     }
 
-    pub fn allows_personal_preferences<S: Borrow<Section>>(
+    pub fn allows_personal_preferences(
         &self,
         actor: &str,
         resource: Resource<'_>,
-        sections: impl IntoIterator<Item = S>,
+        sections: impl IntoIterator<Item = RecordResource>,
     ) -> Result<bool, String> {
         if resource.faculty_owner != Some(actor) || self.preference_forbidden(actor, resource)? {
             return Ok(false);
@@ -181,21 +179,10 @@ impl GrantBook {
             return Ok(true);
         }
         for section in sections {
-            let section = section.borrow();
-            if section.primary_section.is_some()
-                || section.unscheduled
-                || !section.faculty.iter().any(|instructor| instructor == actor)
-            {
+            if !section.instructors.iter().any(|name| name == actor) {
                 continue;
             }
-            let key = format!("assignment/{}", section.code);
-            let assignment = Resource {
-                term: resource.term,
-                key: &key,
-                department: Some(&section.department),
-                faculty_owner: None,
-                instructors: &section.faculty,
-            };
+            let assignment = section.in_term(resource.term);
             if self.allows(actor, false, Action::PersonalPlacement, assignment)? {
                 return Ok(true);
             }

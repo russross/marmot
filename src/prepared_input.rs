@@ -1,6 +1,6 @@
 //! Decode natural-key snapshots into the shared scoring and solver representation.
 use crate::input::{
-    Days, Duration, Faculty, Input, Room, RoomWithOptionalPriority, Section, Time, TimeSlot,
+    Days, Duration, Faculty, Input, Meeting, Room, RoomWithOptionalPriority, Time, TimeSlot,
     TimeSlotWithOptionalPriority,
 };
 use crate::solver::{Schedule, move_section};
@@ -17,7 +17,7 @@ pub(crate) fn objective_kind(kind: &[u8]) -> bool {
         b"term"
             | b"room"
             | b"slot"
-            | b"prepared_section"
+            | b"prepared_meeting"
             | b"prepared_preferences"
             | b"prepared_section_conflict"
             | b"prepared_anti_conflict"
@@ -81,7 +81,7 @@ impl SolverSnapshot {
                 Value::Slot(value) => {
                     slots.insert(value.name.clone(), value);
                 }
-                Value::Section(value) => {
+                Value::PreparedMeeting(value) => {
                     sections.insert(value.code.clone(), value);
                 }
                 Value::Assignment(value) => {
@@ -90,7 +90,10 @@ impl SolverSnapshot {
                 Value::SectionConflict(conflict) => conflicts.push(conflict),
                 Value::AntiConflict(rule) => anti_conflicts.push(rule),
                 Value::Preferences(list) => preferences.push(list),
-                Value::ConflictGroup(_)
+                Value::Meeting(_)
+                | Value::SectionMeeting(_)
+                | Value::Section(_)
+                | Value::ConflictGroup(_)
                 | Value::Course(_)
                 | Value::Department(_)
                 | Value::Program(_)
@@ -115,11 +118,12 @@ impl SolverSnapshot {
         let names: BTreeSet<_> = sections.values().flat_map(|section| section.faculty.iter().cloned()).collect();
         let faculty_index = index(names.iter().map(String::as_str));
         let mut faculty: Vec<_> = names.iter().map(|name| Faculty { name: name.clone(), sections: vec![] }).collect();
+        let section_index = index(sections.keys().map(String::as_str));
         let mut runtime_sections = Vec::new();
         for section in sections.values() {
             let teachers: Vec<_> = section.faculty.iter().map(|name| faculty_index[name.as_str()]).collect();
             for &teacher in &teachers {
-                if !section.overlaps.iter().any(|e| e.faculty == faculty[teacher].name) {
+                if section.preference_faculty.contains(&faculty[teacher].name) {
                     faculty[teacher].sections.push(runtime_sections.len());
                 }
             }
@@ -157,18 +161,28 @@ impl SolverSnapshot {
             if section.requires_room && rooms.is_empty() {
                 time_slots.clear();
             }
-            runtime_sections.push(Section {
+            runtime_sections.push(Meeting {
                 name: section.code.clone(),
                 credit_hours: section.credit_hours.map(crate::input::CreditHours::new),
                 rooms,
                 time_slots,
                 faculty: teachers,
+                reserves_room: section.reserves_room,
+                room_shares: section
+                    .room_shares
+                    .iter()
+                    .map(|share| {
+                        let room = *room_index.get(share.room.as_str()).ok_or("unknown shared room")?;
+                        let other = *section_index.get(share.other.as_str()).ok_or("unknown sharing meeting")?;
+                        Ok((room, other))
+                    })
+                    .collect::<Result<Vec<_>, &'static str>>()?,
                 hard_conflicts: vec![],
                 criteria: vec![],
                 neighbors: vec![],
             });
         }
-        let section_index = index(sections.keys().map(String::as_str));
+
         let mut criteria = Vec::new();
         for conflict in conflicts {
             if !conflict.first_meetings.is_empty() || !conflict.second_meetings.is_empty() {
@@ -242,9 +256,7 @@ impl SolverSnapshot {
             rooms: rooms.into_iter().map(|name| Room { name }).collect(),
             time_slots,
             faculty,
-            section_blocks: Input::derive_section_blocks(
-                sections.values().map(|section| section.meeting_of.as_deref().unwrap_or(&section.code)),
-            ),
+            section_blocks: Input::derive_section_blocks(sections.values().map(|section| section.owner.as_str())),
             sections: runtime_sections,
             criteria,
             #[cfg(feature = "search")]
@@ -342,8 +354,8 @@ pub(crate) fn write_viewer(
     let input = &source.input;
     let mut listings = BTreeMap::new();
     for leaf in &snapshot.leaves {
-        if leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|key| key == b"prepared_section"))
-            && let Some(Value::Section(activity)) = Record::decode(leaf.value.as_slice())?.value
+        if leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|key| key == b"prepared_meeting"))
+            && let Some(Value::PreparedMeeting(activity)) = Record::decode(leaf.value.as_slice())?.value
         {
             listings.insert(activity.code, activity.listings);
         }

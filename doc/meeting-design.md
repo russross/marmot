@@ -1,7 +1,7 @@
 Multiple meetings per section
 =============================
 
-The [input specification](../spec/input.md#multiple-meetings-per-section) records the accepted behavior. The implementation notes below cover [preparation](../spec/processed.md) and [scoring](../spec/scoring.md).
+Historical design notes for the inline representation. See [meeting semantics](../spec/meetings.md) for the current model and [the rule audit](meeting-mechanisms.md) for the reasons behind the replacement.
 
 
 Identity and storage

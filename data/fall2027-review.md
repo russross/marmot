@@ -58,7 +58,7 @@ Review actual faculty attendance for team-taught courses and research bookings. 
 Meeting patterns and seed conflicts
 -----------------------------------
 
-The [multiple-meeting model](../spec/input.md#multiple-meetings-per-section) keeps one weekly slot per physical activity. The following seed relationships still need review.
+The [multiple-meeting model](../spec/input.md#multiple-meetings-per-section) keeps one weekly slot per physical activity. The seed has 585 registrations, 481 memberships and 475 physical meetings. The following seed relationships still need review.
 
 | Listing                        | Argos meeting rows                                                                                                  | Decision needed                                                   |
 |--------------------------------|---------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------|
@@ -86,7 +86,7 @@ The Biological Sciences chair will make final determinations at rollout. The pro
 
 SD 6110-01 owns the provisional shared meeting with UXD 6180-01 on Mondays 16:30–19:00 in Smith 117. Both instructors attend. Ryan Day retains three workload credits for SD and Andrew Wilson retains three for UXD. Argos has no cross-list ID. Wilson taught [SD 6110 in Fall 2025](../archive/fall2025/data/computing.py#L174) in the same room and slot. Review the combined caps of 38 and 20 against 38 seats. Fall 2026 enrollment was three and five respectively.
 
-Eric Pedersen has an approved [pair exception](../doc/meeting-design.md#faculty-overlap-exceptions) for SE 4990-01 and UXD 6650-01. Both are placed Thursday 16:30–19:00 in Smith 112 and Smith 116 respectively. Exclude SE 4990-01 from his preference accounting even when they move apart. Retain both bookings for workload, room use and all other faculty conflicts.
+Eric Pedersen has an approved [pair exception](../spec/meetings.md#faculty-commitments) for SE 4990-01 and UXD 6650-01. Both are placed Thursday 16:30–19:00 in Smith 112 and Smith 116 respectively. Exclude SE 4990-01 from his preference accounting even when they move apart. Retain both bookings for workload, room use and all other faculty conflicts.
 
 None of the remaining 14 overlapping pairs is an A-versus-B pair. In particular, `CHEM 2315-01` overlaps `CHEM 4800R-07B` during B, so block support does not resolve it. Review the source dates, rooms, instructor rosters and possible shared meetings before overriding an overlap.
 

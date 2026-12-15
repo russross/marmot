@@ -6,17 +6,17 @@ use crate::published::Published;
 use crate::solver::{Schedule, move_section};
 use crate::wire::record::Value;
 use crate::wire::{
-    AuthorizationState, CommitRequest, Leaf, Path, PreferenceKind, ProposedPlacement, Record, ScoreReview,
-    SectionConflict, Snapshot, SolveMetadata,
+    AuthorizationState, CommitRequest, Leaf, Path, PreferenceKind, PreparedMeeting, ProposedPlacement, Record,
+    ScoreReview, SectionConflict, Snapshot, SolveMetadata,
 };
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod eligibility;
-mod meetings;
+pub(crate) mod meetings;
 #[cfg(test)]
 mod projection_tests;
-use meetings::{Meetings, physical_key, resolve_attendance};
+use meetings::Meetings;
 mod write_authority;
 pub(crate) use write_authority::CommitAuthority;
 use write_authority::PlacementChanges;
@@ -26,11 +26,11 @@ pub type Records = BTreeMap<Vec<u8>, Vec<u8>>;
 pub(crate) fn shared_participants(records: &Records) -> Result<BTreeMap<String, Vec<String>>, CommitError> {
     let mut members = BTreeMap::<String, Vec<String>>::new();
     for (key, value) in records {
-        if key.starts_with(b"section/")
-            && let Value::Section(s) = decode(value)?
-            && let Some(owner) = s.shared_from
+        if key.starts_with(b"section_meeting/")
+            && let Value::SectionMeeting(link) = decode(value)?
+            && link.code != link.meeting
         {
-            members.entry(owner).or_default().push(s.code);
+            members.entry(link.meeting).or_default().push(link.code);
         }
     }
     Ok(members)
@@ -300,6 +300,18 @@ impl SchedulingTransaction {
         let metadata = self.metadata.clone();
         let changes = &self.changes;
         let renames = &self.renames;
+        for rename in renames {
+            if let Rename::Transfer(old, new) = rename {
+                if !authority.college_admin {
+                    return Err(CommitError::Forbidden);
+                }
+                let member =
+                    base.get(format!("section_meeting/{new}").as_bytes()).map(|bytes| decode(bytes)).transpose()?;
+                if !matches!(member,Some(Value::SectionMeeting(link)) if link.meeting == *old) {
+                    return Err(invalid("transfer requires an existing participant"));
+                }
+            }
+        }
         let assignments: BTreeSet<_> = changes
             .iter()
             .filter_map(|change| change.key.strip_prefix(b"assignment/").and_then(|key| std::str::from_utf8(key).ok()))
@@ -343,7 +355,7 @@ impl SchedulingTransaction {
         }
         let renamed_sections: BTreeMap<_, _> = policy_renames
             .iter()
-            .filter_map(|(old, new)| Some((old.strip_prefix("section/")?, new.strip_prefix("section/")?)))
+            .filter_map(|(old, new)| Some((old.strip_prefix("meeting/")?, new.strip_prefix("meeting/")?)))
             .collect();
         let final_assignments =
             assignments.iter().map(|&section| renamed_sections.get(section).copied().unwrap_or(section)).collect();
@@ -432,6 +444,7 @@ fn change(change: crate::wire::Change) -> Result<Change, CommitError> {
 }
 
 pub(crate) enum Rename {
+    Transfer(String, String),
     Section(String, String),
     Faculty(String, String),
     Room(String, String),
@@ -448,6 +461,7 @@ fn rename(edit: crate::wire::Change) -> Result<(Change, Change, Rename), CommitE
     let before = edit.before.ok_or_else(|| invalid("rename requires a source before-value"))?;
     let after = edit.after.ok_or_else(|| invalid("rename requires a destination value"))?;
     let direction = match (before.value.as_ref(), after.value.as_ref()) {
+        (Some(Value::Meeting(old)), Some(Value::Meeting(new))) => Rename::Transfer(old.code.clone(), new.code.clone()),
         (Some(Value::Section(old)), Some(Value::Section(new))) => Rename::Section(old.code.clone(), new.code.clone()),
         (Some(Value::Faculty(old)), Some(Value::Faculty(new))) => Rename::Faculty(old.name.clone(), new.name.clone()),
         (Some(Value::Room(old)), Some(Value::Room(new))) => Rename::Room(old.name.clone(), new.name.clone()),
@@ -489,10 +503,6 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
     for rename in renames {
         for value in &values {
             match (rename, value) {
-                (Rename::Section(old, new), Value::Section(section)) if section.meeting_of.as_ref() == Some(old) => {
-                    let suffix = section.code.strip_prefix(old).ok_or_else(|| invalid("invalid meeting suffix"))?;
-                    implicit.push(Rename::Section(section.code.clone(), format!("{new}{suffix}")));
-                }
                 (Rename::Course(old, new), Value::Section(section)) if &section.course == old => {
                     let number = section
                         .code
@@ -524,17 +534,44 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
         for rename in renames.iter().chain(&implicit) {
             match (rename, &mut value) {
                 (rename, Value::Preferences(list)) => rename_preferences(rename, list),
-                (Rename::Section(old, new), Value::Assignment(assignment)) => {
-                    replace(&mut assignment.section, old, new)
+                (Rename::Transfer(old, new), Value::Assignment(a)) => replace(&mut a.section, old, new),
+                (Rename::Transfer(old, new), Value::SectionMeeting(link)) if &link.meeting == old => {
+                    if &link.code == old && link.reason.trim().is_empty() {
+                        link.reason = format!("Ownership transferred to {new}");
+                    }
+                    link.meeting.clone_from(new);
                 }
-                (Rename::Section(old, new), Value::Section(section)) => {
-                    replace(&mut section.code, old, new);
-                    for key in [&mut section.primary_section, &mut section.meeting_of, &mut section.shared_from]
-                        .into_iter()
-                        .flatten()
-                        .chain(section.overlaps.iter_mut().map(|e| &mut e.other))
+                (Rename::Transfer(old, new), Value::Meeting(m)) => {
+                    replace(&mut m.code, old, new);
+                    for other in m
+                        .overlaps
+                        .iter_mut()
+                        .map(|e| &mut e.other)
+                        .chain(m.room_exceptions.iter_mut().map(|e| &mut e.other))
                     {
-                        replace(key, old, new);
+                        replace(other, old, new);
+                    }
+                }
+                (Rename::Section(old, new), Value::Assignment(a)) => replace_selector(&mut a.section, old, new),
+                (Rename::Section(old, new), Value::Section(s)) => {
+                    replace(&mut s.code, old, new);
+                    if let Some(primary) = &mut s.primary_section {
+                        replace(primary, old, new);
+                    }
+                }
+                (Rename::Section(old, new), Value::SectionMeeting(link)) => {
+                    replace_selector(&mut link.code, old, new);
+                    replace_selector(&mut link.meeting, old, new);
+                }
+                (Rename::Section(old, new), Value::Meeting(m)) => {
+                    replace_selector(&mut m.code, old, new);
+                    for other in m
+                        .overlaps
+                        .iter_mut()
+                        .map(|e| &mut e.other)
+                        .chain(m.room_exceptions.iter_mut().map(|e| &mut e.other))
+                    {
+                        replace_selector(other, old, new);
                     }
                 }
                 (Rename::Section(old, new), Value::ConflictGroup(group)) => replace_all(&mut group.sections, old, new),
@@ -544,13 +581,27 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
                         replace_selector(target, old, new);
                     }
                 }
-                (Rename::Faculty(old, new), Value::Section(section)) => {
-                    replace_all(&mut section.faculty, old, new);
-                    if let Some(roster) = &mut section.attending_faculty {
+                (Rename::Faculty(old, new), Value::Section(section)) => replace_all(&mut section.faculty, old, new),
+                (Rename::Faculty(old, new), Value::SectionMeeting(link)) => {
+                    if let Some(roster) = &mut link.attending_faculty {
                         replace_all(&mut roster.names, old, new);
                     }
-                    for exception in &mut section.overlaps {
-                        replace(&mut exception.faculty, old, new);
+                }
+                (Rename::Faculty(old, new), Value::Meeting(m)) => {
+                    replace_all(&mut m.additional_faculty, old, new);
+                    for name in m
+                        .effects
+                        .iter_mut()
+                        .map(|e| &mut e.faculty)
+                        .chain(m.overlaps.iter_mut().map(|e| &mut e.faculty))
+                    {
+                        replace(name, old, new);
+                    }
+                }
+                (Rename::Room(old, new), Value::Meeting(m)) => {
+                    replace_all(&mut m.rooms, old, new);
+                    for e in &mut m.room_exceptions {
+                        replace(&mut e.room, old, new);
                     }
                 }
                 (Rename::Faculty(old, new), Value::Availability(availability)) => {
@@ -559,14 +610,13 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
                 (Rename::Slot(old, new), Value::Availability(availability)) => {
                     replace_all(&mut availability.blocked_slots, old, new);
                 }
-                (Rename::Room(old, new), Value::Section(section)) => replace_all(&mut section.rooms, old, new),
                 (Rename::Room(old, new), Value::RoomTag(tag)) => replace_all(&mut tag.rooms, old, new),
                 (Rename::Room(old, new), Value::Assignment(assignment)) => {
                     if let Some(room) = &mut assignment.room {
                         replace(room, old, new);
                     }
                 }
-                (Rename::Slot(old, new), Value::Section(section)) => replace_all(&mut section.slots, old, new),
+                (Rename::Slot(old, new), Value::Meeting(section)) => replace_all(&mut section.slots, old, new),
                 (Rename::Slot(old, new), Value::SlotTag(tag)) => replace_all(&mut tag.slots, old, new),
                 (Rename::Slot(old, new), Value::Assignment(assignment)) => replace(&mut assignment.slot, old, new),
                 (Rename::Course(old, new), Value::Section(section)) => replace(&mut section.course, old, new),
@@ -576,10 +626,10 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
                 }
                 (Rename::Course(old, new), Value::ConflictGroup(group)) => replace_all(&mut group.courses, old, new),
                 (Rename::Course(old, new), Value::AntiConflict(rule)) => replace_all(&mut rule.courses, old, new),
-                (Rename::RoomTag(old, new), Value::Section(section)) => replace_all(&mut section.room_tags, old, new),
+                (Rename::RoomTag(old, new), Value::Meeting(section)) => replace_all(&mut section.room_tags, old, new),
                 (Rename::RoomTag(old, new), Value::RoomTag(tag)) => replace(&mut tag.name, old, new),
                 (Rename::SlotTag(old, new), Value::SlotTag(tag)) => replace(&mut tag.name, old, new),
-                (Rename::SlotTag(old, new), Value::Section(section)) => replace_all(&mut section.slot_tags, old, new),
+                (Rename::SlotTag(old, new), Value::Meeting(section)) => replace_all(&mut section.slot_tags, old, new),
                 (Rename::Department(old, new), Value::Faculty(item)) => replace(&mut item.department, old, new),
                 (Rename::Department(old, new), Value::Course(item)) => replace(&mut item.department, old, new),
                 (Rename::Department(old, new), Value::Section(item)) => replace(&mut item.department, old, new),
@@ -601,6 +651,25 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
     if let Some(metadata) = records.remove(b"solve_metadata".as_slice()) {
         rewritten.insert(b"solve_metadata".to_vec(), metadata);
     }
+    // Placement grants exist for every membership, even before placement.
+    let virtual_assignments: Vec<_> = moved
+        .iter()
+        .filter_map(|(a, b)| {
+            Some((
+                format!("assignment/{}", a.strip_prefix("section_meeting/")?),
+                format!("assignment/{}", b.strip_prefix("section_meeting/")?),
+            ))
+        })
+        .collect();
+    // Assignment permission follows the local participant even when the physical owner changes.
+    moved.retain(|(key, _)| {
+        !renames
+            .iter()
+            .any(|r| matches!(r,Rename::Transfer(old,_) if key.strip_prefix("assignment/")==Some(old.as_str())))
+    });
+    moved.extend(virtual_assignments);
+    moved.sort_unstable();
+    moved.dedup();
     *records = rewritten;
     Ok(moved)
 }
@@ -650,8 +719,10 @@ fn replace(value: &mut String, old: &str, new: &str) {
 }
 
 fn replace_selector(value: &mut String, old: &str, new: &str) {
-    if value.strip_suffix(".1") == Some(old) {
-        *value = format!("{new}.1");
+    if let Ok((owner, n)) = meetings::split_key(value)
+        && owner == old
+    {
+        *value = format!("{new}.{n}");
     } else {
         replace(value, old, new);
     }
@@ -726,29 +797,8 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
                 &mut section.workload_credits,
                 &mut section.contact_hours,
             ])?;
-            section.room_penalties.clear();
-            section.listings.clear();
-            if let Some(roster) = &mut section.attending_faculty {
-                roster.names.sort();
-                roster.names.dedup();
-            }
-            if let Some(key) = &mut section.shared_from {
-                *key = physical_key(key).to_owned();
-            }
-            for exception in &mut section.overlaps {
-                exception.other = physical_key(&exception.other).to_owned();
-            }
-            section.overlaps.sort_by(|a, b| (&a.faculty, &a.other).cmp(&(&b.faculty, &b.other)));
-            for set in [
-                &mut section.rooms,
-                &mut section.slots,
-                &mut section.faculty,
-                &mut section.room_tags,
-                &mut section.slot_tags,
-            ] {
-                set.sort();
-                set.dedup();
-            }
+            section.faculty.sort();
+            section.faculty.dedup();
             section.code.as_str()
         }
         Value::RoomTag(tag) => {
@@ -818,10 +868,32 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
             }
             list.faculty.as_str()
         }
+        Value::Meeting(m) => {
+            meetings::split_key(&m.code)?;
+            canonicalize_relational_numbers([&mut m.contact_hours])?;
+            for items in [&mut m.rooms, &mut m.room_tags, &mut m.slots, &mut m.slot_tags, &mut m.additional_faculty] {
+                items.sort();
+                items.dedup();
+            }
+            m.effects.sort_by(|a, b| a.faculty.cmp(&b.faculty));
+            m.overlaps.sort_by(|a, b| (&a.faculty, &a.other).cmp(&(&b.faculty, &b.other)));
+            m.room_exceptions.sort_by(|a, b| (&a.room, &a.other).cmp(&(&b.room, &b.other)));
+            m.code.as_str()
+        }
+        Value::SectionMeeting(link) => {
+            meetings::split_key(&link.code)?;
+            meetings::split_key(&link.meeting)?;
+            if let Some(roster) = &mut link.attending_faculty {
+                roster.names.sort();
+                roster.names.dedup();
+            }
+            link.code.as_str()
+        }
         Value::Assignment(assignment) => assignment.section.as_str(),
         Value::Placement(_) => "placement",
         Value::ConflictGroup(_) => unreachable!("handled above"),
-        Value::SectionConflict(_)
+        Value::PreparedMeeting(_)
+        | Value::SectionConflict(_)
         | Value::Diagnostic(_)
         | Value::PlacementScore(_)
         | Value::SolveMetadata(_)
@@ -979,11 +1051,17 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
     if availability.values().flat_map(|record| &record.blocked_slots).any(|slot| !slots.contains_key(slot.as_str())) {
         return Err(invalid("availability blocks an unknown time slot"));
     }
-    resolve_attendance(&mut sections, &faculty)?;
-    for section in sections.values_mut() {
-        // A prepared section carries resolved domains. The editable section
-        // retains its selectors so a later tag edit can reprepare every user.
-        for name in section.room_tags.drain(..) {
+    for section in sections.values() {
+        if !records.contains_key(format!("department/{}", section.department).as_bytes())
+            || !records.contains_key(format!("course/{}", section.course).as_bytes())
+        {
+            return Err(invalid(format!("invalid listing {}", section.code)));
+        }
+    }
+    let mut meetings = Meetings::new(&values, &sections, &faculty)?;
+    for (&key, section) in &mut meetings.domains {
+        let raw = meetings.raw[key];
+        for name in &raw.room_tags {
             section.rooms.extend(
                 room_tags
                     .get(name.as_str())
@@ -993,7 +1071,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
             );
         }
         let mut explicit = section.slots.clone();
-        for name in section.slot_tags.drain(..) {
+        for name in &raw.slot_tags {
             if slots.contains_key(name.as_str()) {
                 explicit.push(name.clone());
             }
@@ -1020,26 +1098,43 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                 let record = availability.get(teacher.as_str());
                 let windows = record.map_or(&[][..], |value| value.windows.as_slice());
                 let blocked = record.is_some_and(|value| value.blocked_slots.binary_search(name).is_ok());
-                !blocked && (explicit.contains(name) || available(slots[name.as_str()], windows))
+                !blocked
+                    && (raw.effects.iter().any(|e| &e.faculty == teacher && e.skip_windows)
+                        || explicit.contains(name)
+                        || available(slots[name.as_str()], windows))
             })
         });
     }
 
-    // Validate explicit references first. An empty domain is meaningful and
-    // is retained for unscheduled activities and incomplete scheduling input.
-    for section in sections.values() {
-        if !records.contains_key(format!("department/{}", section.department).as_bytes())
-            || !records.contains_key(format!("course/{}", section.course).as_bytes())
-            || section.rooms.iter().any(|room| !rooms.contains(room.as_str()))
-            || section.slots.iter().any(|slot| !slots.contains_key(slot.as_str()))
+    for section in meetings.domains.values() {
+        if section.rooms.iter().any(|room| !rooms.contains(room.as_str()))
+            || section.room_shares.iter().any(|share| !section.rooms.contains(&share.room))
         {
-            return Err(invalid(format!("invalid section inputs for {}", section.code)));
+            return Err(invalid(format!("invalid room for {}", section.code)));
         }
     }
-
-    let meetings = Meetings::new(&sections)?;
+    meetings.validate_containment(&slots)?;
     let (conflicts, grouped) = prepare_conflicts(&values, &sections, &meetings)?;
-    let mut placed: Vec<(&crate::wire::Section, &crate::wire::Slot, Option<&str>, SectionBlock)> = Vec::new();
+    // Check against the complete hard graph, independent of instructor order.
+    for (&key, raw) in &meetings.raw {
+        let a = &meetings.domains[key];
+        for effect in raw.effects.iter().filter(|e| e.skip_occupancy && !e.skip_preferences) {
+            for (&other, b) in &meetings.domains {
+                if key != other
+                    && b.preference_faculty.contains(&effect.faculty)
+                    && meetings.block(key).overlaps(meetings.block(other))
+                    && conflicts.get(&ordered_pair(key, other)) != Some(&0)
+                    && a.slots.iter().any(|x| b.slots.iter().any(|y| overlaps(slots[x.as_str()], slots[y.as_str()])))
+                {
+                    return Err(invalid(format!(
+                        "overlapping preference roster for {}: {key} and {other}",
+                        effect.faculty
+                    )));
+                }
+            }
+        }
+    }
+    let mut placed: Vec<(&PreparedMeeting, &crate::wire::Slot, Option<&str>, SectionBlock)> = Vec::new();
     let mut diagnostics = Vec::new();
     let mut room_penalties = BTreeMap::<String, BTreeMap<String, u32>>::new();
     let mut anti_conflicts = BTreeMap::<(&str, u32), BTreeSet<&str>>::new();
@@ -1061,25 +1156,46 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                 }
             }
             Value::AntiConflict(rule) => {
-                let source = meetings.single(&rule.section)?;
+                meetings.single(&rule.section)?;
+                let source = meetings.matching(&rule.section)?.first().copied();
+                if source.is_none() {
+                    diagnostics.push((
+                        rule.section.as_str(),
+                        "inactive_anti_conflict",
+                        format!("{} does not participate in matching", rule.section),
+                    ));
+                }
                 let mut targets = BTreeSet::new();
+                let mut inactive = Vec::new();
                 for key in &rule.sections {
-                    targets.extend(meetings.select(key)?);
+                    let selected = meetings.matching(key)?;
+                    if selected.is_empty() {
+                        inactive.push(key.as_str());
+                    }
+                    targets.extend(selected);
                 }
                 for course in &rule.courses {
                     if !records.contains_key(format!("course/{course}").as_bytes()) {
                         return Err(invalid(format!("unknown anti-conflict course {course}")));
                     }
-                    for listing in sections.values().filter(|s| s.meeting_of.is_none() && s.course == *course) {
-                        targets.extend(meetings.select(&listing.code)?);
+                    for listing in sections.values().filter(|s| s.course == *course) {
+                        targets.extend(meetings.matching(&listing.code)?);
                     }
+                }
+                if !inactive.is_empty() {
+                    diagnostics.push((
+                        &rule.section,
+                        "inactive_anti_targets",
+                        format!("No matching participation for {}", inactive.join(", ")),
+                    ));
                 }
                 if let Some(single) = source {
                     targets.remove(single);
                     anti_conflicts.entry((single, rule.priority)).or_default().extend(targets);
                 }
             }
-            Value::SectionConflict(_)
+            Value::PreparedMeeting(_)
+            | Value::SectionConflict(_)
             | Value::Diagnostic(_)
             | Value::PlacementScore(_)
             | Value::SolveMetadata(_)
@@ -1096,11 +1212,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                     if request.slot.as_deref().is_some_and(|key| !slots.contains_key(key)) {
                         return Err(invalid(format!("unknown preference target for {}", list.faculty)));
                     }
-                    let counted = |key: &str| {
-                        let activity = &sections[key];
-                        activity.faculty.contains(&list.faculty)
-                            && !activity.overlaps.iter().any(|e| e.faculty == list.faculty)
-                    };
+                    let counted = |key: &str| meetings.domains[key].preference_faculty.contains(&list.faculty);
                     if let Some(selector) = &request.section {
                         request.meetings =
                             meetings.select(selector)?.into_iter().filter(|k| counted(k)).map(str::to_owned).collect();
@@ -1184,11 +1296,10 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
             }
             Value::Assignment(assignment) => {
                 let changed = changed_assignments.contains(assignment.section.as_str());
-                let section = sections.get(assignment.section.as_str());
+                let section = meetings.domains.get(assignment.section.as_str());
                 let slot = slots.get(assignment.slot.as_str());
                 let eligible = section.zip(slot).filter(|(section, _)| {
-                    is_activity(section)
-                        && section.slots.contains(&assignment.slot)
+                    section.slots.contains(&assignment.slot)
                         && !assignment.room.as_ref().map_or(section.requires_room, |room| !section.rooms.contains(room))
                 });
                 if !records.contains_key(b"placement".as_slice()) {
@@ -1197,11 +1308,19 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                 // Retain the raw record for optimistic repairs, even when
                 // the current inputs can no longer support its assignment.
                 if let Some((section, slot)) = eligible {
-                    let block = section_block(section);
+                    let block = meetings.block(&section.code);
                     let conflict = placed.iter().find(|&&(other, other_slot, other_room, other_block)| {
                         block.overlaps(other_block)
                             && overlaps(slot, other_slot)
-                            && (assignment.room.as_deref().is_some_and(|room| Some(room) == other_room)
+                            && (section.reserves_room
+                                && other.reserves_room
+                                && assignment.room.as_deref().is_some_and(|room| {
+                                    Some(room) == other_room
+                                        && !section
+                                            .room_shares
+                                            .iter()
+                                            .any(|share| share.room == room && share.other == other.code)
+                                })
                                 || conflicts.get(&ordered_pair(&other.code, &section.code)) == Some(&0))
                     });
                     if let Some(&(other, _, _, _)) = conflict {
@@ -1224,7 +1343,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
             _ => {}
         }
     }
-    for section in sections.values().filter(|section| is_activity(section)) {
+    for section in meetings.domains.values() {
         if section.slots.is_empty() {
             diagnostics.push((&section.code, "empty_time_domain", format!("{} has no eligible times", section.code)));
         }
@@ -1232,8 +1351,6 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
             diagnostics.push((&section.code, "empty_room_domain", format!("{} has no eligible rooms", section.code)));
         }
         let mut prepared = section.clone();
-        prepared.listings = meetings.listings[section.code.as_str()].iter().map(|s| s.to_string()).collect();
-        prepared.attending_faculty = None;
         if let Some(penalties) = room_penalties.remove(&section.code) {
             prepared.room_penalties = penalties
                 .into_iter()
@@ -1242,8 +1359,8 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                 .collect();
         }
         leaves.push(leaf(
-            ["prepared_section", &section.code],
-            Record { value: Some(Value::Section(prepared)) }.encode_to_vec(),
+            ["prepared_meeting", &section.code],
+            Record { value: Some(Value::PreparedMeeting(prepared)) }.encode_to_vec(),
         ));
     }
     for rule in grouped {
@@ -1276,10 +1393,10 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                 continue;
             }
             let Some(slot) = placed_slots.get(single) else { continue };
-            let block = section_block(&sections[single]);
+            let block = meetings.block(single);
             let mut targets = group
                 .iter()
-                .filter(|target| block.overlaps(section_block(&sections[**target])))
+                .filter(|target| block.overlaps(meetings.block(target)))
                 .filter_map(|target| placed_slots.get(target))
                 .peekable();
             if targets.peek().is_some() && !targets.any(|target| target == slot) {
@@ -1552,7 +1669,7 @@ pub(crate) fn explain_coverage(records: &Records, report: &mut crate::wire::Cove
     let values = records
         .iter()
         .filter(|(key, _)| {
-            [b"section/".as_slice(), b"faculty/", b"course/", b"conflict_group/"]
+            [b"section/".as_slice(), b"meeting/", b"section_meeting/", b"faculty/", b"course/", b"conflict_group/"]
                 .iter()
                 .any(|prefix| key.starts_with(prefix))
         })
@@ -1571,8 +1688,7 @@ pub(crate) fn explain_coverage(records: &Records, report: &mut crate::wire::Cove
             _ => {}
         }
     }
-    resolve_attendance(&mut sections, &faculty)?;
-    let meetings = Meetings::new(&sections)?;
+    let meetings = Meetings::new(&values, &sections, &faculty)?;
     collect_conflicts(&values, &sections, &meetings, Some(&mut reasons))?;
     for omitted in &mut report.omissions {
         for other in omitted.trials.iter_mut().flat_map(|trial| &mut trial.displaced) {
@@ -1627,10 +1743,7 @@ fn collect_conflicts<'a>(
         }
         let members: Vec<_> = sections
             .values()
-            .filter(|section| {
-                section.meeting_of.is_none()
-                    && (explicit.contains(section.code.as_str()) || courses.contains(section.course.as_str()))
-            })
+            .filter(|section| explicit.contains(section.code.as_str()) || courses.contains(section.course.as_str()))
             .collect();
         for (i, first) in members.iter().enumerate() {
             for second in &members[i + 1..] {
@@ -1670,7 +1783,7 @@ fn collect_conflicts<'a>(
     // Count student choices by original course, even for unscheduled
     // sections. An alias of the same meeting adds no separate choice.
     let mut choices = BTreeMap::<_, BTreeSet<_>>::new();
-    for section in sections.values().filter(|section| section.meeting_of.is_none()) {
+    for section in sections.values() {
         choices
             .entry(section.course.as_str())
             .or_default()
@@ -1763,8 +1876,12 @@ fn collect_conflicts<'a>(
                     merged.insert(pair, 0);
                 }
             }
-        } else if left.as_slice() == [first] && right.as_slice() == [second] {
-            merged.entry((first, second)).or_insert(priority);
+        } else if left.len() == 1
+            && right.len() == 1
+            && meetings.domains[left[0]].listings.len() == 1
+            && meetings.domains[right[0]].listings.len() == 1
+        {
+            merged.entry(ordered_pair(left[0], right[0])).or_insert(priority);
         } else {
             grouped.push(SectionConflict {
                 first: first.into(),
@@ -1775,7 +1892,7 @@ fn collect_conflicts<'a>(
             });
         }
     }
-    for (listing, group) in &meetings.all {
+    for (listing, group) in &meetings.within {
         for (i, &a) in group.iter().enumerate() {
             for &b in &group[i + 1..] {
                 let pair = ordered_pair(a, b);
@@ -1791,20 +1908,23 @@ fn collect_conflicts<'a>(
     // Faculty overlaps dominate any softer curriculum rule for the
     // same physical pair and belong in the shared prepared contract.
     let mut taught = BTreeMap::<_, Vec<_>>::new();
-    for section in sections.values().filter(|section| is_activity(section)) {
-        for faculty in &section.faculty {
-            taught.entry(faculty.as_str()).or_default().push(section.code.as_str());
+    for (&key, domain) in &meetings.domains {
+        for name in &domain.faculty {
+            taught.entry(name.as_str()).or_default().push(key);
         }
     }
     for (faculty, schedule) in taught {
         for (index, first) in schedule.iter().enumerate() {
             for second in &schedule[index + 1..] {
-                if sections[*first].overlaps.iter().any(|e| e.faculty == faculty && e.other == *second)
-                    || sections[*second].overlaps.iter().any(|e| e.faculty == faculty && e.other == *first)
-                {
+                let pair = ordered_pair(first, second);
+                let waived = |key: &str, other: &str| {
+                    let m = meetings.raw[key];
+                    m.effects.iter().any(|e| e.faculty == faculty && e.skip_occupancy)
+                        || m.overlaps.iter().any(|e| e.faculty == faculty && e.other == other)
+                };
+                if waived(first, second) || waived(second, first) {
                     continue;
                 }
-                let pair = ordered_pair(first, second);
                 if let Some(map) = reasons.as_deref_mut()
                     && let Some(entries) = map.get_mut(&(pair.0.into(), pair.1.into()))
                 {
@@ -1814,16 +1934,12 @@ fn collect_conflicts<'a>(
             }
         }
     }
-    merged.retain(|&(a, b), _| section_block(&sections[a]).overlaps(section_block(&sections[b])));
+    merged.retain(|&(a, b), _| meetings.block(a).overlaps(meetings.block(b)));
     Ok((merged, grouped))
 }
 
 fn section_block(section: &crate::wire::Section) -> SectionBlock {
-    SectionBlock::from_code(section.meeting_of.as_deref().unwrap_or(&section.code))
-}
-
-fn is_activity(section: &crate::wire::Section) -> bool {
-    section.primary_section.is_none() && section.shared_from.is_none() && !section.unscheduled
+    SectionBlock::from_code(&section.code)
 }
 
 fn meeting<'a>(
@@ -1840,42 +1956,44 @@ fn ordered_pair<'a>(a: &'a str, b: &'a str) -> SectionPair<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{ConflictGroup, Course, FacultyOverlap, FacultyRoster, Section};
+    use crate::wire::{ConflictGroup, Course, FacultyEffect, FacultyOverlap, Meeting, Section, SectionMeeting};
 
+    fn owned(code: &str) -> [Value; 2] {
+        [
+            Value::Meeting(Meeting { code: code.into(), ..Default::default() }),
+            Value::SectionMeeting(SectionMeeting { code: code.into(), meeting: code.into(), ..Default::default() }),
+        ]
+    }
     #[test]
     fn shared_meetings_preserve_choices_sibling_edges_and_curriculum_flags() {
-        let listing =
-            |code: &str, course: &str| Section { code: code.into(), course: course.into(), ..Default::default() };
-        let child =
-            |code: &str| Section { meeting_of: Some(code.rsplit_once('.').unwrap().0.into()), ..listing(code, "A") };
-        let mut sections = BTreeMap::from([
-            ("A-01B", listing("A-01B", "A")),
-            ("A-01B.2", child("A-01B.2")),
-            (
-                "A-01B.3",
-                Section {
-                    attending_faculty: Some(FacultyRoster::default()),
-                    counts_toward_contact: Some(false),
-                    ..child("A-01B.3")
-                },
-            ),
-            ("A-02B", listing("A-02B", "A")),
-            ("A-02B.2", Section { shared_from: Some("A-01B.2".into()), ..child("A-02B.2") }),
-            ("B-01", listing("B-01", "B")),
-        ]);
-        resolve_attendance(&mut sections, &BTreeSet::new()).unwrap();
-        let group = Value::ConflictGroup(ConflictGroup {
+        let sections = BTreeMap::from(
+            ["A-01B", "A-02B", "B-01"]
+                .map(|code| (code, Section { code: code.into(), course: code[..1].into(), ..Default::default() })),
+        );
+        let mut values = vec![Value::ConflictGroup(ConflictGroup {
             courses: vec!["A".into(), "B".into()],
             priority: 1,
             ..Default::default()
-        });
-        let values = [group];
-        let meetings = Meetings::new(&sections).unwrap();
-        assert_eq!(meetings.listings["A-01B.2"], ["A-01B", "A-02B"]);
+        })];
+        for code in ["A-01B.1", "A-01B.2", "A-01B.3", "A-02B.1", "B-01.1"] {
+            values.extend(owned(code));
+        }
+        values.push(Value::SectionMeeting(SectionMeeting {
+            code: "A-02B.2".into(),
+            meeting: "A-01B.2".into(),
+            reason: "Separate matching group".into(),
+            participates_in_matching: Some(false),
+            ..Default::default()
+        }));
+        let meetings = Meetings::new(&values, &sections, &BTreeSet::new()).unwrap();
+        assert_eq!(meetings.domains["A-01B.2"].listings, ["A-01B", "A-02B"]);
         assert_eq!(meetings.single("A-02B.2").unwrap(), Some("A-01B.2"));
         assert!(meetings.single("A-01B").is_err());
-        assert_eq!(meetings.single("A-01B.1").unwrap(), Some("A-01B"));
-        assert_eq!(section_block(&sections["A-01B.3"]), SectionBlock::B);
+        assert_eq!(meetings.single("A-01B.1").unwrap(), Some("A-01B.1"));
+        assert_eq!(meetings.block("A-01B.3"), SectionBlock::B);
+        assert_eq!(meetings.matching("A-02B").unwrap(), ["A-02B.1"]);
+        assert!(meetings.matching("A-02B.2").unwrap().is_empty());
+        assert_eq!(meetings.matching("A-01B.2").unwrap(), ["A-01B.2"]);
         let (edges, groups) = prepare_conflicts(&values, &sections, &meetings).unwrap();
         assert_eq!(edges.len(), 4);
         assert_eq!(edges[&("A-01B.2", "A-01B.3")], 0);
@@ -1883,37 +2001,56 @@ mod tests {
         assert_eq!(groups[0].priority, 6);
         assert_eq!(groups[0].first_meetings.len(), 3);
         assert_eq!(groups[1].first_meetings.len(), 2);
-        sections.get_mut("A-01B.3").unwrap().participates_in_curriculum = Some(false);
-        let (edges, groups) = prepare_conflicts(&values, &sections, &Meetings::new(&sections).unwrap()).unwrap();
-        assert_eq!((edges.len(), groups[0].first_meetings.len()), (4, 2));
+        for v in &mut values {
+            if let Value::SectionMeeting(link) = v {
+                match link.code.as_str() {
+                    "A-01B.3" => {
+                        link.reason = "Optional".into();
+                        link.participates_in_curriculum = Some(false)
+                    }
+                    "A-02B.2" => link.within_section = Some(false),
+                    _ => {}
+                }
+            }
+        }
+        let meetings = Meetings::new(&values, &sections, &BTreeSet::new()).unwrap();
+        let (edges, groups) = prepare_conflicts(&values, &sections, &meetings).unwrap();
+        assert_eq!((edges.len(), groups[0].first_meetings.len()), (3, 2));
+        assert_eq!(edges[&("A-01B.2", "A-01B.3")], 0);
+        assert_eq!(groups[1].first_meetings.len(), 2);
     }
 
     #[test]
     fn faculty_waiver_preserves_other_teachers_and_curriculum() {
-        let section = |code: &str| Section {
-            code: code.into(),
-            course: code.into(),
-            faculty: vec!["Ada".into(), "Ben".into()],
-            ..Default::default()
-        };
-        let exception =
-            |name: &str| FacultyOverlap { faculty: name.into(), other: "B".into(), reason: "approved".into() };
-        let mut sections = BTreeMap::from([("A", section("A")), ("B", section("B"))]);
-        let group = Value::ConflictGroup(ConflictGroup {
+        let sections = BTreeMap::from(["A", "B"].map(|code| {
+            (
+                code,
+                Section {
+                    code: code.into(),
+                    course: code.into(),
+                    faculty: vec!["Ada".into(), "Ben".into()],
+                    ..Default::default()
+                },
+            )
+        }));
+        let mut values = vec![Value::ConflictGroup(ConflictGroup {
             courses: vec!["A".into(), "B".into()],
             priority: 1,
             ..Default::default()
-        });
-        let values = [group];
-        sections.get_mut("A").unwrap().overlaps.push(exception("Ada"));
-        let priority = |sections: &BTreeMap<&str, Section>| {
-            prepare_conflicts(&values, sections, &Meetings::new(sections).unwrap()).unwrap().0[&("A", "B")]
-        };
-        assert_eq!(priority(&sections), 0);
-        sections.get_mut("A").unwrap().overlaps.push(exception("Ben"));
-        assert_eq!(priority(&sections), 1);
-        sections.get_mut("B").unwrap().overlaps.push(FacultyOverlap { other: "A".into(), ..exception("Ada") });
-        assert!(resolve_attendance(&mut sections, &BTreeSet::from(["Ada", "Ben"])).is_err());
+        })];
+        values.extend(owned("A.1"));
+        values.extend(owned("B.1"));
+        let faculty = BTreeSet::from(["Ada", "Ben"]);
+        for (name, expected) in [("Ada", 0), ("Ben", 1)] {
+            let Value::Meeting(m) = &mut values[1] else { panic!() };
+            m.overlaps.push(FacultyOverlap { faculty: name.into(), other: "B.1".into(), reason: "approved".into() });
+            m.effects.push(FacultyEffect { faculty: name.into(), skip_preferences: true, ..Default::default() });
+            let meetings = Meetings::new(&values, &sections, &faculty).unwrap();
+            assert_eq!(prepare_conflicts(&values, &sections, &meetings).unwrap().0[&("A.1", "B.1")], expected);
+        }
+        let Value::Meeting(m) = &mut values[3] else { panic!() };
+        m.overlaps.push(FacultyOverlap { faculty: "Ada".into(), other: "A.1".into(), reason: "duplicate".into() });
+        assert!(Meetings::new(&values, &sections, &faculty).is_err());
     }
 
     #[test]
@@ -1937,15 +2074,20 @@ mod tests {
                 ..ConflictGroup::default()
             })
         };
-        let values = [
+        let mut values = vec![
             group("boost", &["A", "B", "C"], 1, None, &[]),
             group("reduce", &[], 0, Some(2), &["boost"]),
             Value::Course(Course { code: "A".into(), prerequisites: vec!["C".into()], ..Course::default() }),
             Value::Course(Course { code: "C".into(), ..Course::default() }),
         ];
+        for code in ["A-01.1", "B-01.1", "C-01.1", "C-02.1"] {
+            values.extend(owned(code));
+        }
         assert_eq!(
-            prepare_conflicts(&values, &sections, &Meetings::new(&sections).unwrap()).unwrap().0,
-            BTreeMap::from([(("A-01", "B-01"), 7), (("B-01", "C-01"), 7), (("B-01", "C-02"), 7),])
+            prepare_conflicts(&values, &sections, &Meetings::new(&values, &sections, &BTreeSet::new()).unwrap())
+                .unwrap()
+                .0,
+            BTreeMap::from([(("A-01.1", "B-01.1"), 7), (("B-01.1", "C-01.1"), 7), (("B-01.1", "C-02.1"), 7),])
         );
     }
 }

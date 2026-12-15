@@ -1,4 +1,4 @@
-import { sectionDetails } from "./section";
+import { sectionDetails, meetingOwner } from "./section";
 import type { Records } from "./records";
 import { buildInput, identity, inputLabel, sameInput, type InputRef, type InputValue, type InputWrite } from "./inputs";
 
@@ -130,12 +130,13 @@ export class Draft {
         // A rename reserves both natural keys. Continue editing the desired
         // value by the original key until the server applies the cascade.
         const after = write.action === "delete" ? undefined : buildInput(write, previous, entry?.destination);
-        if (write.action === "add" && after?.kind === "section" && !("slots" in write.fields) && !("slot_tags" in write.fields)) {
-            const s = after.value;
-            const course = this.value({ kind: "course", key: s.course }, lookup);
-            if (!s.unscheduled && !s.primary_section && !s.shared_from && course?.kind === "course") {
-                const { defaultCore } = sectionDetails(s, course.value);
-                if (defaultCore && this.value({ kind: "slot_tag", key: defaultCore }, lookup)) s.slot_tags = [defaultCore];
+        if (write.action === "add" && after?.kind === "meeting" && !("slots" in write.fields) && !("slot_tags" in write.fields)) {
+            const meeting = after.value;
+            const s = this.value({kind:"section",key:meetingOwner(meeting.code)},lookup);
+            if (s?.kind === "section") {
+                const course = this.value({kind:"course",key:s.value.course},lookup);
+                const { defaultCore } = sectionDetails(s.value, course?.kind === "course" ? course.value : undefined, meeting);
+                if (defaultCore && this.value({ kind: "slot_tag", key: defaultCore }, lookup)) meeting.slot_tags = [defaultCore];
             }
         }
         let destination: InputRef | undefined;

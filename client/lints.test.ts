@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { buildInput } from "./inputs";
 import { Draft } from "./draft";
 import { sectionDetails } from "./section";
 import { collectLints } from "./lints";
@@ -15,16 +16,19 @@ test("workload shares, missing totals, aliases and SI contact time", () => {
             minimum_workload_credits: 4, maximum_workload_credits: 5 });
     }
     const primary: Records["section"] = { code: "CS 1000-01B", course: "CS 1000", department: "CS",
-        faculty: ["Ada", "Ben"], slots: [], rooms: [], room_tags: [], slot_tags: [], room_penalties: [],
-        meeting_of: null, shared_from: null, attending_faculty: null, counts_toward_contact: null,
-        participates_in_curriculum: null, overlaps: [], listings: [], primary_section: null, requires_room: false, credit_hours: 3, unscheduled: true,
+        faculty: ["Ada", "Ben"], primary_section: null, credit_hours: 3, unscheduled: false,
         workload_credits: 6, campus: null, contact_hours: null, schedule_type: null, enrollment_classification: null, delivery_method: null, seats_capacity: null, waitlist_capacity: null };
     put("section", primary.code, primary);
     put("section", "alias", { ...primary, code: "alias", department: "BIO", primary_section: primary.code });
     put("section", "unknown", { ...primary, code: "unknown", faculty: ["Ben"], workload_credits: null });
-    const si = { ...primary, code: "si", meeting_of: primary.code, counts_toward_contact: false, contact_hours: 1, schedule_type: "si", slots: ["short"] };
-    put("section", "si", si);
-    put("section", "si", si, true);
+    const key = primary.code+".2";
+    const si = buildInput({action:"add",ref:{kind:"meeting",key},fields:{contact_hours:1,schedule_type:"si",slots:["short"]}},undefined);
+    const link = buildInput({action:"add",ref:{kind:"section_meeting",key},fields:{meeting:key,counts_toward_contact:false}},undefined);
+    if (si.kind!=="meeting" || link.kind!=="section_meeting") throw new Error("Missing SI records");
+    put("meeting",key,si.value);
+    put("section_meeting",key,link.value);
+    put("prepared_meeting",key,{...si.value,faculty:[],listings:[primary.code],owner:primary.code,credit_hours:null,
+        department:"CS",preference_faculty:[],reserves_room:false,room_penalties:[],room_shares:[]});
     put("slot", "short", { name: "short", days: 1, start: 600, duration: 50 });
     const lints = collectLints(data);
     expect(lints.filter(l => l.kind === "faculty.below_minimum").map(l => l.subject.key)).toEqual(["Ada", "Eve"]);
@@ -50,7 +54,11 @@ test("section defaults remain live and decisions have distinct findings", () => 
     const c = draft.value(course, lookup);
     const s = draft.value(ref, lookup);
     if (c?.kind !== "course" || s?.kind !== "section") throw new Error("Missing inputs");
-    expect(s.value.slot_tags).toEqual([tag]);
+    const meeting = {kind:"meeting",key:ref.key+".1"} as const;
+    draft.stage({action:"add",ref:meeting,fields:{}},lookup);
+    const m = draft.value(meeting,lookup);
+    if (m?.kind !== "meeting") throw new Error("Missing meeting");
+    expect(m.value.slot_tags).toEqual([tag]);
     expect(s.value.workload_credits).toBeNull();
     expect(sectionDetails(s.value, { ...c.value, workload_credits: 4 }).workload).toBe(4);
     const data = new Dataset();

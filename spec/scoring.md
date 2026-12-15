@@ -18,7 +18,7 @@ Rules
 | Rule | Domain | Violations |
 |------|--------|------------|
 | Unplaced | One activity | One if unplaced, including in a partial schedule. |
-| Room occupancy | Activities using the same room | Overlapping meetings cannot share a room. Enforce as a placement constraint. |
+| Room occupancy | Activities using the same room | Forbid overlapping reservations except for [authorized pairs](meetings.md#space-and-partial-schedules). |
 | Hard curriculum, faculty or sibling conflict | Two physical activities | Prohibit overlap. An exception removes only the named instructor's contribution. |
 | Soft curriculum conflict | Union of both offerings' participating activities | Count one violation if any placed pair across the two sets overlaps. Use one SAT hallpass for all such combinations. |
 | Anti-conflict | Source and target group | One if the source and at least one target sharing a term half are placed and no such placed target has the source's exact slot. |

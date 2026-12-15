@@ -34,7 +34,7 @@ const session = await connect(endpoint, { credentials: {
 
 async function write<K extends InputKind>(kind: K, row: Records[K]): Promise<void> {
     const ref: InputRef = refOf<InputKind>(kind, row);
-    const identity = kind === "course" || kind === "section" ? ["code"]
+    const identity = kind === "course" || kind === "section" || kind === "meeting" || kind === "section_meeting" ? ["code"]
         : kind === "preferences" || kind === "availability" ? ["faculty"]
         : kind === "anti_conflict" ? ["section"]
         : kind === "conflict_group" ? ["department", "program", "name"] : ["name"];

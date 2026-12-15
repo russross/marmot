@@ -1,8 +1,8 @@
-use crate::input::{Days, Input, Section};
+use crate::input::{Days, Input, Meeting};
 use crate::score::*;
 use std::collections::BTreeMap;
 
-pub fn compute_neighbors(sections: &mut [Section], criteria: &[Criterion]) {
+pub fn compute_neighbors(sections: &mut [Meeting], criteria: &[Criterion]) {
     for (i, criterion) in criteria.iter().enumerate() {
         let neighbors = criterion.placement_domain();
         for &section in &neighbors {

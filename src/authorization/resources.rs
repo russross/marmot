@@ -1,5 +1,6 @@
 //! Natural-key resource identities and their owning scopes.
 use super::{GrantScope, Resource};
+use crate::transactions::meetings::split_key;
 use crate::wire::record::Value;
 
 pub fn record_key(value: &Value) -> Option<String> {
@@ -18,12 +19,15 @@ pub fn record_key(value: &Value) -> Option<String> {
         Value::Availability(value) => ("availability", &value.faculty),
         Value::Preferences(value) => ("preferences", &value.faculty),
         Value::Section(value) => ("section", &value.code),
+        Value::Meeting(value) => ("meeting", &value.code),
+        Value::SectionMeeting(value) => ("section_meeting", &value.code),
         Value::Assignment(value) => ("assignment", &value.section),
         Value::AntiConflict(value) => ("anti_conflict", &value.section),
         Value::ConflictGroup(value) => {
             return Some(format!("conflict_group/{}\0{}\0{}", value.department, value.program, value.name));
         }
-        Value::SectionConflict(_)
+        Value::PreparedMeeting(_)
+        | Value::SectionConflict(_)
         | Value::Diagnostic(_)
         | Value::PlacementScore(_)
         | Value::SolveMetadata(_)
@@ -80,6 +84,17 @@ pub fn record_resource(value: &Value, lookup: impl Fn(&str) -> Option<Value>) ->
             faculty_owner = Some(value.faculty.clone());
             Some(faculty_department(&value.faculty, &lookup)?)
         }
+        Value::Meeting(_) | Value::SectionMeeting(_) => {
+            let code = match value {
+                Value::Meeting(m) => &m.code,
+                Value::SectionMeeting(link) => &link.code,
+                _ => unreachable!(),
+            };
+            let (owner, _) = split_key(code).map_err(|_| "invalid meeting key")?;
+            let section = section_reference(owner, false, &lookup)?;
+            instructors = section.faculty;
+            Some(section.department)
+        }
         Value::Assignment(value) => {
             let section = section_reference(&value.section, true, &lookup)?;
             instructors = section.faculty;
@@ -115,7 +130,8 @@ pub fn scope_resource(scope: &GrantScope, lookup: impl Fn(&str) -> Option<Value>
             if let Some(value) = lookup(key) {
                 return record_resource(&value, lookup);
             }
-            if let Some(name) = key.strip_prefix("anti_conflict/").and_then(|s| s.strip_suffix(".1"))
+            if let Some(name) =
+                key.strip_prefix("anti_conflict/").and_then(|s| split_key(s).ok().map(|(owner, _)| owner))
                 && let Some(value) = lookup(&format!("section/{name}"))
             {
                 return Ok(RecordResource { key: key.clone(), ..record_resource(&value, lookup)? });
@@ -147,17 +163,20 @@ fn section_reference(
     require_activity: bool,
     lookup: &impl Fn(&str) -> Option<Value>,
 ) -> Result<crate::wire::Section, String> {
-    let code = code.strip_suffix(".1").unwrap_or(code);
+    let code = if let Ok((base, _)) = split_key(code) {
+        if !matches!(lookup(&format!("section_meeting/{code}")), Some(Value::SectionMeeting(_))) {
+            return Err(format!("missing membership {code}"));
+        }
+        base
+    } else if require_activity {
+        return Err(format!("expected a numbered meeting for {code}"));
+    } else {
+        code
+    };
     match lookup(&format!("section/{code}")) {
-        Some(Value::Section(mut section))
+        Some(Value::Section(section))
             if !require_activity || (section.primary_section.is_none() && !section.unscheduled) =>
         {
-            if let Some(parent) = &section.meeting_of {
-                let Some(Value::Section(listing)) = lookup(&format!("section/{parent}")) else {
-                    return Err(format!("missing section {parent}"));
-                };
-                section.faculty = listing.faculty;
-            }
             Ok(section)
         }
         Some(Value::Section(_)) => Err(format!("section {code} does not own an activity")),
@@ -198,7 +217,7 @@ pub fn authorize_record_change(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Assignment, Faculty, FacultyPreferenceList, FacultyRoster, Section};
+    use crate::wire::{Assignment, Faculty, FacultyPreferenceList, FacultyRoster, Section, SectionMeeting};
 
     #[test]
     fn additional_meeting_placement_authority_uses_the_listing_roster() {
@@ -209,10 +228,9 @@ mod tests {
                 faculty: vec!["Ada".into()],
                 ..Default::default()
             })),
-            "section/CS 1000-01.2" => Some(Value::Section(Section {
+            "section_meeting/CS 1000-01.2" => Some(Value::SectionMeeting(SectionMeeting {
                 code: "CS 1000-01.2".into(),
-                department: "Computing".into(),
-                meeting_of: Some("CS 1000-01".into()),
+                meeting: "CS 1000-01.2".into(),
                 attending_faculty: Some(FacultyRoster::default()),
                 ..Default::default()
             })),
@@ -276,23 +294,26 @@ mod tests {
         assert_eq!(department("Math").department.as_deref(), Some("Math"));
         assert!(record_resource(&preferences, |_| None).is_err());
 
-        let assignment = Value::Assignment(Assignment { section: "CS 1010-01".into(), ..Default::default() });
-        let placement = record_resource(&assignment, |_| {
-            Some(Value::Section(Section {
-                department: "Computing".into(),
-                faculty: vec!["Alice".into()],
-                ..Default::default()
-            }))
-        })
-        .unwrap();
-        assert_eq!(placement.key, "assignment/CS 1010-01");
+        let assignment = Value::Assignment(Assignment { section: "CS 1010-01.1".into(), ..Default::default() });
+        let resolve = |alias: Option<String>| {
+            record_resource(&assignment, |key| match key {
+                "section_meeting/CS 1010-01.1" => Some(Value::SectionMeeting(SectionMeeting {
+                    code: "CS 1010-01.1".into(),
+                    meeting: "CS 1010-01.1".into(),
+                    ..Default::default()
+                })),
+                "section/CS 1010-01" => Some(Value::Section(Section {
+                    department: "Computing".into(),
+                    faculty: vec!["Alice".into()],
+                    primary_section: alias.clone(),
+                    ..Default::default()
+                })),
+                _ => None,
+            })
+        };
+        let placement = resolve(None).unwrap();
+        assert_eq!(placement.key, "assignment/CS 1010-01.1");
         assert_eq!(placement.instructors, ["Alice"]);
-        assert!(
-            record_resource(&assignment, |_| Some(Value::Section(Section {
-                primary_section: Some("CS 1010-02".into()),
-                ..Default::default()
-            })))
-            .is_err()
-        );
+        assert!(resolve(Some("CS 1010-02".into())).is_err());
     }
 }

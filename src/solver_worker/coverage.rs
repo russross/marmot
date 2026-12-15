@@ -39,7 +39,7 @@ pub(super) fn diagnose(input: &Input, schedule: &mut Schedule, pins: &PlacementP
                 for entry in &log.moves {
                     if let &PlacementLogEntry::Remove { section: other, time_slot, room: prior } = entry {
                         let mut reasons = Vec::new();
-                        if let Some(shared) = prior.filter(|_| prior == room) {
+                        if let Some(shared) = prior.filter(|&r| prior == room && input.room_exclusive(r, i, other)) {
                             reasons.push(format!("Same room: {}", room_name(shared)));
                         }
                         trial.displaced.push(Displacement {

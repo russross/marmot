@@ -14,6 +14,7 @@ pub(crate) mod calendar;
 pub(crate) mod catalog;
 mod curriculum;
 pub(crate) mod facilities;
+mod meetings;
 pub(crate) mod organization;
 mod placement;
 pub mod policies;
@@ -61,6 +62,7 @@ impl Store {
             db.execute(catalog::SCHEMA)?;
             db.execute(availability::SCHEMA)?;
             db.execute(sections::SCHEMA)?;
+            meetings::create(db)?;
             db.execute(curriculum::SCHEMA)?;
             db.execute(placement::SCHEMA)?;
             db.execute(preferences::SCHEMA)?;
@@ -205,6 +207,11 @@ impl Store {
                 preferences::delete(&db, key)?;
                 continue;
             }
+
+            if meetings::handles(key) {
+                meetings::delete(&db, key)?;
+                continue;
+            }
             if sections::handles(key) {
                 sections::delete(&db, key)?;
                 continue;
@@ -242,6 +249,11 @@ impl Store {
             }
             if preferences::handles(key) {
                 preferences::save(&db, value)?;
+                continue;
+            }
+
+            if meetings::handles(key) {
+                meetings::save(&db, value)?;
                 continue;
             }
             if sections::handles(key) {
@@ -284,6 +296,7 @@ fn load(db: &Connection) -> Result<Records, CommitError> {
     availability::load(db, &mut result)?;
     preferences::load(db, &mut result)?;
     sections::load(db, &mut result)?;
+    meetings::load(db, &mut result)?;
     curriculum::load(db, &mut result)?;
     placement::load(db, &mut result)?;
     Ok(result)

@@ -600,23 +600,24 @@ pub(super) fn encode_room_conflicts(input: &Input, encoding: &mut Encoding) -> R
 
     // For each room, prevent overlapping section assignments
     for (room, sections) in room_to_sections {
-        // Skip if only one section can use this room
-        if sections.len() < 2 {
-            continue;
-        }
+        encode_room_pairs(input, encoding, room, &sections)?;
+    }
+    Ok(())
+}
 
-        // For each pair of sections that could use this room
-        for i in 0..sections.len() {
-            for j in (i + 1)..sections.len() {
-                // skip if these two sections are in hard conflict with each other
-                if input.sections[sections[i]].hard_conflicts.contains(&sections[j]) {
-                    continue;
-                }
-                encode_room_conflict(input, encoding, sections[i], sections[j], room)?;
+fn encode_room_pairs(input: &Input, encoding: &mut Encoding, room: usize, sections: &[usize]) -> Result<()> {
+    // For each pair of sections that could use this room
+    for i in 0..sections.len() {
+        for j in (i + 1)..sections.len() {
+            // skip if these two sections are in hard conflict with each other
+            if !input.room_exclusive(room, sections[i], sections[j])
+                || input.sections[sections[i]].hard_conflicts.contains(&sections[j])
+            {
+                continue;
             }
+            encode_room_conflict(input, encoding, sections[i], sections[j], room)?;
         }
     }
-
     Ok(())
 }
 
@@ -673,15 +674,26 @@ fn encode_room_conflict(
 }
 
 // Link section placements to room occupancy and exclude overlapping occupancy.
-pub(super) fn encode_room_occupancy(input: &Input, encoding: &mut Encoding) {
+pub(super) fn encode_room_occupancy(input: &Input, encoding: &mut Encoding) -> Result<()> {
     let mut rooms = BTreeMap::<usize, BTreeMap<(usize, SectionBlock), Vec<usize>>>::new();
     for &(section, room) in encoding.section_room_vars.keys() {
+        if !input.sections[section].reserves_room {
+            continue;
+        }
         for slot in &input.sections[section].time_slots {
             rooms.entry(room).or_default().entry((slot.time_slot, input.block(section))).or_default().push(section);
         }
     }
 
     for (room, slots) in rooms {
+        // Occupancy proxies erase the identity needed for pair-specific sharing.
+        if slots.values().flatten().any(|&s| input.sections[s].room_shares.iter().any(|&(r, _)| r == room)) {
+            let mut users: Vec<_> = slots.into_values().flatten().collect();
+            users.sort_unstable();
+            users.dedup();
+            encode_room_pairs(input, encoding, room, &users)?;
+            continue;
+        }
         let mut occupancies: Vec<(usize, SectionBlock, i32)> = Vec::new();
         for ((slot, block), mut sections) in slots {
             sections.sort_unstable();
@@ -715,6 +727,7 @@ pub(super) fn encode_room_occupancy(input: &Input, encoding: &mut Encoding) {
             }
         }
     }
+    Ok(())
 }
 
 // The complete problem has already failed at priority zero. Search

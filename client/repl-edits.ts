@@ -1,6 +1,6 @@
 // Command grammar is local to the terminal. Parsed actions call the same
 // typed methods a browser form uses, including grouped-record edits.
-import { inputKinds, inputLabel, type CommitPreview, type DraftEntry, type InputKind, type InputRef, type InputWrite, type Session } from "./index";
+import { addMeeting, addSection, concurrentTeaching, containedMeeting, shareMeeting, supplementalInstruction, inputKinds, inputLabel, type CommitPreview, type DraftEntry, type InputKind, type InputRef, type InputWrite, type Session } from "./index";
 import type { Records } from "./records";
 
 type Parse = (values: string[]) => unknown;
@@ -24,7 +24,7 @@ function number(value: string): number {
     if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value))) throw new Error("Expected a nonnegative number.");
     return Number(value);
 }
-function integer(value: string): number {
+export function integer(value: string): number {
     const result = number(value);
     if (!Number.isInteger(result) || result > 0xffffffff) throw new Error("Expected a 32-bit unsigned integer.");
     return result;
@@ -102,17 +102,31 @@ const fields: Record<InputKind, Record<string, Field>> = {
         minimum_contact_hours: optionalNumber, maximum_contact_hours: optionalNumber, schedule_type: optionalText,
         enrollment_classification: optionalText, delivery_method: optionalText, required_course: optionalBoolean,
         rotation_details: names, rotation_hiatus: optionalBoolean },
-    section: { course: text, department: text, faculty: names, rooms: names, slots: names, room_tags: names,
-        slot_tags: names, primary_section: optionalText, meeting_of: optionalText, shared_from: optionalText, requires_room: boolean,
+    section_meeting: { meeting:text, within_section:optionalBoolean, participates_in_matching:optionalBoolean, reason:text,
         counts_toward_contact: optionalBoolean, participates_in_curriculum: optionalBoolean,
         attending_faculty: { usage: "inherit|name[,name...]|-", parse: values =>
             values.length === 1 && values[0] === "inherit" ? null : { names: list(values) } },
+    },
+    meeting: { rooms:names, slots:names, room_tags:names, slot_tags:names, requires_room:boolean, display_only:boolean,
+        schedule_type:optionalText, contact_hours:optionalNumber, additional_faculty:names, reason:text,
+        effects: {usage:"faculty|skip windows|skip occupancy|skip preferences ...|-",parse:values=>values.length===1 && values[0]==="-" ? [] : values.map(value=>{
+            const [faculty,w,o,p,extra]=value.split("|");
+            if (!faculty || !p || extra !== undefined) throw new Error("Expected faculty and three boolean flags.");
+            return {faculty,skip_windows:bool(w),skip_occupancy:bool(o),skip_preferences:bool(p)};
+        })},
+        room_exceptions: {usage:"room|other|reason|contained ...|-",parse:values=>values.length===1 && values[0]==="-" ? [] : values.map(value=>{
+            const [room,other,reason,flag,extra]=value.split("|");
+            if (!room || !other || !reason || !flag || extra !== undefined) throw new Error("Expected room|other|reason|contained.");
+            return {room,other,reason,contained:bool(flag)};
+        })},
         overlaps: { usage: "faculty|other meeting|reason ...|-", parse: values =>
             values.length === 1 && values[0] === "-" ? [] : values.map(item => {
                 const [faculty, other, reason, extra] = item.split("|");
                 if (!faculty || !other || !reason || extra !== undefined) throw new Error("Expected faculty|other meeting|reason.");
                 return {faculty, other, reason};
             }) },
+    },
+    section: { course:text, department:text, faculty:names, primary_section:optionalText,
         contact_hours: optionalNumber, schedule_type: optionalText, enrollment_classification: optionalText, delivery_method: optionalText,
         unscheduled: boolean, credit_hours: optionalNumber, campus: optionalText, workload_credits: optionalNumber,
         seats_capacity: optionalCount, waitlist_capacity: optionalCount },
@@ -147,8 +161,17 @@ function takeRef(args: readonly string[]): [InputRef, string[]] {
     return [{ kind, key: first }, rest];
 }
 
-function requireEnd(args: readonly string[]): void {
+export function requireEnd(args: readonly string[]): void {
     if (args.length) throw new Error(`Unexpected argument: ${args[0]}.`);
+}
+
+export function groups(args: string[]): string[][] {
+    const parts: string[][] = [[]];
+    for (const arg of args) {
+        if (arg === "--") parts.push([]);
+        else parts[parts.length - 1].push(arg);
+    }
+    return parts;
 }
 
 function patch(kind: InputKind, args: string[]): Record<string, unknown> {
@@ -169,14 +192,21 @@ function patch(kind: InputKind, args: string[]): Record<string, unknown> {
 }
 
 export const editHelp = {
+    offer: "offer SECTION [section fields] [-- meeting fields] · Create a listing with its default meeting.",
+    meet: "meet SECTION.N [meeting fields] · Add a physical meeting and membership.",
+    si: "si SECTION.N [meeting fields] · Add supplemental instruction.",
+    share: "share SECTION.N OWNER.N REASON [FACULTY,...|-] · Add a shared membership. Omit faculty to inherit.",
+    concurrent: "concurrent MEETING OTHER FACULTY REASON · Replace overlap and faculty effects on the first meeting.",
+    contained: "contained SHORT LONG ROOM FACULTY,...|- REASON · Replace overlap, room sharing and faculty effects on SHORT.",
     input: "input TYPE KEY · Show editable fields, including staged values.",
     add: "add TYPE KEY [field=value ...] · Create an input.",
     edit: "edit TYPE KEY field=value ... · Update the specified fields.",
     delete: "delete TYPE KEY · Remove an input.",
     rename: "rename TYPE KEY NEW_KEY · Rename an input using server cascades.",
-    begin: "begin · Open an input batch. Edits outside a batch autocommit.",
-    commit: "commit [preview | refresh [TYPE KEY]] · Save, preview, or replace captured before-values.",
-    rollback: "rollback [TYPE KEY] · Discard the batch or one captured edit.",
+    begin: "begin · Open a transaction. The first edit also opens one.",
+    review: "review · Show pending changes, authorization and score impact without saving.",
+    commit: "commit [refresh [TYPE KEY]] · Save, or refresh captured before-values without saving.",
+    rollback: "rollback [TYPE KEY] · Discard the transaction or one captured edit.",
 };
 type EditCommand = keyof typeof editHelp;
 
@@ -194,7 +224,7 @@ function describe(entry: DraftEntry): void {
     const verb = entry.destination ? "rename" : !entry.before ? "add" : !entry.after ? "delete" : "edit";
     console.log(`  ${verb} ${inputLabel(entry.ref)}${entry.destination ? ` → ${entry.destination.key}` : ""}`
         + (entry.stale ? (entry.destinationOccupied ? " [stale: destination occupied]" : " [stale before]") : ""));
-    if (entry.after) printFields(entry.before?.value, entry.after.value);
+    printFields(entry.before?.value, entry.after?.value);
 }
 
 function printFields(before?: object, after?: object): void {
@@ -221,40 +251,85 @@ function decisionMessage(decision: CommitPreview): string | undefined {
     }
 }
 
+function review(session: Session): void {
+    const preview = session.preview();
+    if (!preview || (!preview.entries.length && !preview.placements.length && !preview.initializesPlacement)) {
+        console.log("No pending edits.");
+    } else {
+        const count = preview.entries.length + preview.placements.length + Number(preview.initializesPlacement);
+        console.log(`${count} pending ${count === 1 ? "edit" : "edits"} · ${preview.state}`);
+        for (const entry of preview.entries) describe(entry);
+        if (preview.initializesPlacement) console.log("  Create first placement");
+        for (const entry of preview.placements) {
+            const location = (value: typeof entry.before) => value ? [value.slot, value.room].filter(Boolean).join(" / ") : "unplaced";
+            console.log(`  ${entry.section} · ${location(entry.before)} → ${location(entry.after)}${entry.stale ? " [stale before]" : ""}`);
+        }
+        const decision = session.reviewDraft();
+        if (decision) {
+            const reason = decisionMessage(decision);
+            console.log(reason ?? "Accepted.");
+            if (decision.status === "accepted" && decision.score_delta) {
+                const changes = decision.score_delta.flatMap((delta, priority) => delta
+                    ? [`${priority} ${delta > 0 ? "+" : ""}${delta}`] : []);
+                console.log(changes.length ? `  Score changes by priority · ${changes.join(", ")}` : "  Score unchanged");
+            }
+        }
+    }
+}
+
+async function stage(session: Session, writes: InputWrite[]): Promise<void> {
+    const opened = !session.preview();
+    if (opened) session.begin();
+    try {
+        await session.editInputs(writes);
+    } catch (error) {
+        if (opened) session.rollback();
+        throw error;
+    }
+    console.log("Staged. Use review, commit or rollback.");
+}
+
 export async function runEdit(session: Session, command: string, args: string[]): Promise<boolean> {
     if (!Object.hasOwn(editHelp, command)) return false;
     switch (command as EditCommand) {
+        case "offer": case "meet": case "si": case "share": case "concurrent": case "contained": {
+            const [key, ...rest] = args;
+            if (!key || args.some(a => !a.trim())) throw new Error(editHelp[command as EditCommand]);
+            let writes: InputWrite[];
+            if (command === "offer") {
+                const separator = rest.indexOf("--");
+                const listing = patch("section", separator < 0 ? rest : rest.slice(0, separator));
+                if (separator >= 0 && (listing.unscheduled || listing.primary_section)) {
+                    throw new Error("Aliases and unscheduled listings cannot own a meeting.");
+                }
+                writes = addSection(key, listing, patch("meeting", separator < 0 ? [] : rest.slice(separator + 1)));
+            } else if (command === "meet" || command === "si") {
+                const create = command === "si" ? supplementalInstruction : addMeeting;
+                writes = create(key, patch("meeting", rest));
+            } else if (command === "share" && (rest.length === 2 || rest.length === 3)) {
+                writes = [shareMeeting(key, rest[0], rest[1], rest.length === 3 ? list([rest[2]]) : undefined)];
+            } else if (command === "concurrent" && rest.length === 3) {
+                writes = [concurrentTeaching(key, rest[0], rest[1], rest[2])];
+            } else if (command === "contained" && rest.length === 4) {
+                writes = [containedMeeting(key, rest[0], rest[1], list([rest[2]]), rest[3])];
+            } else throw new Error(editHelp[command as EditCommand]);
+            await stage(session, writes);
+            break;
+        }
+        case "review":
+            requireEnd(args);
+            review(session);
+            break;
         case "begin":
             requireEnd(args);
             session.begin();
-            console.log("Batch opened.");
+            console.log("Transaction opened.");
             break;
         case "commit": {
             const [mode, ...rest] = args;
             if (mode === "preview") {
                 requireEnd(rest);
-                const preview = session.preview();
-                if (!preview || (!preview.entries.length && !preview.placements.length && !preview.initializesPlacement)) {
-                    console.log("No pending edits.");
-                } else {
-                    console.log(`${preview.entries.length + preview.placements.length} pending edits · ${preview.state}`);
-                    for (const entry of preview.entries) describe(entry);
-                    if (preview.initializesPlacement) console.log("  Create first placement");
-                    for (const entry of preview.placements) {
-                        const destination = entry.after ? [entry.after.slot, entry.after.room].filter(Boolean).join(" / ") : "unplaced";
-                        console.log(`  ${entry.section} → ${destination}${entry.stale ? " [stale before]" : ""}`);
-                    }
-                    const decision = session.reviewDraft();
-                    if (decision) {
-                        const reason = decisionMessage(decision);
-                        if (reason !== undefined) console.log(reason);
-                        if (decision.status === "accepted" && decision.score_delta) {
-                            const changes = decision.score_delta.flatMap((delta, priority) => delta
-                                ? [`${priority} ${delta > 0 ? "+" : ""}${delta}`] : []);
-                            console.log(changes.length ? `  Score changes by priority · ${changes.join(", ")}` : "  Score unchanged");
-                        }
-                    }
-                }
+                review(session);
             } else if (mode === "refresh") {
                 const [ref, tail] = rest.length ? takeRef(rest) : [undefined, []] as const;
                 requireEnd(tail);
@@ -307,8 +382,7 @@ export async function runEdit(session: Session, command: string, args: string[])
                 // The kind-specific table checked each field before dispatch.
                 write = { action: command, ref, fields: patch(ref.kind, rest) } as InputWrite;
             }
-            const result = await session.editInput(write);
-            console.log(result.status === "saved" ? "Saved." : result.status === "staged" ? "Staged." : "No changes.");
+            await stage(session, [write]);
             break;
         }
     }

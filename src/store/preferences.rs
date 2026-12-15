@@ -203,8 +203,8 @@ mod tests {
              INSERT INTO faculty (name, department) VALUES ('Ada', 'Computing'), ('Grace', 'Computing');
              INSERT INTO time_slot VALUES ('M0900', 1, 540, 50);
              INSERT INTO course (code, department, title) VALUES ('CS 1000', 'Computing', 'Intro');
-             INSERT INTO section (code, department, course, requires_room, unscheduled)
-                 VALUES ('CS 1000-01', 'Computing', 'CS 1000', 0, 0), ('CS 1000-02', 'Computing', 'CS 1000', 0, 0);
+             INSERT INTO section (code, department, course, unscheduled)
+                 VALUES ('CS 1000-01', 'Computing', 'CS 1000', 0), ('CS 1000-02', 'Computing', 'CS 1000', 0);
              INSERT INTO room_tag VALUES ('Lab');
              INSERT INTO slot_tag VALUES ('Morning');",
         )

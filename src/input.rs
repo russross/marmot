@@ -25,7 +25,7 @@ pub struct Input {
     pub rooms: Vec<Room>,
     pub time_slots: Vec<TimeSlot>,
     pub faculty: Vec<Faculty>,
-    pub sections: Vec<Section>,
+    pub sections: Vec<Meeting>,
     pub section_blocks: Vec<SectionBlock>,
     pub criteria: Vec<Criterion>,
 
@@ -85,6 +85,12 @@ impl Input {
     }
 
     #[inline]
+    pub fn room_exclusive(&self, room: usize, a: usize, b: usize) -> bool {
+        self.sections[a].reserves_room
+            && self.sections[b].reserves_room
+            && !self.sections[a].room_shares.contains(&(room, b))
+    }
+
     pub fn meetings_overlap(&self, section: usize, slot: usize, other: usize, other_slot: usize) -> bool {
         self.time_slot_conflicts[slot][other_slot]
             && (self.section_blocks.is_empty() || self.block(section).overlaps(self.block(other)))
@@ -132,23 +138,27 @@ pub struct Faculty {
 }
 
 #[derive(Clone)]
-pub struct Section {
-    // e.g.,: "CS 1410-02"
+pub struct Meeting {
+    // e.g.,: "CS 1410-02.1"
     pub name: String,
 
     pub credit_hours: Option<CreditHours>,
 
-    // rooms (if any) and times available for this section
+    // rooms (if any) and times available for this meeting
     pub rooms: Vec<RoomWithOptionalPriority>,
     pub time_slots: Vec<TimeSlotWithOptionalPriority>,
 
-    // faculty (if any) assigned to this section
+    // faculty (if any) assigned to this meeting
     pub faculty: Vec<usize>,
+
+    pub reserves_room: bool,
+    // Symmetric (room, other meeting) exceptions in this snapshot.
+    pub room_shares: Vec<(usize, usize)>,
 
     // hard conflicts
     pub hard_conflicts: Vec<usize>,
 
-    // scoring criteria that apply to this section
+    // scoring criteria that apply to this meeting
     pub criteria: Vec<usize>,
 
     // any section that might have a scoring interaction with this section

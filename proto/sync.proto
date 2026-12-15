@@ -313,17 +313,10 @@ message Section {
   string code = 1;
   string department = 2;
   string course = 3;
-  repeated string rooms = 4;
-  repeated string slots = 5;
   repeated string faculty = 6;
-  bool requires_room = 7;
-  repeated string room_tags = 8;
-  repeated string slot_tags = 9;
   optional string primary_section = 10;
-  optional string meeting_of = 11;
   bool unscheduled = 12;
   optional double credit_hours = 13;
-  repeated RoomPenalty room_penalties = 14; // Prepared only.
   optional double workload_credits = 15;
   optional uint32 seats_capacity = 16;
   optional uint32 waitlist_capacity = 17;
@@ -332,12 +325,63 @@ message Section {
   optional string schedule_type = 20;
   optional string enrollment_classification = 21;
   optional string delivery_method = 22;
-  optional string shared_from = 23;
-  optional FacultyRoster attending_faculty = 24; // Absent inherits, empty means no attendees.
-  optional bool counts_toward_contact = 25;
-  optional bool participates_in_curriculum = 26;
-  repeated FacultyOverlap overlaps = 27; // This endpoint is ignored for preferences.
-  repeated string listings = 28; // Prepared only, including aliases.
+}
+message SectionMeeting {
+  string code = 1; // Local selector, including .1.
+  string meeting = 2; // Physical key, equal to code for the owner.
+  optional FacultyRoster attending_faculty = 3;
+  optional bool counts_toward_contact = 4;
+  optional bool within_section = 5;
+  optional bool participates_in_curriculum = 6;
+  optional bool participates_in_matching = 7;
+  string reason = 8;
+}
+message Meeting {
+  string code = 1;
+  repeated string rooms = 2;
+  repeated string slots = 3;
+  repeated string room_tags = 4;
+  repeated string slot_tags = 5;
+  bool requires_room = 6;
+  bool display_only = 7;
+  optional double contact_hours = 8;
+  optional string schedule_type = 9;
+  repeated string additional_faculty = 10;
+  repeated FacultyEffect effects = 11;
+  repeated FacultyOverlap overlaps = 12;
+  repeated RoomException room_exceptions = 13;
+  string reason = 14;
+}
+message FacultyEffect {
+  string faculty = 1;
+  bool skip_windows = 2;
+  bool skip_occupancy = 3;
+  bool skip_preferences = 4;
+}
+message RoomException {
+  string room = 1;
+  string other = 2;
+  string reason = 3;
+  bool contained = 4;
+}
+message PreparedMeeting {
+  string code = 1;
+  string department = 2;
+  string owner = 3;
+  repeated string rooms = 4;
+  repeated string slots = 5;
+  repeated string faculty = 6;
+  bool requires_room = 7;
+  repeated string preference_faculty = 8;
+  repeated string listings = 9;
+  repeated RoomPenalty room_penalties = 10;
+  bool reserves_room = 11;
+  repeated RoomShare room_shares = 12;
+  optional double credit_hours = 13;
+}
+message RoomShare {
+  string room = 1;
+  string other = 2;
 }
 message FacultyRoster { repeated string names = 1; }
 message FacultyOverlap {
@@ -500,6 +544,9 @@ message Record {
     SolveMetadata solve_metadata = 22;
     PreferenceReport preference_report = 23;
     AuthorizationState authorization = 24;
+    PreparedMeeting prepared_meeting = 25;
+    Meeting meeting = 26;
+    SectionMeeting section_meeting = 27;
   }
 }
 message Change {

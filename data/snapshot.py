@@ -56,7 +56,7 @@ def active_positions(inputs, prepared):
     scores = prepared["placement_score"]
     if len(scores) != 1:
         raise ValueError("active placement has no unique score")
-    activities = {section.code for section in prepared["section"]}
+    activities = {section.code for section in prepared["prepared_meeting"]}
     placed = activities.difference(scores[0].unplaced)
     return {
         assignment.section: (assignment.slot, assignment.room if assignment.HasField("room") else None)

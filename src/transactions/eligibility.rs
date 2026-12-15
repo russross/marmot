@@ -1,4 +1,5 @@
 //! The optional reviewed eligibility precondition for placement edits.
+use super::meetings::split_key;
 use super::{CommitError, Published, Records, decode, input_path, invalid};
 use crate::merkle::Tree;
 use crate::prepared_input::SolverSnapshot;
@@ -14,16 +15,27 @@ pub(super) fn digest(records: &Records, prepared: &Published, moved: &BTreeSet<&
         .collect::<Result<BTreeMap<_, _>, CommitError>>()?;
     let mut related: BTreeSet<&str> = moved.clone();
     let mut links = BTreeMap::<&str, Vec<&str>>::new();
+    let mut connect = |a, b| {
+        links.entry(a).or_default().push(b);
+        links.entry(b).or_default().push(a);
+    };
     for value in values.values() {
-        if let Value::Section(section) = value {
-            for linked in [&section.primary_section, &section.meeting_of, &section.shared_from]
-                .into_iter()
-                .flatten()
-                .chain(section.overlaps.iter().map(|e| &e.other))
-            {
-                links.entry(&section.code).or_default().push(linked);
-                links.entry(linked).or_default().push(&section.code);
+        match value {
+            Value::Section(s) => {
+                if let Some(primary) = &s.primary_section {
+                    connect(s.code.as_str(), primary.as_str());
+                }
             }
+            Value::SectionMeeting(link) => {
+                connect(link.code.as_str(), split_key(&link.code)?.0);
+                connect(link.code.as_str(), link.meeting.as_str());
+            }
+            Value::Meeting(m) => {
+                for other in m.overlaps.iter().map(|e| &e.other).chain(m.room_exceptions.iter().map(|e| &e.other)) {
+                    connect(m.code.as_str(), other.as_str());
+                }
+            }
+            _ => {}
         }
     }
     let mut visit: Vec<_> = related.iter().copied().collect();
@@ -67,33 +79,30 @@ pub(super) fn digest(records: &Records, prepared: &Published, moved: &BTreeSet<&
         related.extend(input.sections[index].hard_conflicts.iter().map(|&index| input.sections[index].name.as_str()));
     }
     let mut keys = BTreeSet::from([b"term".to_vec()]);
-    let mut add_section = |section: &crate::wire::Section| {
-        keys.insert(format!("section/{}", section.code).into_bytes());
-        for faculty in &section.faculty {
-            keys.insert(format!("availability/{faculty}").into_bytes());
+    for code in &related {
+        for kind in ["section", "section_meeting", "meeting"] {
+            keys.insert(format!("{kind}/{code}").into_bytes());
         }
-        for (kind, entries) in [
-            ("room", &section.rooms),
-            ("slot", &section.slots),
-            ("room_tag", &section.room_tags),
-            ("slot_tag", &section.slot_tags),
-        ] {
-            keys.extend(entries.iter().map(|name| format!("{kind}/{name}").into_bytes()));
-        }
-    };
-    for section in &related {
-        if let Some(Value::Section(section)) = values.get(format!("section/{section}").as_bytes()) {
-            add_section(section);
+        if let Some(Value::Meeting(m)) = values.get(format!("meeting/{code}").as_bytes()) {
+            for (kind, entries) in
+                [("room", &m.rooms), ("slot", &m.slots), ("room_tag", &m.room_tags), ("slot_tag", &m.slot_tags)]
+            {
+                keys.extend(entries.iter().map(|name| format!("{kind}/{name}").into_bytes()));
+            }
         }
     }
     let mut leaves = Vec::new();
     for leaf in &prepared.snapshot().leaves {
         let Some(path) = &leaf.path else { continue };
-        if path.keys.first().is_some_and(|key| key == b"prepared_section")
-            && let Value::Section(section) = decode(&leaf.value)?
+        if path.keys.first().is_some_and(|key| key == b"prepared_meeting")
+            && let Value::PreparedMeeting(section) = decode(&leaf.value)?
             && related.contains(section.code.as_str())
         {
-            add_section(&section);
+            for (kind, entries) in
+                [("availability", &section.faculty), ("room", &section.rooms), ("slot", &section.slots)]
+            {
+                keys.extend(entries.iter().map(|name| format!("{kind}/{name}").into_bytes()));
+            }
             leaves.push((path.keys.clone(), leaf.value.clone()));
         }
     }

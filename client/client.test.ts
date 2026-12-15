@@ -1,11 +1,13 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { spyOn, afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connect, supplementalInstruction, type Inspection, type ObservedChange, type SessionEvent } from "./index";
+import { connect, addSection, shareMeeting, concurrentTeaching, supplementalInstruction, type Inspection, type ObservedChange, type SessionEvent } from "./index";
 
 import { decode_session, encode_login } from "./generated/marmot_browser.js";
 import { Transport } from "./transport";
+import { Terminal } from "./repl";
+import { solveRequest } from "./repl-scheduling";
 
 const credentials = { account: "Admin", password: "initial", actingRole: "college-admin" as const };
 const solverBinary = new URL("../target/debug/marmot-solve", import.meta.url).pathname;
@@ -183,6 +185,8 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
             changes { after { availability { faculty: "Ross Example" windows { days: 1 start: 540 end: 600 } } } }
             changes { after { course { code: "CS 2810" department: "Computing" title: "Systems" } } }
             changes { after { course { code: "BIOL 1000" department: "Science" title: "Biology" } } }
+            changes { after { meeting { code: "CS 2810-01.1" } } }
+            changes { after { section_meeting { code: "CS 2810-01.1" meeting: "CS 2810-01.1" } } }
             changes { after { section { code: "CS 2810-01" course: "CS 2810" department: "Computing" faculty: "Ross Example" } } }
             changes { after { conflict_group { department: "Computing" program: "Computing major" name: "Required courses" courses: "CS 2810" } } }
         `);
@@ -223,6 +227,8 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
         expect(client.inspect({ kind: "sections" })).toHaveLength(1);
         await start();
         await commit("delete", `
+            changes { before { meeting { code: "CS 2810-01.1" } } }
+            changes { before { section_meeting { code: "CS 2810-01.1" meeting: "CS 2810-01.1" } } }
             changes { before {
                 section { code: "CS 2810-01" course: "CS 2810" department: "Computing" faculty: "Ross Example" }
             } }
@@ -287,11 +293,10 @@ async function exerciseEdits(): Promise<void> {
         editor.begin();
         await editor.editInput({ action: "add", ref: { kind: "slot", key: "M0900" },
             fields: { days: 1, start: 540, duration: 50 } });
-        await editor.editInput({ action: "add", ref: section,
-            fields: { course: course.key, department: "Computing", slots: ["M0900"], faculty: ["Ross Example"] } });
+        await editor.editInputs(addSection(section.key, {course:course.key,department:"Computing",faculty:["Ross Example"]}, {slots:["M0900"]}));
         await editor.commit();
         expect(events.some((event) => event.type === "update" && event.changes.some((change) =>
-            change.record === "section" && change.location.startsWith("prepared_section /")))).toBe(true);
+            change.record === "prepared_meeting" && change.location.startsWith("prepared_meeting /")))).toBe(true);
         expect(editor.summary().placement).toBe("absent");
 
         editor.begin();
@@ -333,7 +338,7 @@ async function exerciseEdits(): Promise<void> {
             await editor.editInput({ action: "edit", ref: room, fields: { capacity: 83 } });
             const root = editor.summary().root;
             const id = await editor.startSolve({
-                worker: "testworker", source: "draft", sections: ["CS 2810-02"],
+                worker: "testworker", source: "draft", sections: ["CS 2810-02.1"],
                 settings: { engine: "sat", seconds: 10, memoryBytes: 128 * 1024 * 1024 },
             });
             let terminal;
@@ -342,18 +347,18 @@ async function exerciseEdits(): Promise<void> {
             }
             expect(terminal?.phase, JSON.stringify(terminal)).toBe("complete");
             expect(terminal?.staged).toBe(true);
-            expect(terminal?.candidate?.edits).toEqual([{ section: "CS 2810-02", slot: "M0900", room: null }]);
+            expect(terminal?.candidate?.edits).toEqual([{ section: "CS 2810-02.1", slot: "M0900", room: null }]);
             expect(editor.summary().root).toBe(root);
             expect(editor.preview()?.entries).toHaveLength(1);
             expect(editor.preview()?.initializesPlacement).toBe(true);
-            expect(editor.preview()?.placements[0]?.after).toMatchObject({ section: "CS 2810-02", slot: "M0900" });
+            expect(editor.preview()?.placements[0]?.after).toMatchObject({ section: "CS 2810-02.1", slot: "M0900" });
             expect((await editor.commit()).status).toBe("saved");
             expect(editor.summary().placement).toBe("active");
 
             const checkImprovement = async (engine: "search" | "dfs") => {
                 const root = editor.summary().root;
                 const run = await editor.startSolve({
-                    worker: "testworker", source: "live", sections: ["CS 2810-02"],
+                    worker: "testworker", source: "live", sections: ["CS 2810-02.1"],
                     settings: { engine, improve: true, dfsDepth: 1, seconds: 2, memoryBytes: 128 * 1024 * 1024 },
                 });
                 for await (const update of editor.watchSolve(run, AbortSignal.timeout(6000))) {
@@ -375,17 +380,15 @@ async function exerciseEdits(): Promise<void> {
             const pair = ["CS 2810-03", "CS 2810-04"];
             await editor.editInput({ action: "add", ref: { kind: "faculty", key: teacher }, fields: { department: "Computing" } });
             for (const key of pair) {
-                await editor.editInput({ action: "add", ref: { kind: "section", key },
-                    fields: { course: course.key, department: "Computing", slots: ["M0900"], rooms: ["Room A"],
-                        requires_room: true, faculty: [teacher] } });
+                await editor.editInputs(addSection(key, {course:course.key,department:"Computing",faculty:[teacher]},
+                    {slots:["M0900"],rooms:["Room A"],requires_room:true}));
             }
-            await editor.editInput({ action: "add", ref: { kind: "section", key: "CS 2810-05" },
-                fields: { course: course.key, department: "Computing", slots: [], slot_tags: [] } });
+            await editor.editInputs(addSection("CS 2810-05", {course:course.key,department:"Computing"}, {slots:[],slot_tags:[]}));
             await editor.editInput({ action: "add", ref: { kind: "program", key: "Test degree" }, fields: { department: "Computing" } });
             await editor.editInput({ action: "add", ref: { kind: "conflict_group", department: "Computing", program: "Test degree", key: "Core" },
                 fields: { priority: 0, sections: pair } });
             const fallback = await editor.startSolve({
-                worker: "testworker", source: "draft", sections: [...pair, "CS 2810-05"],
+                worker: "testworker", source: "draft", sections: [...pair, "CS 2810-05"].map(k => k+".1"),
                 settings: { engine: "sat", seconds: 10, memoryBytes: 128 * 1024 * 1024 },
             });
             let result;
@@ -395,11 +398,11 @@ async function exerciseEdits(): Promise<void> {
             expect(result?.phase, JSON.stringify(result)).toBe("complete");
             expect(result?.staged).toBe(true);
             expect(result?.coverage).toMatchObject({ total: 4, placed: 2, optimal: true,
-                fixed_absences: [{ section: "CS 2810-05", reason: "No eligible time" }] });
+                fixed_absences: [{ section: "CS 2810-05.1", reason: "No eligible time" }] });
             expect(result?.coverage?.omissions).toHaveLength(1);
             const omitted = result!.coverage!.omissions[0];
             const placed = result!.candidate!.edits[0].section;
-            expect([omitted.section, placed].sort()).toEqual(pair);
+            expect([omitted.section, placed].sort()).toEqual(pair.map(k => k+".1"));
             expect(omitted.trials).toEqual([{ options: [{ slot: "M0900", room: "Room A" }], required_matches: [],
                 displaced: [{ section: placed, slot: "M0900", room: "Room A", fixed: false,
                     reasons: ["Same room: Room A", "Curriculum group Computing / Test degree / Core", "Instructor Guest Instructor"] }] }]);
@@ -411,7 +414,7 @@ async function exerciseEdits(): Promise<void> {
             await worker.exited;
         }
 
-        const unplace = [{ section: "CS 2810-02", slot: null }];
+        const unplace = [{ section: "CS 2810-02.1", slot: null }];
         editor.stagePlacement(editor.reviewPlacement(unplace));
         await until(() => peer.summary().placement === "active");
         peer.stagePlacement(peer.reviewPlacement(unplace));
@@ -422,25 +425,24 @@ async function exerciseEdits(): Promise<void> {
         expect(editor.reviewDraft()).toBeNull();
         expect((await editor.commit()).status).toBe("unchanged");
 
-        await editor.editInput({ action: "add", ref: { kind: "section", key: "CS 2810-03" },
-            fields: { course: course.key, department: "Computing", slots: ["M0900"], faculty: ["Ross Example"] } });
-        editor.stagePlacement(editor.reviewMove({ section: "CS 2810-02", slot: "M0900" }));
+        await editor.editInputs(addSection("CS 2810-03", {course:course.key,department:"Computing",faculty:["Ross Example"]}, {slots:["M0900"]}));
+        editor.stagePlacement(editor.reviewMove({ section: "CS 2810-02.1", slot: "M0900" }));
         await editor.commit();
         const occupiedRoot = editor.summary().root;
-        const displacement = editor.reviewMove({ section: "CS 2810-03", slot: "M0900" });
+        const displacement = editor.reviewMove({ section: "CS 2810-03.1", slot: "M0900" });
         expect(displacement.decision.status).toBe("accepted");
         expect(displacement.edits).toEqual([
-            { section: "CS 2810-03", slot: "M0900", room: null },
-            { section: "CS 2810-02", slot: null, room: null },
+            { section: "CS 2810-03.1", slot: "M0900", room: null },
+            { section: "CS 2810-02.1", slot: null, room: null },
         ]);
         expect(editor.summary().root).toBe(occupiedRoot);
         editor.stagePlacement(displacement);
         expect(editor.preview()?.placements).toHaveLength(2);
-        const reverse = editor.reviewMove({ section: "CS 2810-02", slot: "M0900" });
+        const reverse = editor.reviewMove({ section: "CS 2810-02.1", slot: "M0900" });
         expect(reverse.decision.status).toBe("accepted");
         expect(reverse.edits).toEqual([
-            { section: "CS 2810-02", slot: "M0900", room: null },
-            { section: "CS 2810-03", slot: null, room: null },
+            { section: "CS 2810-02.1", slot: "M0900", room: null },
+            { section: "CS 2810-03.1", slot: null, room: null },
         ]);
         expect(editor.preview()?.placements).toHaveLength(2);
 
@@ -477,8 +479,8 @@ async function exerciseEdits(): Promise<void> {
                 action: "PersonalPlacement", scope: { kind: "department", department: "Computing" } } as const;
             await editor.applyPolicy(await editor.reviewPolicy([placementGrant]));
             await until(() => faculty.summary().root === editor.summary().root &&
-                faculty.allowsAction("PersonalPlacement", "assignment/CS 2810-02"));
-            const swap = faculty.reviewMove({ section: "CS 2810-02", slot: "M0900" });
+                faculty.allowsAction("PersonalPlacement", "assignment/CS 2810-02.1"));
+            const swap = faculty.reviewMove({ section: "CS 2810-02.1", slot: "M0900" });
             expect(swap.decision.status).toBe("accepted");
             faculty.stagePlacement(swap);
             const captured = faculty.preview()?.placements;
@@ -641,32 +643,31 @@ test("shared and supplemental meetings, faculty exceptions and reference renames
         for (const [index, key] of slots.entries()) {
             await client.editInput({ action: "add", ref: { kind: "slot", key }, fields: { days: index === 2 ? 12 : 1 << index, start: 540, duration: index === 2 ? 50 : 100 } });
         }
-        await client.editInput({ action: "add", ref: ref(first), fields: { ...base, faculty: [teacher], slots } });
-        await client.editInput({ action: "add", ref: ref(second), fields: { ...base, faculty: [teacher], shared_from: first + ".1" } });
-        await client.editInput({ action: "add", ref: ref(third), fields: { ...base, faculty: [teacher], slots,
-            overlaps: [{ faculty: teacher, other: first, reason: "Nominal booking" }] } });
-        for (const code of [first, second]) {
-            await client.editInput({ action: "add", ref: ref(code + ".2"), fields: { ...supplementalInstruction({ ...base, code }), slots } });
-        }
+        await client.editInputs(addSection(first,{...base,faculty:[teacher]},{slots}));
+        await client.editInput({action:"add",ref:ref(second),fields:{...base,faculty:[teacher]}});
+        await client.editInput(shareMeeting(second+".1",first+".1","Shared lecture"));
+        await client.editInputs(addSection(third,{...base,faculty:[teacher]},{slots}));
+        await client.editInput(concurrentTeaching(third+".1",first+".1",teacher,"Nominal booking"));
+        for (const code of [first,second]) await client.editInputs(supplementalInstruction(code+".2",{slots}));
         await client.editInput({ action: "add", ref: { kind: "preferences", key: teacher }, fields: { days: 7, requests: [
             { kind: 10, section: null, slot: null, other_faculty: null, minutes: null, targets: [first + ".1", third], effective_priority: null },
         ] } });
         expect(client.reviewDraft()?.status).toBe("accepted");
         await client.commit();
         const review = client.reviewPlacement([
-            { section: second + ".1", slot: slots[0] }, { section: third, slot: slots[0] },
+            { section: second + ".1", slot: slots[0] }, { section: third + ".1", slot: slots[0] },
             { section: first + ".2", slot: slots[1] }, { section: second + ".2", slot: slots[2] },
         ], client.summary().placement === "absent");
         expect(review.decision.status).toBe("accepted");
-        expect(review.edits[0].section).toBe(first);
+        expect(review.edits[0].section).toBe(first + ".1");
         client.stagePlacement(review);
         await client.commit();
         expect(client.reviewPlacement([{ section: first + ".2", slot: slots[0] }]).decision.status).toBe("invalid");
         expect(client.lints().some(l => l.kind === "preference.inactive" && l.subject.key === teacher)).toBe(true);
-        expect(client.lints().some(l => l.kind === "section.faculty_overlap" && l.subject.key === third)).toBe(true);
+        expect(client.lints().some(l => l.kind === "section.faculty_overlap" && l.subject.key === third+".1")).toBe(true);
         expect(client.lints().some(l => l.kind === "section.contact_time" && l.subject.key.startsWith(course))).toBe(false);
         await client.editInput({ action: "rename", ref: ref(first), to: course + "-04B" });
-        expect(client.readInput(ref(second))?.value).toMatchObject({ shared_from: course + "-04B" });
+        expect(client.readInput({kind:"section_meeting",key:second+".1"})?.value).toMatchObject({ meeting: course + "-04B.1" });
         const root = client.summary().root;
         client.close();
         await stop();
@@ -674,12 +675,43 @@ test("shared and supplemental meetings, faculty exceptions and reference renames
         const restored = await connect(endpoint, { credentials });
         try {
             expect(restored.summary().root).toBe(root);
-            expect(restored.readInput(ref(course + "-04B.2"))?.value).toMatchObject({
-                meeting_of: course + "-04B", attending_faculty: { names: [] },
-                counts_toward_contact: false, participates_in_curriculum: true,
+            expect(restored.readInput({kind:"section_meeting",key:course + "-04B.2"})?.value).toMatchObject({
+                meeting: course + "-04B.2", attending_faculty: { names: [] },
+                counts_toward_contact: false, participates_in_curriculum: null,
             });
-            expect(restored.readInput(ref(third))?.value).toMatchObject({ overlaps: [{ other: course + "-04B" }] });
+            expect(restored.readInput({kind:"meeting",key:third+".1"})?.value).toMatchObject({ overlaps: [{ other: course + "-04B.1" }] });
             expect(restored.readInput({ kind: "preferences", key: teacher })?.value).toMatchObject({ requests: [{ targets: [third, course + "-04B.1"] }] });
+            await restored.editInput({ action: "rename", ref: {kind:"meeting",key:course+"-04B.1"}, to:second+".1" });
+            expect(restored.readInput({kind:"section_meeting",key:course+"-04B.1"})?.value).toMatchObject({meeting:second+".1"});
+            expect(restored.readInput({kind:"meeting",key:third+".1"})?.value).toMatchObject({overlaps:[{other:second+".1"}]});
+            expect(restored.reviewPlacement([{section:course+"-04B.1",slot:null}]).edits[0].section).toBe(second+".1");
+            const grants = ["SectionDelivery", "SectionRoomOptions", "SectionTimeOptions", "SectionRoster", "SectionListings", "SupplementalInstruction", "Placement"].map(action => ({
+                kind: "issueGrant" as const, name: "test-" + action, grantee: teacher, action,
+                scope: { kind: "department" as const, department },
+            }));
+            await restored.applyPolicy(await restored.reviewPolicy(grants));
+            await restored.setPassword(teacher, "test membership");
+            const delegate = await connect(endpoint, {credentials:{account:teacher,password:"test membership"}});
+            try {
+                const ref = {kind:"meeting",key:second+".2"} as const;
+                expect(delegate.allowsAction("SupplementalInstruction", "meeting/" + ref.key)).toBe(true);
+                delegate.begin();
+                await delegate.editInput({action:"edit",ref,fields:{schedule_type:"lecture"}});
+                expect(delegate.reviewDraft()?.status).toBe("denied");
+                delegate.rollback();
+                const link = {kind:"section_meeting",key:ref.key} as const;
+                delegate.begin();
+                await delegate.editInputs(supplementalInstruction(second+".3", {slots}));
+                const placement = delegate.reviewPlacement([{section:second+".3",slot:slots[1]}]);
+                expect(placement.decision.status, JSON.stringify(placement.decision)).toBe("accepted");
+                delegate.stagePlacement(placement);
+                await delegate.commit();
+                expect(delegate.readInput({kind:"section_meeting",key:second+".3"})?.value).toMatchObject({counts_toward_contact:false});
+                delegate.begin();
+                await delegate.editInput({action:"edit",ref:link,fields:{counts_toward_contact:true}});
+                expect(delegate.reviewDraft()?.status).toBe("denied");
+                delegate.rollback();
+            } finally { delegate.close(); }
         } finally { restored.close(); }
     } finally { client.close(); }
 }, 15000);
@@ -752,3 +784,99 @@ test("browser recovery keeps the last verified snapshot until bulk fallback succ
         await proxy.stop(true);
     }
 }, 10000);
+
+test("REPL edits, placements and administrative changes wait for explicit commit", async () => {
+    const client = await connect(endpoint, { credentials });
+    const repl = new Terminal(client);
+    const run = (line: string) => repl.execute(line);
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    const output = () => log.mock.calls.flat().join(" ");
+    try {
+        const original = client.summary().root;
+        await run('add department "Terminal Dept"');
+        await run('add course "TERM 1000" department="Terminal Dept" title=Example');
+        await run('add slot terminalMW days=MW start=09:00 duration=50');
+        await run('offer "TERM 1000-01" department="Terminal Dept" course="TERM 1000" -- slots=terminalMW');
+        await run('si "TERM 1000-01.2" slots=terminalMW');
+        await run("review");
+        expect(output()).toContain("add meeting TERM 1000-01.1");
+        expect(output()).toContain("Supplemental instruction");
+        expect(client.summary().root).toBe(original);
+        expect(client.preview()?.entries.length).toBe(8);
+        await expect(run("quit")).rejects.toThrow("before exiting");
+        await expect(run("policy protect 2")).rejects.toThrow("current transaction");
+        await run("rollback");
+        expect(client.readInput({kind:"department",key:"Terminal Dept"})).toBeUndefined();
+        await run("begin");
+        await run('add section "TERM 1000-01" department="Terminal Dept" course="TERM 1000"');
+        await expect(run("commit")).rejects.toThrow();
+        expect(repl.pending).toBe(true);
+        await run("rollback");
+        await run('add department "Terminal Dept"');
+        await run('add course "TERM 1000" department="Terminal Dept" title=Example');
+        await run('add slot terminalMW days=MW start=09:00 duration=50');
+        await run('offer "TERM 1000-01" department="Terminal Dept" course="TERM 1000" -- slots=terminalMW');
+        await run("commit");
+        const root = client.summary().root;
+        expect(root).not.toBe(original);
+        await expect(run('place "TERM 1000-01.1" unknown-slot')).rejects.toThrow();
+        expect(repl.pending).toBe(false);
+        await run('move "TERM 1000-01.1" terminalMW');
+        expect(client.preview()?.placements[0].after?.slot).toBe("terminalMW");
+        await run("refresh placements");
+        await run("review");
+        expect(output()).toContain("unplaced → terminalMW");
+        await run("rollback");
+        expect(client.summary().root).toBe(root);
+        await run('place "TERM 1000-01.1" terminalMW');
+        await run("review");
+        await run("commit");
+        expect(client.summary().root).not.toBe(root);
+        await run("whoami");
+        await run("allows Grant term");
+        expect(output()).toContain("Allowed.");
+        await run("watch show meetings TERM");
+        await run("watch lints TERM");
+        await run("unwatch");
+        await run("workers");
+        const placed = client.summary().root;
+        await run('policy admin "Terminal User" on create -- protect 3');
+        await run("review");
+        expect(output()).toContain("Terminal User");
+        expect(client.summary().root).toBe(placed);
+        await expect(run("add building Disallowed")).rejects.toThrow("pending policy");
+        await run("commit");
+        expect(client.allowsAction("AdministerPassword", "account/Terminal User")).toBe(true);
+        const path = join(directory, "terminal-password");
+        const password = "REPL-secret-example";
+        await writeFile(path, password, { mode: 0o600 });
+        await run('password set "Terminal User" "' + path + '"');
+        await run("review");
+        expect(output()).not.toContain(password);
+        await run("rollback");
+        const login = () => connect(endpoint, {credentials:{account:"Terminal User",password}});
+        await expect(login()).rejects.toThrow();
+        await run('password set "Terminal User" "' + path + '"');
+        await run("commit");
+        const user = await login();
+        await user.logout();
+        await run('password clear "Terminal User"');
+        await run("commit");
+        await expect(login()).rejects.toThrow();
+        expect(await run("logout")).toBe(false);
+    } finally {
+        repl.stopWatch();
+        log.mockRestore();
+        client.close();
+    }
+}, 15000);
+
+test("REPL solve options preserve explicit scope and engine limits", () => {
+    expect(solveRequest(["work", "draft", "sat", "15", "256", "stop=8", "min=4:2", "--", "TERM 1000-01.1"]))
+        .toMatchObject({worker:"work",source:"draft",sections:["TERM 1000-01.1"],
+            settings:{engine:"sat",seconds:15,memoryBytes:268435456,stopAfterPriority:8,minimumHallpasses:{"4":2}}});
+    expect(solveRequest(["work","live","dfs","10","128","personal","depth=3","improve"]))
+        .toMatchObject({personal:true,settings:{dfsDepth:3,improve:true}});
+    expect(() => solveRequest(["work","live","search","10","128","--"])).toThrow();
+    expect(() => solveRequest(["work","draft","sat","10","128","typo"])).toThrow();
+});

@@ -57,21 +57,42 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             ) {
                 actions.push(SectionDelivery);
             }
-            if a.counts_toward_contact != b.counts_toward_contact && !actions.contains(&SectionDelivery) {
-                actions.push(SectionDelivery);
-            }
-            if a.faculty != b.faculty || a.attending_faculty != b.attending_faculty || a.overlaps != b.overlaps {
+            if a.faculty != b.faculty {
                 actions.push(SectionRoster);
             }
-            if (&a.rooms, &a.room_tags, a.requires_room) != (&b.rooms, &b.room_tags, b.requires_room) {
+            if a.primary_section != b.primary_section {
+                actions.push(SectionListings);
+            }
+        }
+        (Some(Value::SectionMeeting(a)), Some(Value::SectionMeeting(b))) => {
+            if a.counts_toward_contact != b.counts_toward_contact {
+                actions.push(SectionDelivery);
+            }
+            if a.attending_faculty != b.attending_faculty {
+                actions.push(SectionRoster);
+            }
+            if (&a.meeting, a.within_section, a.participates_in_curriculum, a.participates_in_matching, &a.reason)
+                != (&b.meeting, b.within_section, b.participates_in_curriculum, b.participates_in_matching, &b.reason)
+            {
+                actions.push(SectionListings);
+            }
+        }
+        (Some(Value::Meeting(a)), Some(Value::Meeting(b))) => {
+            if (a.contact_hours, &a.schedule_type) != (b.contact_hours, &b.schedule_type) {
+                actions.push(SectionDelivery);
+            }
+            if (&a.additional_faculty, &a.effects, &a.overlaps) != (&b.additional_faculty, &b.effects, &b.overlaps) {
+                actions.push(SectionRoster);
+            }
+            if (&a.rooms, &a.room_tags, a.requires_room, a.display_only, &a.room_exceptions)
+                != (&b.rooms, &b.room_tags, b.requires_room, b.display_only, &b.room_exceptions)
+            {
                 actions.push(SectionRoomOptions);
             }
             if (&a.slots, &a.slot_tags) != (&b.slots, &b.slot_tags) {
                 actions.push(SectionTimeOptions);
             }
-            if (&a.primary_section, &a.meeting_of, &a.shared_from, a.participates_in_curriculum, &a.overlaps)
-                != (&b.primary_section, &b.meeting_of, &b.shared_from, b.participates_in_curriculum, &b.overlaps)
-            {
+            if (&a.overlaps, &a.room_exceptions, &a.reason) != (&b.overlaps, &b.room_exceptions, &b.reason) {
                 actions.push(SectionListings);
             }
         }
@@ -137,17 +158,13 @@ fn facets(value: &Value) -> &'static [Action] {
         Value::Faculty(_) => &[FacultyProfile, FacultyIdentity, FacultyAffiliation, FacultyWorkload],
         Value::Availability(_) => &[FacultyAvailability, FacultyHardExclusions],
         Value::Preferences(_) => &[FacultyPreferences],
-        Value::Section(_) => &[
-            SectionRegistration,
-            SectionDelivery,
-            SectionRoster,
-            SectionRoomOptions,
-            SectionTimeOptions,
-            SectionListings,
-        ],
+        Value::Meeting(_) => &[SectionRoomOptions, SectionTimeOptions, SectionDelivery, SectionRoster, SectionListings],
+        Value::SectionMeeting(_) => &[SectionRoster, SectionDelivery, SectionListings],
+        Value::Section(_) => &[SectionRegistration, SectionDelivery, SectionRoster, SectionListings],
         Value::ConflictGroup(_) | Value::AntiConflict(_) => &[CurriculumRule],
         Value::Assignment(_) | Value::Placement(_) => &[Placement],
-        Value::SectionConflict(_)
+        Value::PreparedMeeting(_)
+        | Value::SectionConflict(_)
         | Value::Diagnostic(_)
         | Value::PlacementScore(_)
         | Value::SolveMetadata(_)
@@ -160,7 +177,9 @@ fn facets(value: &Value) -> &'static [Action] {
 mod tests {
     use super::*;
     use crate::wire::FacultyAvailability as Availability;
-    use crate::wire::{AvailabilityWindow, Course, Faculty, FacultyOverlap, FacultyRoster, Section};
+    use crate::wire::{
+        AvailabilityWindow, Course, Faculty, FacultyOverlap, FacultyRoster, Meeting, Section, SectionMeeting,
+    };
 
     #[test]
     fn catalog_and_offering_changes_request_each_facet_once() {
@@ -193,29 +212,27 @@ mod tests {
 
     #[test]
     fn meeting_overrides_cover_roster_listings_and_contact_decisions() {
-        let meeting =
-            Section { code: "CS 1000-01.2".into(), meeting_of: Some("CS 1000-01".into()), ..Default::default() };
-        let before = Value::Section(meeting.clone());
-        let excluded = Value::Section(Section {
+        let meeting = Meeting { code: "CS 1000-01.2".into(), ..Default::default() };
+        let before = Value::Meeting(meeting.clone());
+        let excluded = Value::Meeting(Meeting {
             overlaps: vec![FacultyOverlap {
                 faculty: "Ada".into(),
-                other: "CS 1000-02".into(),
+                other: "CS 1000-02.1".into(),
                 reason: "Exception".into(),
             }],
-            ..meeting.clone()
+            ..meeting
         });
         assert_eq!(changed_facets(Some(&before), Some(&excluded)), [SectionRoster, SectionListings]);
-        let supplemental = Value::Section(Section {
+        let before = Value::SectionMeeting(SectionMeeting::default());
+        let supplemental = Value::SectionMeeting(SectionMeeting {
             attending_faculty: Some(FacultyRoster::default()),
-            contact_hours: Some(1.0),
             counts_toward_contact: Some(false),
             participates_in_curriculum: Some(true),
-            slot_tags: vec!["Core".into()],
-            ..meeting
+            ..Default::default()
         });
         assert_eq!(
             changed_facets(Some(&before), Some(&supplemental)),
-            [SectionDelivery, SectionRoster, SectionTimeOptions, SectionListings]
+            [SectionDelivery, SectionRoster, SectionListings]
         );
     }
 
@@ -229,15 +246,11 @@ mod tests {
         assert_eq!(changed_facets(None, Some(&after)), facets(&after));
 
         let section = Section { code: "CS 1010-01".into(), ..Default::default() };
-        let updated = Section {
-            faculty: vec!["Alice".into()],
-            room_tags: vec!["Labs".into()],
-            primary_section: Some("CS 1010-02".into()),
-            ..section.clone()
-        };
+        let updated =
+            Section { faculty: vec!["Alice".into()], primary_section: Some("CS 1010-02".into()), ..section.clone() };
         assert_eq!(
             changed_facets(Some(&Value::Section(section)), Some(&Value::Section(updated))),
-            [SectionRoster, SectionRoomOptions, SectionListings]
+            [SectionRoster, SectionListings]
         );
     }
 }

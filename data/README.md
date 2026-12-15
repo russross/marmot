@@ -32,7 +32,7 @@ Faculty use Argos employee IDs for grouping. Affiliation comes from a curated re
 
 Group repeated Argos rows by registration and meeting. Use the source message or `si_without_message` for SI. A unique match to the section's expected minutes selects its lecture. The SI preset supplies an empty attendance list, a separate one-hour rule, no contribution to section contact minutes and full curriculum participation. For other multi-meeting listings, `meeting_primaries` selects the first slot. Keep these components exact and check the combined weekly minutes. The planner reports unresolved groups and withholds conflicting assignments.
 
-Keep the first key bare. Number additional meetings from `.2` in sorted source pattern order. The dry run includes the historical CRN and listing in each pattern. Review number assignments when replacing the source file. For approved cases use the following fields in `overrides.json`.
+Use bare keys for first patterns only within historical Argos overrides. The importer emits numbered keys starting at `.1` for physical meetings, memberships and assignments. Number additional meetings from `.2` in sorted source pattern order. The dry run includes the historical CRN and listing in each pattern. Review number assignments when replacing the source file. For approved cases use the following fields in `overrides.json`.
 
 *   `shared_meetings` maps a participant's meeting key to the physical owner's key. Both must have the same historical slot and room.
 *   `meeting_attendance` maps an owner key to an explicit array of faculty names. Set this when participating rosters differ.

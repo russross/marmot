@@ -3,8 +3,8 @@
 use marmot::score::PRIORITY_LEVELS;
 use marmot::server::SchedulingService;
 use marmot::sync::wire::{
-    Change, CommitRequest, Empty, Record, ScoreReview, Term, record::Value, scheduling_client::SchedulingClient,
-    scheduling_server::SchedulingServer, snapshot_sync_client::SnapshotSyncClient,
+    Change, CommitRequest, Empty, Meeting, Record, ScoreReview, SectionMeeting, Term, record::Value,
+    scheduling_client::SchedulingClient, scheduling_server::SchedulingServer, snapshot_sync_client::SnapshotSyncClient,
     snapshot_sync_server::SnapshotSyncServer,
 };
 use marmot::transactions::preview_commit;
@@ -16,6 +16,14 @@ use std::{fs, process::Command};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
+
+fn membership(code: &str) -> Value {
+    Value::SectionMeeting(SectionMeeting {
+        code: format!("{code}.1"),
+        meeting: format!("{code}.1"),
+        ..Default::default()
+    })
+}
 
 fn bootstrap(service: &SchedulingService) {
     service.bootstrap(Term { name: "Fall 2027".into(), ..Default::default() }, "Admin", "initial").unwrap();
@@ -125,19 +133,29 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
                 windows: vec![AvailabilityWindow { days: 1, start: 540, end: 590 }],
             }),
             Value::Section(Section {
+                faculty: vec!["Ada".into()],
                 code: "CS 1010-01".into(),
                 department: "Computing".into(),
                 course: "CS 1010".into(),
+                ..Default::default()
+            }),
+            membership("CS 1010-01"),
+            Value::Meeting(Meeting {
+                code: "CS 1010-01.1".into(),
                 slot_tags: vec!["morning".into()],
-                faculty: vec!["Ada".into()],
-                ..Section::default()
+                ..Meeting::default()
             }),
             Value::Section(Section {
                 code: "CS 1020-01".into(),
                 department: "Computing".into(),
                 course: "CS 1020".into(),
+                ..Default::default()
+            }),
+            membership("CS 1020-01"),
+            Value::Meeting(Meeting {
+                code: "CS 1020-01.1".into(),
                 slots: vec!["M0900".into(), "M1000".into()],
-                ..Section::default()
+                ..Meeting::default()
             }),
             Value::Section(Section {
                 code: "MATH 1010-01".into(),
@@ -190,16 +208,18 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             after: Some(Record { value: Some(Value::Placement(marmot::wire::Placement {})) }),
             rename: false,
         }];
-        changes.extend([("CS 1010-01", "M0900"), ("CS 1020-01", "M1000")].into_iter().map(|(section, slot)| Change {
-            before: None,
-            after: Some(Record {
-                value: Some(Value::Assignment(marmot::wire::Assignment {
-                    section: section.into(),
-                    slot: slot.into(),
-                    room: None,
-                })),
-            }),
-            rename: false,
+        changes.extend([("CS 1010-01.1", "M0900"), ("CS 1020-01.1", "M1000")].into_iter().map(|(section, slot)| {
+            Change {
+                before: None,
+                after: Some(Record {
+                    value: Some(Value::Assignment(marmot::wire::Assignment {
+                        section: section.into(),
+                        slot: slot.into(),
+                        room: None,
+                    })),
+                }),
+                rename: false,
+            }
         }));
         let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
         let mut request = CommitRequest {
@@ -214,8 +234,9 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
         let snapshot = reader.bulk_load(Empty {}).await.unwrap().into_inner();
         let paths: Vec<_> = snapshot.leaves.iter().map(|leaf| &leaf.path.as_ref().unwrap().keys).collect();
         assert!(paths.iter().all(|path| (1..=2).contains(&path.len())));
-        for kind in ["section", "prepared_section", "assignment"] {
-            assert!(paths.iter().any(|path| path.as_slice() == [kind.as_bytes(), b"CS 1010-01"]));
+        assert!(paths.iter().any(|path| path.as_slice() == [b"section".as_slice(), b"CS 1010-01"]));
+        for kind in ["meeting", "section_meeting", "prepared_meeting", "assignment"] {
+            assert!(paths.iter().any(|path| path.as_slice() == [kind.as_bytes(), b"CS 1010-01.1"]));
         }
         assert_eq!(
             snapshot
@@ -237,18 +258,18 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             .iter()
             .find(|leaf| {
                 leaf.path.as_ref().is_some_and(|path| {
-                    path.keys.first().is_some_and(|key| key == b"prepared_section")
-                        && path.keys.last().is_some_and(|key| key == b"CS 1010-01")
+                    path.keys.first().is_some_and(|key| key == b"prepared_meeting")
+                        && path.keys.last().is_some_and(|key| key == b"CS 1010-01.1")
                 })
             })
             .unwrap();
-        let Some(Value::Section(section)) = Record::decode(prepared.value.as_slice()).unwrap().value else {
+        let Some(Value::PreparedMeeting(section)) = Record::decode(prepared.value.as_slice()).unwrap().value else {
             panic!("expected a prepared section");
         };
         assert_eq!(section.slots, ["M0900"]);
         assert!(snapshot.leaves.iter().any(|leaf| {
             matches!(Record::decode(leaf.value.as_slice()).unwrap().value,
-                Some(Value::Assignment(assignment)) if assignment.section == "CS 1020-01" && assignment.slot == "M1000")
+                Some(Value::Assignment(assignment)) if assignment.section == "CS 1020-01.1" && assignment.slot == "M1000")
         }));
         let editable = snapshot
             .leaves
@@ -294,7 +315,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
         let records: Vec<_> =
             snapshot.leaves.iter().filter_map(|leaf| Record::decode(leaf.value.as_slice()).unwrap().value).collect();
         assert!(records.iter().any(|record| matches!(record,
-            Value::Assignment(assignment) if assignment.section == "CS 1010-02"
+            Value::Assignment(assignment) if assignment.section == "CS 1010-02.1"
         )));
         assert!(records.iter().any(|record| matches!(record,
             Value::Section(section) if section.primary_section.as_deref() == Some("CS 1010-02")
@@ -330,12 +351,12 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             })
             .unwrap();
         assert_eq!(score.levels[0], 1);
-        assert_eq!(score.unplaced, ["CS 1010-02"]);
+        assert_eq!(score.unplaced, ["CS 1010-02.1"]);
         let mut issue_codes: Vec<_> = snapshot
             .leaves
             .iter()
             .filter_map(|leaf| match Record::decode(leaf.value.as_slice()).unwrap().value {
-                Some(Value::Diagnostic(issue)) if issue.section == "CS 1010-02" => Some(issue.code),
+                Some(Value::Diagnostic(issue)) if issue.section == "CS 1010-02.1" => Some(issue.code),
                 _ => None,
             })
             .collect();
@@ -345,7 +366,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
         // The old assignment is retained as the repair before-value.
         assert!(snapshot.leaves.iter().any(|leaf| matches!(
             Record::decode(leaf.value.as_slice()).unwrap().value,
-            Some(Value::Assignment(assignment)) if assignment.section == "CS 1010-02"
+            Some(Value::Assignment(assignment)) if assignment.section == "CS 1010-02.1"
         )));
         let repaired =
             writer.commit(update(b"restore availability", unavailable, availability)).await.unwrap().into_inner();
@@ -417,10 +438,15 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
             code: section.into(),
             course: "CS 1010".into(),
             department: "Computing".into(),
+            ..Default::default()
+        }));
+        seed.push(membership(section));
+        seed.push(Value::Meeting(Meeting {
+            code: format!("{section}.1"),
             rooms: ["A", "B", "C"].map(str::to_owned).to_vec(),
             slots: vec!["M0900".into()],
             requires_room: true,
-            ..Section::default()
+            ..Meeting::default()
         }));
     }
     first.commit(request("seed", seed.into_iter().map(|record| edit(None, Some(record))).collect())).await.unwrap();
@@ -428,9 +454,9 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     let assign = |section: &str, room: &str| {
         Value::Assignment(Assignment { section: section.into(), slot: "M0900".into(), room: Some(room.into()) })
     };
-    let a = "CS 1010-01";
-    let b = "CS 1010-02";
-    let c = "CS 1010-03";
+    let a = "CS 1010-01.1";
+    let b = "CS 1010-02.1";
+    let c = "CS 1010-03.1";
     let before_placement = reader.bulk_load(Empty {}).await.unwrap().into_inner();
     assert!(
         !before_placement
@@ -587,15 +613,13 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     assert_eq!(reader.get_root(Empty {}).await.unwrap().into_inner(), removed);
     let mut cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
     let later = Value::Assignment(Assignment { section: b.into(), slot: "M1000".into(), room: Some("A".into()) });
-    let section = |slots: Vec<String>| {
-        Value::Section(Section {
+    let meeting = |slots: Vec<String>| {
+        Value::Meeting(Meeting {
             code: b.into(),
-            course: "CS 1010".into(),
-            department: "Computing".into(),
             rooms: ["A", "B", "C"].map(str::to_owned).to_vec(),
             slots,
             requires_room: true,
-            ..Section::default()
+            ..Meeting::default()
         })
     };
     first
@@ -603,7 +627,7 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
             "move target to later slot",
             vec![
                 edit(None, Some(Value::Slot(Slot { name: "M1000".into(), start: 600, duration: 50, days: 1 }))),
-                edit(Some(section(vec!["M0900".into()])), Some(section(vec!["M0900".into(), "M1000".into()]))),
+                edit(Some(meeting(vec!["M0900".into()])), Some(meeting(vec!["M0900".into(), "M1000".into()]))),
                 edit(Some(assign(b, "A")), Some(later.clone())),
             ],
         ))
@@ -686,11 +710,12 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         code: "CS 1010-01".into(),
         department: "Computing".into(),
         course: "CS 1010".into(),
-        slots: vec!["M0900".into(), "M1000".into()],
         faculty: vec!["Chair".into()],
         ..Default::default()
     };
-    let assignment = marmot::wire::Assignment { section: section.code.clone(), slot: "M0900".into(), room: None };
+    let meeting =
+        Meeting { code: "CS 1010-01.1".into(), slots: vec!["M0900".into(), "M1000".into()], ..Default::default() };
+    let assignment = marmot::wire::Assignment { section: meeting.code.clone(), slot: "M0900".into(), room: None };
     let shared = marmot::wire::RoomTag { name: "Shared".into(), rooms: vec!["Lab".into()] };
     let shared_time = marmot::wire::SlotTag { name: "Shared times".into(), slots: vec!["M0900".into()] };
     let mut writer = writer(&endpoint).await;
@@ -715,12 +740,20 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
                     ..Default::default()
                 }),
                 Value::Section(section.clone()),
+                membership(&section.code),
+                Value::Meeting(meeting.clone()),
                 Value::Section(marmot::wire::Section {
                     code: "MATH 1010-01".into(),
                     course: "MATH 1010".into(),
+                    department: "Math".into(),
+                    ..Default::default()
+                }),
+                membership("MATH 1010-01"),
+                Value::Meeting(Meeting {
+                    code: "MATH 1010-01.1".into(),
+                    requires_room: true,
                     room_tags: vec!["Shared".into()],
                     slot_tags: vec!["Shared times".into()],
-                    department: "Math".into(),
                     slots: vec!["M0900".into()],
                     ..Default::default()
                 }),
@@ -1039,8 +1072,8 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     delegate_writer.commit(preference("open edit", Some(list(3)), list(2))).await.unwrap();
 
     let edit_time = Change {
-        before: Some(Record { value: Some(Value::Section(section.clone())) }),
-        after: Some(Record { value: Some(Value::Section(marmot::wire::Section { slots: vec![], ..section.clone() })) }),
+        before: Some(Record { value: Some(Value::Meeting(meeting.clone())) }),
+        after: Some(Record { value: Some(Value::Meeting(Meeting { slots: vec![], ..meeting.clone() })) }),
         rename: false,
     };
     let remove_assignment = Change {
@@ -1365,13 +1398,13 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         .await
         .unwrap();
 
-    let mut room_section = section;
+    let mut room_section = meeting;
     room_section.slots = vec!["M0900".into()];
     room_section.rooms = vec!["Lab".into()];
     room_section.requires_room = true;
     let room_options = Change {
         before: edit_time.after,
-        after: Some(Record { value: Some(Value::Section(room_section.clone())) }),
+        after: Some(Record { value: Some(Value::Meeting(room_section.clone())) }),
         rename: false,
     };
     let room_grant = |name: &str, action: &str| {
@@ -1436,7 +1469,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         .await
         .unwrap();
     let lab = marmot::wire::Room { name: "Lab".into(), ..Default::default() };
-    let tagged = marmot::wire::Section {
+    let tagged = Meeting {
         rooms: Vec::new(),
         room_tags: vec!["Shared".into()],
         slots: vec!["M0900".into(), "M1000".into()],
@@ -1462,8 +1495,8 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
                 rename: true,
             },
             change_record(
-                Some(Record { value: Some(Value::Section(room_section)) }),
-                Some(Record { value: Some(Value::Section(tagged)) }),
+                Some(Record { value: Some(Value::Meeting(room_section)) }),
+                Some(Record { value: Some(Value::Meeting(tagged)) }),
             ),
             assignment_edit(incumbent, moved),
         ],
@@ -1474,15 +1507,15 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     let records = reader.bulk_load(Empty {}).await.unwrap().into_inner();
     assert!(records.leaves.iter().any(|leaf| matches!(
         Record::decode(leaf.value.as_slice()).unwrap().value,
-        Some(Value::Assignment(assignment)) if assignment.section == "CS 1010-01" && assignment.slot == "M1000"
+        Some(Value::Assignment(assignment)) if assignment.section == "CS 1010-01.1" && assignment.slot == "M1000"
             && assignment.room.as_deref() == Some("Lab 2")
     )));
     // Both departments can independently review a claim against the same
     // vacant room. Their assignment keys are disjoint, so occupancy must
     // decide the race after the first claim commits.
     let annex = "Shared Annex";
-    let math = "MATH 1010-01";
-    let computing = "CS 1010-01";
+    let math = "MATH 1010-01.1";
+    let computing = "CS 1010-01.1";
     let mut release = vec![change_record(
         None,
         Some(Record { value: Some(Value::Room(marmot::wire::Room { name: annex.into(), ..Default::default() })) }),
@@ -1492,18 +1525,18 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
             .leaves
             .iter()
             .filter(|leaf| {
-                leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|key| key == b"section"))
+                leaf.path.as_ref().is_some_and(|path| path.keys.first().is_some_and(|key| key == b"meeting"))
             })
             .find_map(|leaf| match Record::decode(leaf.value.as_slice()).unwrap().value {
-                Some(Value::Section(section)) if section.code == code => Some(section),
+                Some(Value::Meeting(section)) if section.code == code => Some(section),
                 _ => None,
             })
             .unwrap();
         let mut expanded = section.clone();
         expanded.rooms.push(annex.into());
         release.push(change_record(
-            Some(Record { value: Some(Value::Section(section)) }),
-            Some(Record { value: Some(Value::Section(expanded)) }),
+            Some(Record { value: Some(Value::Meeting(section)) }),
+            Some(Record { value: Some(Value::Meeting(expanded)) }),
         ));
     }
     writer.commit(admin_edit("make annex eligible", release)).await.unwrap();
@@ -1673,7 +1706,7 @@ fn verify_worker_checkpoint(snapshot: &Snapshot) {
             })
             .cloned()
             .collect(),
-        movable: vec!["CS 1010-02".into()],
+        movable: vec!["CS 1010-02.1".into()],
         allowed_rooms: vec!["A".into(), "B".into()],
         settings: Some(SolveSettings {
             engine: "sat".into(),
@@ -1693,6 +1726,6 @@ fn verify_worker_checkpoint(snapshot: &Snapshot) {
     assert_eq!(checkpoint.completed_priority, Some(0));
     assert_eq!(
         checkpoint.candidate.unwrap().edits,
-        [ProposedPlacement { section: "CS 1010-02".into(), slot: Some("M0900".into()), room: Some("B".into()) }]
+        [ProposedPlacement { section: "CS 1010-02.1".into(), slot: Some("M0900".into()), room: Some("B".into()) }]
     );
 }

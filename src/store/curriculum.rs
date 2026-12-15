@@ -215,8 +215,8 @@ mod tests {
             "INSERT INTO department VALUES ('Computing');
              INSERT INTO program VALUES ('CS', 'Computing');
              INSERT INTO course (code, department, title) VALUES ('CS 1000', 'Computing', 'Intro');
-             INSERT INTO section (code, department, course, requires_room, unscheduled)
-                 VALUES ('CS 1000-01', 'Computing', 'CS 1000', 0, 0);
+             INSERT INTO section (code, department, course, unscheduled)
+                 VALUES ('CS 1000-01', 'Computing', 'CS 1000', 0);
              BEGIN",
         )
         .unwrap();

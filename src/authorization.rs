@@ -12,7 +12,7 @@ mod resources;
 pub use facets::changed_facets;
 pub use resources::{RecordResource, authorize_record_change, record_key, record_resource, scope_resource};
 
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 macro_rules! actions {
     ($($action:ident),+ $(,)?) => {
@@ -57,6 +57,10 @@ actions!(
     PlaceInRoom,
     SectionTimeOptions,
     SectionListings,
+    SupplementalInstruction,
+    SharedMeeting,
+    ConcurrentTeaching,
+    ContainedMeeting,
     Placement,
     PersonalPlacement,
     Grant,

@@ -1,4 +1,5 @@
 //! Authorize explicit edits and effects on effective placements and room domains.
+use super::meetings::split_key;
 use super::{Change, CommitError, Records, shared_participants};
 use super::{Rename, decode, invalid, prepare, published_score};
 use crate::authorization::{
@@ -65,19 +66,9 @@ impl CommitAuthority<'_> {
             if self.book.allows(self.actor, self.college_admin, action, resource).map_err(invalid)? {
                 return Ok(false);
             }
-            let sections = base.iter().filter_map(|(key, bytes)| {
-                if key.starts_with(b"section/")
-                    && let Ok(Value::Section(mut section)) = decode(bytes)
-                {
-                    if let Some(parent) = &section.meeting_of {
-                        let record = base.get(format!("section/{parent}").as_bytes())?;
-                        let Value::Section(listing) = decode(record).ok()? else { return None };
-                        section.faculty = listing.faculty;
-                    }
-                    Some(section)
-                } else {
-                    None
-                }
+            let sections = base.keys().filter_map(|key| {
+                let selector = std::str::from_utf8(key.strip_prefix(b"section_meeting/")?).ok()?;
+                self.target(base, format!("assignment/{selector}")).ok()
             });
             if self.book.allows_personal_preferences(self.actor, resource, sections).map_err(invalid)? {
                 return Ok(true);
@@ -99,6 +90,41 @@ impl CommitAuthority<'_> {
         let destinations: BTreeSet<_> = renamed.values().copied().collect();
         let mut personal = false;
         let participants = if self.college_admin { BTreeMap::new() } else { shared_participants(next)? };
+        // Recheck unchanged participation when its teaching roster or component changes.
+        if !self.college_admin {
+            let mut rosters = BTreeSet::new();
+            let mut components = BTreeSet::new();
+            for change in changes {
+                let (Some(before), Some(after)) = (&change.before, &change.after) else { continue };
+                match (decode(before)?, decode(after)?) {
+                    (Value::Section(a), Value::Section(b)) if a.faculty != b.faculty => {
+                        rosters.insert(b.code);
+                    }
+                    (Value::Meeting(a), Value::Meeting(b))
+                        if a.schedule_type != b.schedule_type
+                            || a.contact_hours != b.contact_hours
+                            || a.additional_faculty != b.additional_faculty =>
+                    {
+                        components.insert(b.code);
+                    }
+                    _ => {}
+                }
+            }
+            if !rosters.is_empty() || !components.is_empty() {
+                for (key, bytes) in next {
+                    if !key.starts_with(b"section_meeting/") {
+                        continue;
+                    }
+                    let value = decode(bytes)?;
+                    let Value::SectionMeeting(link) = &value else { continue };
+                    if rosters.contains(split_key(&link.code)?.0) || components.contains(&link.meeting) {
+                        for (action, target) in override_actions(&value, next)? {
+                            self.check(action, &prior_resource(self.target(next, target)?, renames, implicit_renames))?;
+                        }
+                    }
+                }
+            }
+        }
         for change in changes {
             let key = change.key.as_slice();
             if destinations.contains(key) {
@@ -131,6 +157,18 @@ impl CommitAuthority<'_> {
                 .map(|value| self.resource(next, value))
                 .transpose()?
                 .map(|resource| prior_resource(resource, renames, implicit_renames));
+            if !self.college_admin && override_changed(before.as_ref(), after.as_ref()) {
+                for (records, value, current) in [(base, before.as_ref(), false), (next, after_final.as_ref(), true)] {
+                    if let Some(value) = value {
+                        for (action, key) in override_actions(value, records)? {
+                            let resource = self.target(records, key)?;
+                            let resource =
+                                if current { prior_resource(resource, renames, implicit_renames) } else { resource };
+                            self.check(action, &resource)?;
+                        }
+                    }
+                }
+            }
             for action in actions {
                 if let Some(resource) = &source {
                     personal |= self.check_facet(base, action, resource)?;
@@ -140,18 +178,19 @@ impl CommitAuthority<'_> {
                 {
                     personal |= self.check_facet(base, action, resource)?;
                 }
-                if let Some(Value::Section(s)) = &after_final
+                if let Some(Value::Meeting(s)) = &after_final
                     && let Some(linked) = participants.get(&s.code)
                     && matches!(
                         action,
                         Action::SectionRoomOptions
                             | Action::SectionTimeOptions
+                            | Action::SectionDelivery
                             | Action::SectionRoster
                             | Action::SectionListings
                     )
                 {
                     for member in linked {
-                        let target = self.target(next, format!("section/{member}"))?;
+                        let target = self.target(next, format!("section_meeting/{member}"))?;
                         self.check(action, &prior_resource(target, renames, implicit_renames))?;
                     }
                 }
@@ -237,11 +276,11 @@ impl CommitAuthority<'_> {
         {
             let Some(name) = name else { continue };
             for (key, bytes) in records {
-                if !key.starts_with(b"section/") {
+                if !key.starts_with(b"meeting/") {
                     continue;
                 }
                 let value = decode(bytes)?;
-                if matches!(&value, Value::Section(section) if section.slot_tags.contains(name)) {
+                if matches!(&value, Value::Meeting(section) if section.slot_tags.contains(name)) {
                     let mut resource = self.resource(records, &value)?;
                     if destination {
                         resource = prior_resource(resource, renames, implicit_renames);
@@ -303,7 +342,7 @@ impl CommitAuthority<'_> {
         }
         let mut old_to_new = BTreeMap::new();
         for (old, new) in policy_renames {
-            if let (Some(old), Some(new)) = (old.strip_prefix("section/"), new.strip_prefix("section/")) {
+            if let (Some(old), Some(new)) = (old.strip_prefix("meeting/"), new.strip_prefix("meeting/")) {
                 old_to_new.insert(old, new);
             }
         }
@@ -440,8 +479,106 @@ fn protect_score(before: &[i32], after: &[i32]) -> Result<(), CommitError> {
     Ok(())
 }
 
+// Check the actual transformation on both sides. A client cannot authorize
+// extra fields by identifying a change as a preset.
+fn override_actions(value: &Value, records: &Records) -> Result<Vec<(Action, String)>, CommitError> {
+    let mut checks = Vec::new();
+    match value {
+        Value::SectionMeeting(link) => {
+            let shared = link.code != link.meeting;
+            let exceptional = link.counts_toward_contact == Some(false)
+                || link.within_section == Some(false)
+                || link.participates_in_curriculum == Some(false)
+                || link.participates_in_matching == Some(false)
+                || link.attending_faculty.is_some();
+            if !shared && !exceptional && link.reason.is_empty() {
+                return Ok(checks);
+            }
+            let ordinary_students = link.within_section.unwrap_or(true)
+                && link.participates_in_curriculum.unwrap_or(true)
+                && link.participates_in_matching.unwrap_or(true);
+            if !ordinary_students || link.reason.trim().is_empty() {
+                return Err(CommitError::Forbidden);
+            }
+            let action = if !shared
+                && link.counts_toward_contact == Some(false)
+                && link.attending_faculty.as_ref().is_some_and(|a| a.names.is_empty())
+            {
+                let Some(bytes) = records.get(format!("meeting/{}", link.meeting).as_bytes()) else {
+                    return Err(CommitError::Forbidden);
+                };
+                if !matches!(decode(bytes)?,Value::Meeting(m) if m.schedule_type.as_deref()==Some("si") && m.contact_hours==Some(1.0) && m.additional_faculty.is_empty())
+                {
+                    return Err(CommitError::Forbidden);
+                }
+                Action::SupplementalInstruction
+            } else if link.counts_toward_contact.unwrap_or(true)
+                && (shared || shared_participants(records)?.contains_key(&link.meeting))
+            {
+                // Delegated sharing can confirm the assigned roster but cannot drop staff.
+                if let Some(attendees) = &link.attending_faculty {
+                    let (owner, _) = split_key(&link.code)?;
+                    let Some(bytes) = records.get(format!("section/{owner}").as_bytes()) else {
+                        return Err(CommitError::Forbidden);
+                    };
+                    if !matches!(decode(bytes)?, Value::Section(s) if s.faculty==attendees.names) {
+                        return Err(CommitError::Forbidden);
+                    }
+                }
+                Action::SharedMeeting
+            } else {
+                return Err(CommitError::Forbidden);
+            };
+            checks.push((action, format!("section_meeting/{}", link.code)));
+            checks.push((action, format!("meeting/{}", link.meeting)));
+        }
+        Value::Meeting(m) => {
+            if m.display_only || !m.additional_faculty.is_empty() || !m.reason.is_empty() {
+                return Err(CommitError::Forbidden);
+            }
+            if m.overlaps.is_empty() && m.effects.is_empty() && m.room_exceptions.is_empty() {
+                return Ok(checks);
+            }
+            let (action, other) = match m.room_exceptions.as_slice() {
+                [] if m.overlaps.len() == 1 => (Action::ConcurrentTeaching, &m.overlaps[0].other),
+                [room] if room.contained => (Action::ContainedMeeting, &room.other),
+                _ => return Err(CommitError::Forbidden),
+            };
+            if m.effects.len() != m.overlaps.len()
+                || m.effects.iter().zip(&m.overlaps).any(|(e, pair)| {
+                    e.skip_windows
+                        || e.skip_occupancy
+                        || !e.skip_preferences
+                        || e.faculty != pair.faculty
+                        || &pair.other != other
+                })
+            {
+                return Err(CommitError::Forbidden);
+            }
+            checks.push((action, format!("meeting/{}", m.code)));
+            checks.push((action, format!("meeting/{other}")));
+        }
+        _ => {}
+    }
+    Ok(checks)
+}
+
+fn override_changed(before: Option<&Value>, after: Option<&Value>) -> bool {
+    match (before, after) {
+        (Some(Value::Meeting(a)), Some(Value::Meeting(b))) => {
+            (a.display_only, &a.effects, &a.additional_faculty, &a.overlaps, &a.room_exceptions, &a.reason)
+                != (b.display_only, &b.effects, &b.additional_faculty, &b.overlaps, &b.room_exceptions, &b.reason)
+        }
+        (Some(Value::SectionMeeting(_)), _)
+        | (_, Some(Value::SectionMeeting(_)))
+        | (Some(Value::Meeting(_)), _)
+        | (_, Some(Value::Meeting(_))) => true,
+        _ => false,
+    }
+}
+
 fn specified_rooms(records: &Records, value: Option<&Value>) -> Result<BTreeSet<String>, CommitError> {
-    let Some(Value::Section(section)) = value else { return Ok(BTreeSet::new()) };
+    let Some(Value::Meeting(section)) = value else { return Ok(BTreeSet::new()) };
     let mut rooms: BTreeSet<_> = section.rooms.iter().cloned().collect();
     for tag in &section.room_tags {
         if let Some(bytes) = records.get(format!("room_tag/{tag}").as_bytes())
@@ -460,15 +597,23 @@ fn check_listing_targets(
     explicit: &[(String, String)],
     implicit: &[(String, String)],
 ) -> Result<(), CommitError> {
-    if let Some(Value::Section(section)) = value {
-        for primary in [&section.primary_section, &section.meeting_of, &section.shared_from]
-            .into_iter()
-            .flatten()
-            .chain(section.overlaps.iter().map(|e| &e.other))
-        {
-            let resource = authority.target(records, format!("section/{primary}"))?;
-            authority.check(Action::SectionListings, &prior_resource(resource, explicit, implicit))?;
+    let mut targets = Vec::new();
+    match value {
+        Some(Value::Section(s)) => {
+            if let Some(primary) = &s.primary_section {
+                targets.push(format!("section/{primary}"));
+            }
         }
+        Some(Value::SectionMeeting(link)) => targets.push(format!("meeting/{}", link.meeting)),
+        Some(Value::Meeting(m)) => {
+            targets.extend(m.overlaps.iter().map(|e| format!("meeting/{}", e.other)));
+            targets.extend(m.room_exceptions.iter().map(|e| format!("meeting/{}", e.other)));
+        }
+        _ => {}
+    }
+    for key in targets {
+        let resource = authority.target(records, key)?;
+        authority.check(Action::SectionListings, &prior_resource(resource, explicit, implicit))?;
     }
     Ok(())
 }
@@ -506,9 +651,9 @@ fn check_room_options(
         let rooms: BTreeSet<_> = section.rooms.iter().map(|room| new.input.rooms[room.room].name.as_str()).collect();
         if let Some((source, previous_rooms)) = previous {
             if previous_rooms != &rooms {
-                let target = authority.target(records, format!("section/{}", section.name))?;
+                let target = authority.target(records, format!("meeting/{}", section.name))?;
                 let destination = prior_resource(target, renames, &[]);
-                let original = authority.target(base, format!("section/{source}"))?;
+                let original = authority.target(base, format!("meeting/{source}"))?;
                 authority.check(Action::SectionRoomOptions, &original)?;
                 if original.department != destination.department {
                     authority.check(Action::SectionRoomOptions, &destination)?;
@@ -519,7 +664,7 @@ fn check_room_options(
                 authority.check(Action::SpecifyRoom, &prior_resource(target, renames, &[]))?;
             }
         } else if !rooms.is_empty() {
-            let target = authority.target(records, format!("section/{}", section.name))?;
+            let target = authority.target(records, format!("meeting/{}", section.name))?;
             authority.check(Action::SectionRoomOptions, &prior_resource(target, renames, &[]))?;
             for room in rooms {
                 let target = authority.target(records, format!("room/{room}"))?;
@@ -532,7 +677,37 @@ fn check_room_options(
 
 #[cfg(test)]
 mod tests {
-    use super::{CommitError, protect_score};
+    use super::{Action, CommitError, Records, Value, override_actions, protect_score};
+    use crate::wire::{FacultyEffect, FacultyOverlap, Meeting, RoomException};
+    #[test]
+    fn delegated_pair_requires_exact_effects_on_both_endpoints() {
+        let records = Records::new();
+        let mut m = Meeting {
+            code: "A.1".into(),
+            overlaps: vec![FacultyOverlap { faculty: "Ada".into(), other: "B.1".into(), reason: "approved".into() }],
+            effects: vec![FacultyEffect { faculty: "Ada".into(), skip_preferences: true, ..Default::default() }],
+            ..Default::default()
+        };
+        let actions = |m: &Meeting| override_actions(&Value::Meeting(m.clone()), &records);
+        assert_eq!(
+            actions(&m).unwrap(),
+            [(Action::ConcurrentTeaching, "meeting/A.1".into()), (Action::ConcurrentTeaching, "meeting/B.1".into())]
+        );
+        m.effects[0].skip_windows = true;
+        assert!(actions(&m).is_err());
+        m.effects[0].skip_windows = false;
+        m.room_exceptions.push(RoomException {
+            room: "Lab".into(),
+            other: "B.1".into(),
+            reason: "approved".into(),
+            contained: false,
+        });
+        assert!(actions(&m).is_err());
+        m.room_exceptions[0].contained = true;
+        assert!(actions(&m).unwrap().iter().all(|(action, _)| *action == Action::ContainedMeeting));
+        m.display_only = true;
+        assert!(actions(&m).is_err());
+    }
 
     #[test]
     fn first_different_protected_priority_decides() {

@@ -301,7 +301,7 @@ pub fn load_sections(
     room_index: &HashMap<String, usize>,
     time_slot_index: &HashMap<String, usize>,
     departments: &[String],
-) -> Result<(Vec<Section>, HashMap<String, usize>, Vec<Criterion>)> {
+) -> Result<(Vec<Meeting>, HashMap<String, usize>, Vec<Criterion>)> {
     let mut sections = Vec::new();
     let mut section_index = HashMap::new();
     let criteria = Vec::new();
@@ -333,12 +333,14 @@ pub fn load_sections(
             // is this a new section?
             if new_section_name != section_name {
                 section_name = new_section_name.clone();
-                let section = Section {
+                let section = Meeting {
                     name: new_section_name.clone(),
                     credit_hours,
                     rooms: Vec::new(),
                     time_slots: Vec::new(),
                     faculty: Vec::new(),
+                    reserves_room: true,
+                    room_shares: Vec::new(),
                     hard_conflicts: Vec::new(),
                     criteria: Vec::new(),
                     neighbors: Vec::new(),
@@ -405,7 +407,7 @@ pub fn load_sections(
 
 pub fn load_conflicts(
     db: &Connection,
-    sections: &mut [Section],
+    sections: &mut [Meeting],
     section_index: &HashMap<String, usize>,
     criteria: &mut Vec<Criterion>,
     departments: &[String],
@@ -448,7 +450,7 @@ pub fn load_conflicts(
 
 pub fn load_anti_conflicts(
     db: &Connection,
-    _sections: &[Section],
+    _sections: &[Meeting],
     section_index: &HashMap<String, usize>,
     criteria: &mut Vec<Criterion>,
     departments: &[String],
@@ -576,7 +578,7 @@ pub fn load_faculty_section_assignments(
     db: &Connection,
     faculty_list: &mut [Faculty],
     faculty_index: &HashMap<String, usize>,
-    sections: &mut [Section],
+    sections: &mut [Meeting],
     section_index: &HashMap<String, usize>,
     criteria: &mut Vec<Criterion>,
     departments: &[String],

@@ -14,10 +14,10 @@ Each segment is UTF-8. For an editable record, split the canonical logical key a
 |----------------------------------------------------------------------------------------|------------------------------------------------------------|
 | `term`, `placement`, `authorization`                                                   | None                                                       |
 | `department`, `program`, `building`, `room`, `slot`, `room_tag`, `slot_tag`, `faculty` | Name                                                       |
-| `course`, `section`, `prepared_section`                                                | Code                                                       |
+| `course`, `section`, `section_meeting`, `meeting`, `prepared_meeting`                  | Code                                                       |
 | `availability`, `preferences`, `prepared_preferences`                                  | Faculty name                                               |
 | `conflict_group`                                                                       | Department, program, group name                            |
-| `anti_conflict`, `assignment`                                                          | Section code                                               |
+| `anti_conflict`, `assignment`                                                          | Source selector or physical meeting key                                               |
 | `prepared_section_conflict`                                                            | First section code, second section code in canonical order |
 | `prepared_anti_conflict`                                                               | Source section code, priority                              |
 | `diagnostic`                                                                           | `section`, section code, diagnostic code                   |
@@ -27,7 +27,7 @@ Each segment is UTF-8. For an editable record, split the canonical logical key a
 
 For a grouped curriculum rule append a third component `group` to the second segment of `prepared_section_conflict`. This distinguishes the offering pair from a physical conflict on the same two keys.
 
-The `prepared_` prefix distinguishes effective records from authored ones. Keep every raw assignment at its section key even when the listing is missing. Diagnostics mark invalid assignments. Request indices start at zero. Authorization contains one Record with AuthorizationState. Order grants and restrictions by name. Sort administrator, password self-service account and closed department names.
+The `prepared_` prefix distinguishes effective records from authored ones. Keep every raw assignment at its physical key even when the meeting is missing. Diagnostics mark invalid assignments. Request indices start at zero. Authorization contains one Record with AuthorizationState. Order grants and restrictions by name. Sort administrator, password self-service account and closed department names.
 
 
 Hash and exchange

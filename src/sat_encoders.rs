@@ -368,7 +368,7 @@ fn encode_time_slot_preference(
 
     // Verify section and time slot exist
     if section >= input.sections.len() {
-        return err(format!("Section index {} in time preference not found", section));
+        return err(format!("Meeting index {} in time preference not found", section));
     }
     if time_slot >= input.time_slots.len() {
         return err(format!("Time slot index {} in time preference not found", time_slot));
@@ -416,7 +416,7 @@ fn encode_room_preference(
 
     // Verify section and room exist
     if section >= input.sections.len() {
-        return err(format!("Section index {} in room preference not found", section));
+        return err(format!("Meeting index {} in room preference not found", section));
     }
     if room >= input.rooms.len() {
         return err(format!("Room index {} in room preference not found", room));
@@ -471,7 +471,7 @@ fn make_section_pattern_vars(
     // Scan all sections and their time slots
     for &section in sections {
         if section >= input.sections.len() {
-            return err(format!("Section index {} not found", section));
+            return err(format!("Meeting index {} not found", section));
         }
 
         for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
@@ -536,7 +536,7 @@ fn encode_time_pattern_match(input: &Input, encoding: &mut Encoding, priority: u
     let mut sep = "";
     for &section in sections {
         if section >= input.sections.len() {
-            return err(format!("Section index {} in time pattern match not found", section));
+            return err(format!("Meeting index {} in time pattern match not found", section));
         }
         section_names.push_str(sep);
         section_names.push_str(&input.sections[section].name);
@@ -1627,7 +1627,7 @@ fn encode_faculty_too_many_rooms(
     let mut potential_rooms = HashSet::new();
     for &section in faculty_sections {
         if section >= input.sections.len() {
-            return err(format!("Section index {} out of bounds", section));
+            return err(format!("Meeting index {} out of bounds", section));
         }
 
         for room_with_opt_priority in &input.sections[section].rooms {
@@ -1713,7 +1713,7 @@ fn encode_faculty_too_many_rooms(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Faculty, Room, Section, Time, TimeSlot, TimeSlotWithOptionalPriority};
+    use crate::input::{Faculty, Meeting, Room, Time, TimeSlot, TimeSlotWithOptionalPriority};
     use crate::shared_day_off_tests::owned_input;
 
     #[test]
@@ -1770,13 +1770,15 @@ mod tests {
         }
     }
 
-    fn section(name: &str, time_slot: usize, rooms: &[usize]) -> Section {
-        Section {
+    fn section(name: &str, time_slot: usize, rooms: &[usize]) -> Meeting {
+        Meeting {
             name: name.to_string(),
             credit_hours: Some(CreditHours::new(3.0)),
             rooms: rooms.iter().map(|&room| RoomWithOptionalPriority { room, priority: None }).collect(),
             time_slots: vec![TimeSlotWithOptionalPriority { time_slot, priority: None }],
             faculty: vec![0],
+            reserves_room: true,
+            room_shares: Vec::new(),
             hard_conflicts: vec![],
             criteria: vec![],
             neighbors: vec![],

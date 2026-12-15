@@ -259,8 +259,8 @@ impl SchedulingService {
         };
         let mut unavailable = BTreeMap::new();
         for leaf in &evaluated.published.snapshot().leaves {
-            if leaf.path.as_ref().and_then(|p| p.keys.first()).is_some_and(|k| k == b"prepared_section")
-                && let Value::Section(section) = decode(&leaf.value)?
+            if leaf.path.as_ref().and_then(|p| p.keys.first()).is_some_and(|k| k == b"prepared_meeting")
+                && let Value::PreparedMeeting(section) = decode(&leaf.value)?
                 && selected.contains_key(&section.code)
                 && !movable.contains(&section.code)
             {
@@ -312,7 +312,7 @@ impl SchedulingService {
             .renames
             .into_iter()
             .filter_map(|(old, new)| {
-                Some((new.strip_prefix("section/")?.to_owned(), old.strip_prefix("section/")?.to_owned()))
+                Some((new.strip_prefix("meeting/")?.to_owned(), old.strip_prefix("meeting/")?.to_owned()))
             })
             .collect();
         Ok((
@@ -990,7 +990,9 @@ impl SchedulingService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Course, Department, Section, Slot, SolveSettings, Term, scheduling_server::Scheduling};
+    use crate::wire::{
+        Course, Department, Meeting, Section, SectionMeeting, Slot, SolveSettings, Term, scheduling_server::Scheduling,
+    };
 
     #[tokio::test]
     async fn reserves_one_worker_and_checks_the_terminal_candidate() {
@@ -1006,13 +1008,24 @@ mod tests {
             request.into_parts().0
         };
         let section = |code: &str| {
-            Value::Section(Section {
-                code: code.into(),
-                course: "CS 1000".into(),
-                department: "Computing".into(),
-                slots: vec!["M0900".into()],
-                ..Default::default()
-            })
+            [
+                Value::Section(Section {
+                    code: code.into(),
+                    course: "CS 1000".into(),
+                    department: "Computing".into(),
+                    ..Default::default()
+                }),
+                Value::SectionMeeting(SectionMeeting {
+                    code: format!("{code}.1"),
+                    meeting: format!("{code}.1"),
+                    ..Default::default()
+                }),
+                Value::Meeting(Meeting {
+                    code: format!("{code}.1"),
+                    slots: vec!["M0900".into()],
+                    ..Default::default()
+                }),
+            ]
         };
         let seed = CommitRequest {
             operation_id: b"seed".to_vec(),
@@ -1021,10 +1034,10 @@ mod tests {
                 Value::Department(Department { name: "Computing".into() }),
                 Value::Course(Course { code: "CS 1000".into(), department: "Computing".into(), ..Default::default() }),
                 Value::Slot(Slot { name: "M0900".into(), days: 1, start: 540, duration: 50 }),
-                section("CS 1000-01"),
-                section("CS 1000-02"),
             ]
             .into_iter()
+            .chain(section("CS 1000-01"))
+            .chain(section("CS 1000-02"))
             .map(|value| Change { before: None, after: Some(Record { value: Some(value) }), rename: false })
             .collect(),
             ..Default::default()
@@ -1068,7 +1081,7 @@ mod tests {
                         ..Default::default()
                     }),
                     worker: "test".into(),
-                    sections: vec!["CS 1000-01".into()],
+                    sections: vec!["CS 1000-01.1".into()],
                     personal: false,
                 },
             )
@@ -1109,7 +1122,7 @@ mod tests {
         let Some(Command::Run(job)) = received.recv().await.unwrap().unwrap().command else {
             panic!("missing solve job");
         };
-        assert_eq!(job.movable, ["CS 1000-01"]);
+        assert_eq!(job.movable, ["CS 1000-01.1"]);
         let mut reused = request(1, base.clone());
         reused.get_mut().sections.clear();
         assert_eq!(server.start(reused).await.unwrap_err().code(), tonic::Code::AlreadyExists);
@@ -1138,7 +1151,7 @@ mod tests {
             matches!(received.recv().await.unwrap().unwrap().command, Some(Command::Cancel(cancelled)) if cancelled == id)
         );
         let edit =
-            crate::wire::ProposedPlacement { section: "CS 1000-02".into(), slot: Some("M0900".into()), room: None };
+            crate::wire::ProposedPlacement { section: "CS 1000-02.1".into(), slot: Some("M0900".into()), room: None };
         server
             .worker_status(
                 "test",

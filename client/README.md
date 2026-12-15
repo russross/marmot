@@ -1,5 +1,5 @@
-Marmot inspection client
-========================
+Marmot terminal client
+======================
 
 Build and run
 -------------
@@ -15,15 +15,23 @@ The terminal and browser use the same entry point and WebAssembly module. Bun re
 Terminal workflow
 -----------------
 
+Set `MARMOT_ACCOUNT` and `MARMOT_PASSWORD_FILE` to sign in. Set `MARMOT_ACTING_ROLE=college-admin` to exercise college administrator authority. Use `whoami` to check the account, role and connection. Without credentials the session is anonymous.
+
 The REPL prints the loaded term, record counts, root, and placement state, then follows server changes. An update reports added, removed, and changed leaf records observed between verified states. A burst of updates may appear as one comparison. Connection loss leaves the most recent verified data available while the client reconnects.
 
     show faculty ross
     show courses cs 2810
     show sections "cs 2810"
+    show meetings "cs 2810"
+    lints "cs 2810"
+    watch show placements "cs 2810"
+    unwatch
     scopes program computing
     scope department Computing
     show conflicts
     scope college
+
+Use `watch show KIND`, `watch lints` or `watch workers` to follow one live view. Starting another view replaces the previous watch. `unwatch` stops it.
 
 Type `help` for the complete list of commands. Terms match case-insensitive substrings of the top-level row's one-line summary. All terms must match, and double quotes preserve a phrase as one term. Each result includes its details and groups of direct relationships. Related objects contribute one-line summaries only. For example, `show faculty ross` includes Ross's availability, ranked preferences, and sections. A course view that links to Ross shows only the faculty summary.
 
@@ -31,19 +39,67 @@ Type `help` for the complete list of commands. Terms match case-insensitive subs
 Editing inputs in the REPL
 --------------------------
 
+Open a transaction with `begin` or make the first edit directly. The prompt changes to `marmot*>`. Use `review` to inspect the proposed changes, stale values, authorization and score impact. Only `commit` saves changes. Use `rollback` to discard them. Finish the transaction before quitting, logging out or switching scopes. A script that ends with a transaction open exits unsuccessfully without submitting it.
+
 Type `help`, `help edit`, `help section`, or `edit section -h`. Use `input TYPE KEY` for the current editable value and `show` for the synchronized inspection. Quote keys and field values with spaces. List fields replace the entire list. Separate items with commas or repeat the field. Set an optional value or a list to `-` to clear it.
 
     edit course "CS 2810" title="Computer Organization and Architecture"
-    begin
-    edit section "CS 2810-01" faculty="Russ Ross" room_tags=lecture
+    edit section "CS 2810-01" faculty="Russ Ross"
+    edit meeting "CS 2810-01.1" room_tags=lecture
     edit availability "Russ Ross" windows=MWF@09:00-12:00,TR@13:00-16:00
-    commit preview
+    review
     rollback availability "Russ Ross"
     commit
 
 Use `add`, `edit`, `delete`, and `rename` for the supported input types. A conflict group's key is `DEPARTMENT PROGRAM NAME`. Preference requests are supplied as repeated `requests=` fields in rank order. For example, `requests=day-off requests="avoid-slot|M0900"`. Use `help preferences` for every request form. A rename uses a server cascade where that type supports it. Conflict groups, availability, preference lists, and anti-conflicts have owner-derived or composite keys and no direct rename command.
 
-Each edit outside a batch attempts a save immediately. In a batch, `commit preview` marks stale entries and shows the proposed changes. `commit refresh` replaces stale before-values for the entire draft. Add `TYPE KEY` to refresh one entry. Refresh reports the values it replaced and preserves the proposed after-value. A plain `commit` always submits the captured before-values. `rollback TYPE KEY` withdraws the edit entirely. An accepted commit is followed by the same synchronized input and prepared-data reports as edits from another client.
+A rejected commit retains the draft for correction. If the outcome is unknown, retry `commit` with the same draft. `commit refresh` replaces stale before-values for the entire draft. Add `TYPE KEY` to refresh one entry. Refresh reports the values it replaced and preserves the proposed after-value. A plain `commit` always submits the captured before-values. `rollback TYPE KEY` withdraws the edit entirely. An accepted commit is followed by the same synchronized input and prepared-data reports as edits from another client.
+
+Meetings and placement
+----------------------
+
+Use `offer` to create a registration, membership and first meeting. Put meeting fields after `--`. Use `meet` for an additional physical meeting. Use `add section` for the registration alone when attaching it to an existing meeting with `share`.
+
+    offer "CS 2810-02" course="CS 2810" department=Computing -- slots=M0900
+    si "CS 2810-02.2" slots=T1000
+    review
+    rollback
+
+See `help share`, `help concurrent` and `help contained` for the other presets. Review the full affected lists before committing. Use `input section_meeting` with a local numbered key to inspect participation and `input meeting` with the physical key for time, room and attendance effects.
+
+Use `move` to include required displacements or `place` for exact edits. Separate simultaneous edits with `--`. A dash in the slot position unplaces a meeting. Accepted proposals enter the scheduling transaction. Use `refresh placements` for stale assignments and repeat `review` before saving.
+
+    move "CS 2810-01.1" M0900 "Room A"
+    review
+    rollback
+    place "CS 2810-01.1" - -- "CS 2810-02.1" M0900 "Room A"
+    review
+    commit
+
+
+Solving
+-------
+
+    workers
+    solve workstation live sat 60 1024 -- "CS 2810-01.1"
+    follow RUN_ID
+
+Use the returned run ID. Limits are seconds and MiB. Omit the meeting list to use the authorized scope. Choose `draft` to include pending changes. `place --for-solve` permits intermediate placement review with deferred score checks. See `help solve` for engine options.
+
+Ctrl-C during `follow` returns to the prompt and leaves the worker running. Use `cancel RUN_ID` to stop it, then `follow RUN_ID` for the final status. A candidate can enter the draft automatically when the original snapshot and draft still match. Check `staged`, then use `review` and `commit` or `rollback`.
+
+
+Administration
+--------------
+
+Policy batches and individual password changes each use a separate transaction. Finish any scheduling edits first. Use `help policy` for all operations and scopes. Separate policy changes with `--`. The server previews the whole batch. `review` shows the captured result again.
+
+    allows Grant term
+    policy protect 10 placement-only
+    review
+    rollback
+
+Use `password set ACCOUNT FILE` to stage a password read from a private file, or `password clear ACCOUNT` to stage disabling sign-in. Review identifies only the operation and account. Use `commit` or `rollback`. Use `logout` to revoke the current sign-in and quit.
 
 See the [client session API](../spec/api.md) for inspection, editing and draft semantics.
 

@@ -256,7 +256,7 @@ fn sync_policy_targets(
 ) -> Result<(), CommitError> {
     let mut virtual_keys = BTreeSet::new();
     let mut targets = BTreeSet::new();
-    for (key, encoded) in records {
+    for key in records.keys() {
         let key = key_text(key)?;
         if key == "solve_metadata" || key.starts_with("assignment/") {
             continue;
@@ -270,27 +270,24 @@ fn sync_policy_targets(
             virtual_keys.insert(format!("preferences/{faculty}"));
         }
         if let Some(section) = key.strip_prefix("section/") {
-            if matches!(decode(encoded)?, Value::Section(section) if section.primary_section.is_none() && !section.unscheduled)
-            {
-                virtual_keys.insert(format!("assignment/{section}"));
-            }
             virtual_keys.insert(format!("anti_conflict/{section}"));
-            if matches!(decode(encoded)?,Value::Section(s) if s.meeting_of.is_none()) {
-                virtual_keys.insert(format!("anti_conflict/{section}.1"));
-            }
+        }
+        if let Some(selector) = key.strip_prefix("section_meeting/") {
+            virtual_keys.insert(format!("assignment/{selector}"));
+            virtual_keys.insert(format!("anti_conflict/{selector}"));
         }
     }
     targets.extend(virtual_keys.iter().map(|key| ("record", key.as_str())));
     let mut virtual_renames = Vec::new();
     for (old, new) in &renames {
-        for (kind, derived) in
-            [("faculty/", ["availability/", "preferences/"]), ("section/", ["assignment/", "anti_conflict/"])]
-        {
+        for (kind, derived) in [
+            ("faculty/", &["availability/", "preferences/"][..]),
+            ("section/", &["anti_conflict/"][..]),
+            ("section_meeting/", &["anti_conflict/", "assignment/"][..]),
+        ] {
             if let (Some(old), Some(new)) = (old.strip_prefix(kind), new.strip_prefix(kind)) {
-                if kind == "section/" && virtual_keys.contains(&format!("anti_conflict/{new}.1")) {
-                    virtual_renames.push((format!("anti_conflict/{old}.1"), format!("anti_conflict/{new}.1")));
-                }
-                virtual_renames.extend(derived.map(|prefix| (format!("{prefix}{old}"), format!("{prefix}{new}"))));
+                virtual_renames
+                    .extend(derived.iter().map(|prefix| (format!("{prefix}{old}"), format!("{prefix}{new}"))));
             }
         }
     }
@@ -359,7 +356,7 @@ mod tests {
     #[test]
     fn obsolete_assignment_does_not_preserve_a_grant_for_a_recreated_activity() {
         use crate::authorization::{Action, Grant, GrantScope};
-        use crate::wire::Assignment;
+        use crate::wire::{Assignment, SectionMeeting};
 
         let store = Store::open(FilePath::new(":memory:")).unwrap();
         store
@@ -369,11 +366,15 @@ mod tests {
                 INSERT INTO college_administrator VALUES ('Admin');",
                 )?;
                 let (section_key, section) = canonical(Record {
-                    value: Some(Value::Section(Section { code: "CS 1010-01".into(), ..Default::default() })),
+                    value: Some(Value::SectionMeeting(SectionMeeting {
+                        code: "CS 1010-01.1".into(),
+                        meeting: "CS 1010-01.1".into(),
+                        ..Default::default()
+                    })),
                 })?;
                 let (assignment_key, assignment) = canonical(Record {
                     value: Some(Value::Assignment(Assignment {
-                        section: "CS 1010-01".into(),
+                        section: "CS 1010-01.1".into(),
                         slot: "M0900".into(),
                         room: None,
                     })),
@@ -388,7 +389,7 @@ mod tests {
                         issuer: "Admin".into(),
                         parent: None,
                         action: Action::Placement,
-                        scope: GrantScope::Resource("assignment/CS 1010-01".into()),
+                        scope: GrantScope::Resource("assignment/CS 1010-01.1".into()),
                         delegable: false,
                     },
                 )?;
@@ -518,19 +519,28 @@ mod tests {
     }
 
     use super::*;
-    use crate::sync::wire::Section;
+    use crate::sync::wire::{Meeting, Section, SectionMeeting};
+
+    fn membership(code: &str) -> Value {
+        Value::SectionMeeting(SectionMeeting {
+            code: format!("{code}.1"),
+            meeting: format!("{code}.1"),
+            ..Default::default()
+        })
+    }
 
     #[test]
     fn course_and_slot_renames_move_composite_and_explicit_tag_keys() {
         use crate::sync::wire::{Assignment, SlotTag};
         let values = [
-            Value::Section(Section {
-                code: "CS 1010-01".into(),
-                course: "CS 1010".into(),
+            Value::Section(Section { code: "CS 1010-01".into(), course: "CS 1010".into(), ..Default::default() }),
+            membership("CS 1010-01"),
+            Value::Meeting(Meeting {
+                code: "CS 1010-01.1".into(),
                 slot_tags: vec!["M0900".into()],
                 ..Default::default()
             }),
-            Value::Assignment(Assignment { section: "CS 1010-01".into(), slot: "M0900".into(), room: None }),
+            Value::Assignment(Assignment { section: "CS 1010-01.1".into(), slot: "M0900".into(), room: None }),
             Value::SlotTag(SlotTag { name: "M0900".into(), slots: vec!["M0900".into()] }),
         ];
         let mut records = values.into_iter().map(|value| canonical(Record { value: Some(value) }).unwrap()).collect();
@@ -539,12 +549,14 @@ mod tests {
             &[Rename::Course("CS 1010".into(), "CS 1020".into()), Rename::Slot("M0900".into(), "M1000".into())],
         )
         .unwrap();
-        assert!(!records.contains_key(b"assignment/CS 1010-01".as_slice()));
+        assert!(!records.contains_key(b"assignment/CS 1010-01.1".as_slice()));
         assert!(!records.contains_key(b"slot_tag/M0900".as_slice()));
-        assert!(matches!(decode(&records[b"assignment/CS 1020-01".as_slice()]).unwrap(),
+        assert!(matches!(decode(&records[b"assignment/CS 1020-01.1".as_slice()]).unwrap(),
             Value::Assignment(assignment) if assignment.slot == "M1000"));
         assert!(matches!(decode(&records[b"section/CS 1020-01".as_slice()]).unwrap(),
-            Value::Section(section) if section.course == "CS 1020" && section.slot_tags == ["M1000"]));
+            Value::Section(section) if section.course == "CS 1020" ));
+        assert!(matches!(decode(&records[b"meeting/CS 1020-01.1".as_slice()]).unwrap(),
+            Value::Meeting(meeting) if meeting.slot_tags==["M1000"]));
 
         let (key, value) = canonical(Record {
             value: Some(Value::Section(Section {
@@ -586,6 +598,11 @@ mod tests {
                 course: "CS 1010".into(),
                 department: "Computing".into(),
                 faculty: vec!["Ada".into()],
+                ..Default::default()
+            }),
+            membership("CS 1010-01"),
+            Value::Meeting(Meeting {
+                code: "CS 1010-01.1".into(),
                 slots: vec!["M0900".into(), "M0930".into()],
                 ..Default::default()
             }),
@@ -597,11 +614,11 @@ mod tests {
             .leaves
             .iter()
             .find_map(|leaf| {
-                if !leaf.path.as_ref()?.keys.first().is_some_and(|key| key == b"prepared_section") {
+                if !leaf.path.as_ref()?.keys.first().is_some_and(|key| key == b"prepared_meeting") {
                     return None;
                 }
                 match decode(&leaf.value).unwrap() {
-                    Value::Section(section) => Some(section),
+                    Value::PreparedMeeting(section) => Some(section),
                     _ => None,
                 }
             })
@@ -630,8 +647,13 @@ mod tests {
                 code: code.into(),
                 course: "CS 1010".into(),
                 department: "Computing".into(),
-                slots: vec!["M0900".into()],
                 faculty: vec!["Ada".into()],
+                ..Default::default()
+            }));
+            values.push(membership(code));
+            values.push(Value::Meeting(Meeting {
+                code: format!("{code}.1"),
+                slots: vec!["M0900".into()],
                 requires_room: true,
                 rooms: vec!["Lab".into()],
                 ..Default::default()
@@ -649,10 +671,10 @@ mod tests {
         };
         let mut records: Records =
             values.into_iter().map(|value| canonical(Record { value: Some(value) }).unwrap()).collect();
-        records.extend(["CS 1010-01A", "CS 1010-01B"].map(assignment));
-        assert!(prepare(&records, &BTreeSet::from(["CS 1010-01A", "CS 1010-01B"])).is_ok());
-        records.extend([assignment("CS 1010-01")]);
-        assert!(matches!(prepare(&records, &BTreeSet::from(["CS 1010-01"])), Err(CommitError::Invalid(_))));
+        records.extend(["CS 1010-01A.1", "CS 1010-01B.1"].map(assignment));
+        assert!(prepare(&records, &BTreeSet::from(["CS 1010-01A.1", "CS 1010-01B.1"])).is_ok());
+        records.extend([assignment("CS 1010-01.1")]);
+        assert!(matches!(prepare(&records, &BTreeSet::from(["CS 1010-01.1"])), Err(CommitError::Invalid(_))));
     }
 
     #[test]
@@ -681,8 +703,13 @@ mod tests {
                 code: code.into(),
                 department: "Computing".into(),
                 course: "CS 1010".into(),
-                slots: vec!["M0900".into()],
                 faculty: vec!["Ada".into()],
+                ..Default::default()
+            }));
+            values.push(membership(code));
+            values.push(Value::Meeting(Meeting {
+                code: format!("{code}.1"),
+                slots: vec!["M0900".into()],
                 ..Default::default()
             }));
         }
@@ -728,8 +755,13 @@ mod tests {
                 code: code.into(),
                 course: "CS 1010".into(),
                 department: "Computing".into(),
-                slots: vec!["M0900".into()],
                 ..Section::default()
+            }));
+            seed.push(membership(code));
+            seed.push(Value::Meeting(Meeting {
+                code: format!("{code}.1"),
+                slots: vec!["M0900".into()],
+                ..Default::default()
             }));
         }
         let seed_root = service.commit_request(submit(b"seed", seed), &token, true).unwrap();
@@ -749,7 +781,7 @@ mod tests {
             b"solve",
             vec![
                 Value::Placement(Placement {}),
-                Value::Assignment(Assignment { section: "CS 1010-01".into(), slot: "M0900".into(), room: None }),
+                Value::Assignment(Assignment { section: "CS 1010-01.1".into(), slot: "M0900".into(), room: None }),
             ],
         );
         let root = service.commit_request(first.clone(), &token, true).unwrap();
@@ -768,7 +800,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(score.levels[0], 1);
-        assert_eq!(score.unplaced, ["CS 1010-02"]);
+        assert_eq!(score.unplaced, ["CS 1010-02.1"]);
     }
 
     #[test]

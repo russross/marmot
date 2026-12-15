@@ -9,7 +9,7 @@ import { encodePolicyChanges, type PolicyChange, type PolicyReview, type PolicyS
 import { type LoginStorage, RpcError, Transport } from "./transport";
 
 export type { PolicyChange, PolicyReview, PolicyScope, PolicyState } from "./policy";
-export { sectionDetails, supplementalInstruction } from "./section";
+export { sectionDetails, addSection, addMeeting, shareMeeting, supplementalInstruction, concurrentTeaching, containedMeeting } from "./section";
 export { inputKinds, inputLabel } from "./inputs";
 export type { InputKind, InputPatch, InputRef, InputValue, InputWrite } from "./inputs";
 export type { DraftEntry, DraftPreview, PlacementDraftEntry, PlacementEdit, WriteResult } from "./draft";
@@ -175,6 +175,7 @@ export interface Session {
     allowsAction(action: string, resourceKey: string): boolean;
     readInput(ref: InputRef): InputValue | undefined;
     editInput(write: InputWrite): Promise<WriteResult>;
+    editInputs(writes: readonly InputWrite[]): Promise<WriteResult>;
     begin(): void;
     preview(): DraftPreview | null;
     reviewDraft(): CommitPreview | null;
@@ -287,7 +288,7 @@ class ClientSession implements Session {
         return {
             term, root: this.publishedRoot, departments: this.data.values("department").length,
             programs: this.data.values("program").length, courses: this.data.values("course").length,
-            sections: this.data.values("section").filter(s => !s.meeting_of).length, faculty: this.data.values("faculty").length,
+            sections: this.data.values("section").length, faculty: this.data.values("faculty").length,
             rooms: this.data.values("room").length, timeslots: this.data.values("slot").length,
             diagnostics: this.data.values("diagnostic").length,
             placement: this.data.values("placement").length ? "active" : "absent",
@@ -368,14 +369,19 @@ class ClientSession implements Session {
     }
 
     async editInput(write: InputWrite): Promise<WriteResult> {
+        return this.editInputs([write]);
+    }
+
+    async editInputs(writes: readonly InputWrite[]): Promise<WriteResult> {
         this.abort.signal.throwIfAborted();
         const existing = this.draft;
-        const draft = existing ?? new Draft("single", this.term());
+        const draft = existing ? (writes.length > 1 ? existing.withPlacement([], this.assignment, false) : existing) : new Draft("single", this.term());
         draft.requireOpen();
-        if (existing?.mode === "single" && !draft.has(write.ref)) {
+        if (existing?.mode === "single" && writes.some(write => !draft.has(write.ref))) {
             throw new Error("Resolve the pending single edit before editing another input.");
         }
-        draft.stage(write, this.lookup);
+        for (const write of writes) draft.stage(write, this.lookup);
+        if (existing) this.draft = draft;
         if (existing?.mode === "batch") {
             this.publishDraft();
             return { status: "staged" };
@@ -404,17 +410,16 @@ class ClientSession implements Session {
     }
 
     private activity(key: string, draft: Draft | null | undefined = this.draft): string {
-        const code = key.replace(/\.1$/, "");
-        const ref = {kind: "section", key: code} as const;
-        const input = draft ? draft.value(ref, this.lookup) : this.lookup(ref);
-        if (input?.kind !== "section") return code;
-        const { shared_from, primary_section } = input.value;
-        if (primary_section) {
-            const primary = {kind: "section", key: primary_section} as const;
-            const target = draft ? draft.value(primary, this.lookup) : this.lookup(primary);
-            return target?.kind === "section" ? target.value.shared_from ?? primary_section : primary_section;
+        const read = (ref: InputRef) => draft ? draft.value(ref, this.lookup) : this.lookup(ref);
+        const match = /^(.*)(\.\d+)$/.exec(key);
+        const listing = read({kind:"section",key:match?.[1] ?? key});
+        if (!match) {
+            if (listing?.kind === "section") throw new Error("Select a numbered meeting for " + key);
+            return key;
         }
-        return shared_from ?? code;
+        const owner = listing?.kind === "section" ? listing.value.primary_section ?? match[1] : match[1];
+        const link = read({kind:"section_meeting",key:owner + match[2]});
+        return link?.kind === "section_meeting" ? link.value.meeting : key;
     }
 
     reviewMove(edit: PlacementEdit): PlacementReview {

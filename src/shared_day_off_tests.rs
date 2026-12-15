@@ -6,7 +6,7 @@ use crate::faculty_preferences::rebalance_faculty_preferences;
 #[cfg(feature = "sat")]
 use crate::input::SectionBlock;
 use crate::input::{
-    CreditHours, Days, Duration, Faculty, Input, Room, RoomWithOptionalPriority, Section, Time, TimeSlot,
+    CreditHours, Days, Duration, Faculty, Input, Meeting, Room, RoomWithOptionalPriority, Time, TimeSlot,
     TimeSlotWithOptionalPriority,
 };
 #[cfg(feature = "sat")]
@@ -38,7 +38,7 @@ pub fn owned_input() -> Input {
             Faculty { name: "B".into(), sections: vec![2, 3] },
         ],
         sections: (0..4)
-            .map(|i| Section {
+            .map(|i| Meeting {
                 name: format!("S{i}"),
                 credit_hours: Some(CreditHours::new(3.0)),
                 rooms: (0..2).map(|room| RoomWithOptionalPriority { room, priority: None }).collect(),
@@ -46,6 +46,8 @@ pub fn owned_input() -> Input {
                     .map(|time_slot| TimeSlotWithOptionalPriority { time_slot, priority: None })
                     .collect(),
                 faculty: vec![i / 2],
+                reserves_room: true,
+                room_shares: Vec::new(),
                 hard_conflicts: vec![],
                 criteria: vec![0, 1],
                 neighbors: (0..4).filter(|&j| i != j).collect(),

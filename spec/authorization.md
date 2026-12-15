@@ -98,3 +98,18 @@ Worker admission
 ----------------
 
 Starting a solver run requires effective authority to move at least one activity inside the requested scope, as well as permission to use the requested solver settings. Check current closures and delegation. A user may voluntarily narrow a run to PersonalPlacement-compatible changes. An input-only grant permits ordinary draft review and cannot by itself reserve a solver. See the [solver integration contract](solver.md).
+
+
+Meeting exceptions
+------------------
+
+College administrators can edit individual [meeting effects](meetings.md). Delegates need the ordinary facet permissions plus the applicable named action on each affected resource. Check removal against the old graph and introduction against the new graph. Validate actual effects on the server and in draft review. Standard department editing grants do not include these actions.
+
+| Action                    | Scope and permitted effects                                                                                              |
+|---------------------------|--------------------------------------------------------------------------------------------------------------------------|
+| SupplementalInstruction   | Membership and meeting. One-hour SI, empty attendance, excluded contact minutes, ordinary student participation.            |
+| SharedMeeting             | Membership and physical meeting. Share with ordinary student and contact participation. Explicit rosters confirm teachers. |
+| ConcurrentTeaching        | Both meetings. Allow one named common instructor to overlap this pair and exclude one endpoint from preference scoring.     |
+| ContainedMeeting          | Both meetings. Share a fixed room with the longer booking and waive the common instructor conflicts on the shorter one.    |
+
+Keep reasons on exceptional memberships and individual pair permissions. Recheck fixed room, days, starts, lengths, blocks and common instructors during preparation for every contained pair. Neither a room waiver alone nor an unrelated availability override qualifies for a delegated contained meeting.

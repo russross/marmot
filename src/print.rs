@@ -414,12 +414,14 @@ mod tests {
             })
             .collect();
         let sections = (0..time_slots.len())
-            .map(|index| Section {
+            .map(|index| Meeting {
                 name: format!("Section {index}"),
                 credit_hours: Some(CreditHours::new(3.0)),
                 rooms: Vec::new(),
                 time_slots: Vec::new(),
                 faculty: Vec::new(),
+                reserves_room: true,
+                room_shares: Vec::new(),
                 hard_conflicts: Vec::new(),
                 criteria: Vec::new(),
                 neighbors: Vec::new(),

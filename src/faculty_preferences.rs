@@ -975,13 +975,13 @@ fn entropy(impact: &TierImpact) -> f64 {
 mod tests {
     use super::*;
     use crate::input::{
-        CreditHours, Duration, Faculty, Room, RoomWithOptionalPriority, Section, TimeSlot, TimeSlotWithOptionalPriority,
+        CreditHours, Duration, Faculty, Meeting, Room, RoomWithOptionalPriority, TimeSlot, TimeSlotWithOptionalPriority,
     };
     use crate::score::{FacultyPreference, FacultyPreferenceKind};
     use crate::shared_day_off_tests::owned_input as shared_input;
 
-    fn section(name: &str, time_slots: &[usize]) -> Section {
-        Section {
+    fn section(name: &str, time_slots: &[usize]) -> Meeting {
+        Meeting {
             name: name.to_string(),
             credit_hours: Some(CreditHours::new(3.0)),
             rooms: vec![
@@ -993,6 +993,8 @@ mod tests {
                 .map(|&time_slot| TimeSlotWithOptionalPriority { time_slot, priority: None })
                 .collect(),
             faculty: vec![0],
+            reserves_room: true,
+            room_shares: Vec::new(),
             hard_conflicts: vec![],
             criteria: vec![],
             neighbors: vec![],

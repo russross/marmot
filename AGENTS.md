@@ -15,6 +15,7 @@ Preserve the semantics below across implementations. Change the applicable speci
 | Specification                           | Responsibility |
 |-----------------------------------------|----------------|
 | [Input data graph](spec/input.md)       | Authored objects, identities, relationships and wire layouts |
+| [Meetings](spec/meetings.md)            | Physical activities, participation, reservations and delegated exceptions |
 | [Time slots](spec/time-slots.md)        | Semantic tags, defaults, historical evidence, exceptions and lints |
 | [Processed data](spec/processed.md)     | Preparation, activity resolution, diagnostics and projection |
 | [Scoring](spec/scoring.md)              | Violations, domains, balancing and incremental evaluation |

@@ -580,11 +580,58 @@ def plan() -> dict[str, Any]:
         for name, windows in sorted(windows_by_faculty.items())
     ]
 
+    # Argos identifies the first component by the listing code. Give every
+    # physical pattern and local participation an explicit numbered identity.
+    def numbered(code: str) -> str:
+        return code if inputs[code]["meeting_of"] else f"{code}.1"
+
+    listings: list[dict[str, Any]] = []
+    meetings: list[dict[str, Any]] = []
+    memberships: list[dict[str, Any]] = []
+    patterns_report: list[dict[str, Any]] = []
+    for code, row in inputs.items():
+        if not row["meeting_of"]:
+            listings.append({key: row[key] for key in (
+                "code", "department", "course", "faculty", "unscheduled", "primary_section", "credit_hours",
+                "workload_credits", "seats_capacity", "waitlist_capacity", "campus", "contact_hours",
+                "schedule_type", "delivery_method", "enrollment_classification") if key in row})
+        if row["unscheduled"]:
+            continue
+        owner = row.get("shared_from", code)
+        link: dict[str, Any] = dict(code=numbered(code), meeting=numbered(owner))
+        if row.get("schedule_type") == "si":
+            link.update(attending_faculty=dict(names=[]), counts_toward_contact=False, reason="Supplemental instruction")
+        elif len(participants[owner]) > 1:
+            # Retain each instructor's teaching assignment. The approved
+            # physical roster determines who actually attends the shared time.
+            approved = attendees(owner)
+            contribution = approved.intersection(inputs[listing_for(code)]["faculty"])
+            link.update(attending_faculty=dict(names=sorted(contribution)), reason="Fall 2027 shared meeting review")
+        elif "attending_faculty" in row:
+            link.update(attending_faculty=row["attending_faculty"], reason="Fall 2027 attendance review")
+        memberships.append(link)
+        if owner != code:
+            continue
+        physical = {key: row[key] for key in ("rooms", "slots", "slot_tags", "requires_room")}
+        physical["code"] = numbered(code)
+        if row["meeting_of"]:
+            physical.update(contact_hours=row.get("contact_hours"), schedule_type=row.get("schedule_type"))
+        if len(participants[owner]) > 1:
+            assigned = {name for listing in participants[owner] for name in inputs[listing]["faculty"]}
+            physical["additional_faculty"] = sorted(attendees(owner) - assigned)
+            if physical["additional_faculty"]:
+                physical["reason"] = "Fall 2027 shared meeting review"
+        if row.get("overlaps"):
+            physical["overlaps"] = [dict(e, other=numbered(e["other"])) for e in row["overlaps"]]
+            physical["effects"] = [dict(faculty=name, skip_windows=False, skip_occupancy=False, skip_preferences=True)
+                                   for name in sorted({e["faculty"] for e in row["overlaps"]})]
+        meetings.append(physical)
+        patterns_report.append(dict(observations[code], section=numbered(code), tags=row["slot_tags"]))
+
     records.update(course=list(catalog.values()), faculty=list(faculty.values()), slot=list(slots.values()),
-                   slot_tag=list(tags.values()), section=list(inputs.values()))
-    patterns_report = [dict(observations[code], tags=record["slot_tags"])
-                       for code, record in inputs.items() if not record["unscheduled"] and not record.get("shared_from")]
-    return dict(records=records, patterns=patterns_report, assignments=[value for code, value in assignments.items() if code not in disputed],
+                   slot_tag=list(tags.values()), section=listings, meeting=meetings, section_meeting=memberships)
+    return dict(records=records, patterns=patterns_report,
+                assignments=[dict(value, section=numbered(code)) for code, value in assignments.items() if code not in disputed],
                 issues={kind: sorted(set(details)) for kind, details in sorted(issues.items())})
 
 

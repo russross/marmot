@@ -17,7 +17,7 @@ Use the complete [prepared job](solver.md#prepared-job). Section indices denote 
 Room occupancy
 --------------
 
-Two activities overlap only if both their term blocks and their slots overlap. Both encodings skip redundant direct exclusions for pairs already forbidden to overlap by a hard conflict.
+Two activities overlap only if both their term blocks and their slots overlap. Both encodings skip redundant direct exclusions for pairs already forbidden to overlap by a hard conflict. Exclude meetings without reservations from occupancy clauses. Use direct clauses for a room with any sharing permission, omitting only the authorized pairs for that room.
 
 *   **Direct** groups activities by possible room. For every overlapping choice pair in room r add ¬T(a,x) ∨ ¬R(a,r) ∨ ¬T(b,y) ∨ ¬R(b,r).
 *   **Proxy** (default) allocates O(r,t,block) for each possible occupancy. Add ¬T(s,t) ∨ ¬R(s,r) ∨ O for each user. For distinct overlapping occupancies of one room add ¬O₁ ∨ ¬O₂. This shares exclusions across all potential users. Two users of the same occupancy would force the same literal, so retain direct exclusions within a self-conflicting slot and block. Only the forward implication is needed because unused proxies can be false.

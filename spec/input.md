@@ -22,7 +22,9 @@ Each row is a variant of `marmot.sync.v1.Record.value`. Names in parentheses are
 | Faculty | name, department, employee_number?, phone?, minimum_workload_credits?, maximum_workload_credits? |
 | FacultyAvailability (one per faculty) | faculty, [windows], [blocked_slots]. Each window has days, start, end. |
 | FacultyPreferenceList (one per faculty) | faculty, days, [requests]. Each request has kind, section?, slot?, other_faculty?, minutes?, [targets]. Preparation supplies effective_priority? and [meetings]. |
-| Section | code, department, course, [rooms], [slots], [faculty], requires_room, [room_tags], [slot_tags], primary_section?, meeting_of?, unscheduled, credit_hours?, [room_penalties] (prepared), workload_credits?, seats_capacity?, waitlist_capacity?, campus?, contact_hours?, schedule_type?, enrollment_classification?, delivery_method?, shared_from?, attending_faculty? ([names]), counts_toward_contact?, participates_in_curriculum?, [overlaps] (faculty, other, reason), [listings] (prepared) |
+| Section | code, department, course, [faculty], primary_section?, unscheduled, credit_hours?, workload_credits?, seats_capacity?, waitlist_capacity?, campus?, contact_hours?, schedule_type?, enrollment_classification?, delivery_method? |
+| SectionMeeting | code, meeting, attending_faculty? ([names]), counts_toward_contact?, within_section?, participates_in_curriculum?, participates_in_matching?, reason |
+| Meeting | code, [rooms], [slots], [room_tags], [slot_tags], requires_room, display_only, contact_hours?, schedule_type?, [additional_faculty], [effects], [overlaps], [room_exceptions], reason |
 | ConflictGroup | department, program, name (together the key), priority, [courses], [sections], [includes], reduction? |
 | AntiConflict (one per source section) | section, priority, [courses], [sections] |
 | Placement, Assignment | Singleton presence marker with no fields. Each assignment contains section, slot, room?. Absence of an assignment for an existing activity means unplaced. |
@@ -60,19 +62,9 @@ Section credit_hours, workload_credits, contact_hours, schedule_type, enrollment
 Multiple meetings per section
 -----------------------------
 
-Keep a registration listing's identity when adding independently placed meetings. Single-meeting interactions remain unchanged. Number the section's meetings starting at 1 and allow direct references to a physical meeting shared with another section. A whole-section alias shares the complete set. Each distinct physical meeting has one placement. Derive the term block from the section. Distinct meetings of the same offering always hard conflict with one another.
+See [meetings](meetings.md) for identity, participation, defaults, authority and exception invariants. Reserve a final dot followed by decimal digits for numbered membership selectors. A bare section key selects a registration. A physical meeting key always includes its owner's local number. Assignment.section stores that physical key.
 
-The listing record owns the first meeting inline. Reserve a final dot and digits. Store further meetings as Section records named `BASE.N` with `meeting_of: BASE` and a decimal number from 2 through 4294967295 without leading zeroes. Allow gaps. Copy the listing's course and department. Keep registration fields and the teaching roster on the listing. Optional contact hours and schedule type on an extra meeting describe its own bell rule. A listing rename carries its meetings and all references with it.
-
-Use `shared_from` to refer directly to another physical owner in the same block. A reference has no room, time, attendance or overlap settings of its own. Require explicit attendance on the owner when teaching rosters differ. Reject chains and duplicate participation. A whole-section alias uses `primary_section` and inherits every meeting of that primary.
-
-Use the bare code for the first physical owner and `.1` for an explicit first selector. A bare listing selects the complete offering in curriculum groups, anti-conflict targets and section avoidance. Conflict groups take listing keys only. Require one meeting per anti-conflict source and per matching-pattern target.
-
-Keep workload and teaching assignments on the section. A physical meeting inherits attending faculty or specifies an explicit list, which may be empty. Each section's meeting reference independently controls inclusion in contact minutes and curriculum conflicts. Both default to true. Keep actual room and time requirements independent of those settings.
-
-Presets supply editable values. The SI preset sets empty faculty attendance, excludes minutes from the section's contact total, applies the one-hour SI bell rule and includes the meeting in curriculum conflicts. Students qualify for the SI section and are expected to attend. Its extra meeting adds no registration choice. Preserve distinct sections when they share a lecture and have different supplementary meetings.
-
-Allow a faculty-specific exception to the automatic conflict between two physical meetings at any eligible time. Attach an overlap entry with the attending faculty member, other physical key and nonblank reason to the endpoint excluded from that instructor's preference roster. Require both meetings to have that attendee. Reject duplicate unordered pairs per faculty. The exclusion lasts for the life of the exception, including when the two meetings move apart. Preserve all independent constraints. See the [meeting design](../doc/meeting-design.md) for preparation, scoring and implementation details.
+Use listing keys for conflict groups. Require one physical meeting for a matching-pattern target or an anti-conflict source. Room and time avoidance and anti-conflict targets accept a listing or a numbered selector.
 
 
 Course catalog metadata

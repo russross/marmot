@@ -39,7 +39,7 @@ def main() -> None:
 
     courses = {course.code: course for course in inputs["course"] if course.department in departments}
     sections = {section.code: section for section in inputs["section"] if section.department in departments}
-    scheduled = {section.code: section for section in prepared["section"]}
+    scheduled = {section.code: section for section in prepared["prepared_meeting"]}
     slots = {slot.name: slot for slot in inputs["slot"]}
     slot_tags = {tag.name: set(tag.slots) for tag in inputs["slot_tag"]}
     room_tags = {tag.name: set(tag.rooms) for tag in inputs["room_tag"]}
@@ -56,9 +56,8 @@ def main() -> None:
     effective = {item.faculty: item.requests for item in prepared["preferences"]}
     faculty_sections: dict[str, list[str]] = defaultdict(list)
     for section in scheduled.values():
-        for faculty in section.faculty:
-            if not any(e.faculty == faculty for e in section.overlaps):
-                faculty_sections[faculty].append(section.code)
+        for faculty in section.preference_faculty:
+            faculty_sections[faculty].append(section.code)
     for preferences in inputs["preferences"]:
         for index, request in enumerate(preferences.requests):
             enum = request.DESCRIPTOR.fields_by_name["kind"].enum_type
@@ -70,7 +69,7 @@ def main() -> None:
                     penalized_slots[section].add(request.slot)
             if kind not in ("AVOID_SECTION_IN_ROOMS", "AVOID_SECTION_IN_TIME_SLOTS"):
                 continue
-            raw_section = sections.get(request.section.removesuffix(".1"))
+            raw_section = sections.get(request.section.split(".")[0])
             if raw_section is None:
                 continue
             targets = [scheduled[key] for key in ranks[index].meetings] if ranks is not None else []
@@ -88,9 +87,16 @@ def main() -> None:
                         penalized_slots[target.code].update(tag_members[tag])
 
     components: dict[str, list[str]] = defaultdict(list)
-    for member in sections.values():
-        if not member.HasField("counts_toward_contact") or member.counts_toward_contact:
-            components[member.meeting_of or member.code].append(member.shared_from or member.code)
+    meetings = {m.code: m for m in inputs["meeting"]}
+    memberships = defaultdict(list)
+    for link in sorted(inputs["section_meeting"], key=lambda item: int(item.code.rsplit(".", 1)[1])):
+        listing = link.code.rsplit(".", 1)[0]
+        memberships[listing].append(link.meeting)
+        if not link.HasField("counts_toward_contact") or link.counts_toward_contact:
+            components[listing].append(link.meeting)
+    for member in meetings.values():
+        if member.code.rsplit(".", 1)[0] not in sections:
+            continue
         for exception in member.overlaps:
             problems["Faculty overlap exceptions"].append(
                 f"{member.code} ignored for {exception.faculty} with {exception.other} ({exception.reason})")
@@ -99,17 +105,26 @@ def main() -> None:
     for section in sections.values():
         course = courses.get(section.course)
         label = f"{section.code}: {course.title if course else section.course} ({section.department})"
-        if (domain := scheduled.get(section.shared_from or section.code)) is not None:
+        keys = memberships[section.primary_section or section.code]
+        for key in keys:
+            domain = scheduled[key]
+            meeting_label = label.replace(section.code + ":", key + ":", 1)
             if not domain.slots:
-                problems["Sections with no eligible time slots"].append(label)
+                problems["Sections with no eligible time slots"].append(meeting_label)
             elif args.minimum_time_options is not None and len(domain.slots) < args.minimum_time_options:
-                problems["Sections below the time-option threshold"].append(f"{label}: {len(domain.slots)}")
+                problems["Sections below the time-option threshold"].append(f"{meeting_label}: {len(domain.slots)}")
             if domain.requires_room and not domain.rooms:
-                problems["Sections with no eligible rooms"].append(label)
+                problems["Sections with no eligible rooms"].append(meeting_label)
             elif domain.requires_room and args.minimum_room_options is not None and len(domain.rooms) < args.minimum_room_options:
-                problems["Sections below the room-option threshold"].append(f"{label}: {len(domain.rooms)}")
+                problems["Sections below the room-option threshold"].append(f"{meeting_label}: {len(domain.rooms)}")
+            if domain.slots and set(domain.slots) <= penalized_slots[domain.code]:
+                problems["Sections where every available time slot has a penalty"].append(meeting_label)
+            if domain.rooms and set(domain.rooms) <= {item.room for item in domain.room_penalties}:
+                problems["Sections where every room has a penalty"].append(meeting_label)
+
+        if keys and not section.primary_section:
             weekly = {0}
-            for key in ([domain.code] if section.meeting_of else components[section.code]):
+            for key in components[section.code]:
                 options = {slots[name].days.bit_count() * slots[name].duration for name in scheduled[key].slots}
                 weekly = {total + minutes for total in weekly for minutes in options}
             if len(weekly) > 1:
@@ -120,7 +135,7 @@ def main() -> None:
             kind = section.schedule_type
             classification = section.enrollment_classification
             if course:
-                if not section.meeting_of and hours is None and course.HasField("minimum_contact_hours") and course.HasField("maximum_contact_hours") and course.minimum_contact_hours == course.maximum_contact_hours:
+                if hours is None and course.HasField("minimum_contact_hours") and course.HasField("maximum_contact_hours") and course.minimum_contact_hours == course.maximum_contact_hours:
                     hours = course.minimum_contact_hours
                 if credits is None and course.HasField("minimum_credits") and course.HasField("maximum_credits") and course.minimum_credits == course.maximum_credits:
                     credits = course.minimum_credits
@@ -128,30 +143,23 @@ def main() -> None:
                 classification = classification or course.enrollment_classification
             required = pattern_for(rules, section.course, kind, hours, credits, classification)["minutes"]
             if required is not None:
-                if re.search(r"-[0-9]+[AB]$", section.meeting_of or section.code):
+                if re.search(r"-[0-9]+[AB]$", section.code):
                     required *= 2
                 wrong = sorted(value for value in weekly if abs(value - required) > 0.000001)
                 if wrong:
                     problems["Sections with unexpected weekly minutes"].append(
                         f"{label} provides {', '.join(map(str, wrong))} minutes per week, expected {required:g}"
                     )
-            if domain.slots and set(domain.slots) <= penalized_slots[domain.code]:
-                problems["Sections where every available time slot has a penalty"].append(label)
-            if domain.rooms and set(domain.rooms) <= {item.room for item in domain.room_penalties}:
-                problems["Sections where every room has a penalty"].append(label)
-
-        if section.meeting_of:
-            continue
         # Numbering is based on input selectors, before faculty availability
         # filters the time domain. Use the same categories as the SQL audit.
-        first_meeting = sections.get(section.shared_from, section)
-        selected = set(first_meeting.slots)
-        for tag in first_meeting.slot_tags:
+        first_meeting = meetings[keys[0]] if keys else None
+        selected = set(first_meeting.slots) if first_meeting else set()
+        for tag in first_meeting.slot_tags if first_meeting else ():
             selected.update(slot_tags.get(tag, set()))
         starts = [slots[key].start for key in selected if key in slots]
         if starts and min(starts) >= 1080:
             category, first = "evening", 50
-        elif not selected and not section.rooms and not section.room_tags:
+        elif not selected and not (first_meeting and (first_meeting.rooms or first_meeting.room_tags)):
             if section.course.partition(" ")[2][:4] in ("4800", "4920", "6350"):
                 category, first = "research", 1
             else:

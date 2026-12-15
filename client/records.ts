@@ -21,16 +21,29 @@ export interface Records {
         enrollment_classification: string | null; delivery_method: string | null; required_course: boolean | null;
         rotation_details: string[]; rotation_hiatus: boolean | null;
     };
+    prepared_meeting: {
+        code: string; department: string; owner: string; rooms: string[]; slots: string[]; faculty: string[];
+        requires_room: boolean; preference_faculty: string[]; listings: string[]; credit_hours: number | null;
+        room_penalties: { room: string; priority: number }[]; reserves_room: boolean; room_shares: {room: string; other: string}[];
+    };
     section: {
-        code: string; course: string; department: string; faculty: string[]; rooms: string[]; slots: string[];
-        room_tags: string[]; slot_tags: string[]; primary_section: string | null; meeting_of: string | null;
-        shared_from: string | null; attending_faculty: { names: string[] } | null;
-        counts_toward_contact: boolean | null; participates_in_curriculum: boolean | null;
-        overlaps: { faculty: string; other: string; reason: string }[]; listings: string[];
+        code: string; course: string; department: string; faculty: string[]; primary_section: string | null;
         contact_hours: number | null; schedule_type: string | null; enrollment_classification: string | null; delivery_method: string | null;
-        requires_room: boolean; unscheduled: boolean; credit_hours: number | null; campus: string | null;
+        unscheduled: boolean; credit_hours: number | null; campus: string | null;
         workload_credits: number | null; seats_capacity: number | null; waitlist_capacity: number | null;
-        room_penalties: { room: string; priority: number }[];
+    };
+    meeting: {
+        code: string; rooms: string[]; slots: string[]; room_tags: string[]; slot_tags: string[];
+        requires_room: boolean; display_only: boolean; contact_hours: number | null; schedule_type: string | null;
+        additional_faculty: string[]; reason: string;
+        effects: { faculty: string; skip_windows: boolean; skip_occupancy: boolean; skip_preferences: boolean }[];
+        overlaps: { faculty: string; other: string; reason: string }[];
+        room_exceptions: { room: string; other: string; reason: string; contained: boolean }[];
+    };
+    section_meeting: {
+        code: string; meeting: string; attending_faculty: { names: string[] } | null;
+        counts_toward_contact: boolean | null; within_section: boolean | null;
+        participates_in_curriculum: boolean | null; participates_in_matching: boolean | null; reason: string;
     };
     faculty: Affiliated & {
         employee_number: string | null; phone: string | null;

@@ -168,7 +168,9 @@ impl Schedule {
             for &TimeSlotPlacement { time_slot: other_time_slot, section: room_conflict } in
                 &self.room_placements[room].used_time_slots
             {
-                if input.meetings_overlap(section, time_slot, room_conflict, other_time_slot) {
+                if input.room_exclusive(room, section, room_conflict)
+                    && input.meetings_overlap(section, time_slot, room_conflict, other_time_slot)
+                {
                     evictees.push(room_conflict);
                 }
             }
@@ -216,7 +218,9 @@ impl Schedule {
             for &TimeSlotPlacement { time_slot: other_time_slot, section: hard_conflict } in
                 &self.room_placements[room].used_time_slots
             {
-                if input.meetings_overlap(section, time_slot, hard_conflict, other_time_slot) {
+                if input.room_exclusive(room, section, hard_conflict)
+                    && input.meetings_overlap(section, time_slot, hard_conflict, other_time_slot)
+                {
                     found = true;
                     if taboo.contains(&hard_conflict) {
                         return Some((false, true));

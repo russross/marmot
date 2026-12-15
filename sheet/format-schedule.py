@@ -255,8 +255,6 @@ def get_new(endpoint: str, expected_root: str | None, all_departments: bool = Fa
                "individualized_instruction": "INV", "combined_lecture_lab": "LEL",
                "internship": "INT", "practicum": "PRA", "small_group": "SGP", "studio": "STU"}
     for section in records.values():
-        if section.meeting_of:
-            continue
         course = courses[section.course]
         credits = None
         if course.HasField("minimum_credits") and course.HasField("maximum_credits") and course.minimum_credits == course.maximum_credits:
@@ -273,7 +271,7 @@ def get_new(endpoint: str, expected_root: str | None, all_departments: bool = Fa
         )
 
     # One export row per registration and physical meeting, including shared meetings.
-    rows = [(code, activity.code, activity.listings) for activity in prepared["section"] for code in activity.listings]
+    rows = [(code, activity.code, activity.listings) for activity in prepared["prepared_meeting"] for code in activity.listings]
     rows.extend((code, None, [code]) for code in listings if records[code].unscheduled and not records[code].primary_section)
     lst: list[RawSection] = []
     for section, activity_key, participants in rows:

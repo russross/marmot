@@ -2,14 +2,14 @@ import type { Records } from "./records";
 
 export const inputKinds = [
     "department", "program", "building", "room", "slot", "room_tag", "slot_tag",
-    "course", "section", "faculty", "availability", "preferences", "conflict_group", "anti_conflict",
+    "course", "section", "meeting", "section_meeting", "faculty", "availability", "preferences", "conflict_group", "anti_conflict",
 ] as const;
 export type InputKind = typeof inputKinds[number];
 export type InputRef<K extends InputKind = InputKind> = { [T in K]: {
     readonly kind: T;
     readonly key: string;
 } & (T extends "conflict_group" ? { readonly department: string; readonly program: string } : object) }[K];
-type KeyField<K extends InputKind> = K extends "course" | "section" ? "code"
+type KeyField<K extends InputKind> = K extends "course" | "section" | "meeting" | "section_meeting" ? "code"
     : K extends "availability" | "preferences" ? "faculty" : K extends "anti_conflict" ? "section"
     : K extends "conflict_group" ? "name" | "department" | "program" : "name";
 export type InputPatch<K extends InputKind> = Partial<Omit<Records[K], KeyField<K> | "room_penalties" | "listings">>;
@@ -21,7 +21,7 @@ export type InputWrite = {
 
 export const renameKinds: readonly InputKind[] = [
     "department", "program", "building", "room", "slot", "room_tag", "slot_tag",
-    "course", "section", "faculty",
+    "course", "section", "meeting", "faculty",
 ];
 
 export function identity(ref: InputRef): string {
@@ -39,7 +39,7 @@ export function inputLabel(ref: InputRef): string {
 
 const nameField = (kind: InputKind): "code" | "faculty" | "section" | "name" => {
     switch (kind) {
-        case "course": case "section": return "code";
+        case "course": case "section": case "meeting": case "section_meeting": return "code";
         case "preferences": case "availability": return "faculty";
         case "anti_conflict": return "section";
         default: return "name";
@@ -64,12 +64,13 @@ const defaults: { [K in InputKind]: Omit<Records[K], KeyField<K>> } = {
         minimum_credits: null, maximum_credits: null, section_count_override: null, short_title: null, description: null,
         workload_credits: null, minimum_contact_hours: null, maximum_contact_hours: null, schedule_type: null,
         enrollment_classification: null, delivery_method: null, required_course: null, rotation_details: [], rotation_hiatus: null },
-    section: { course: "", department: "", faculty: [], rooms: [], slots: [], room_tags: [],
-        slot_tags: [], primary_section: null, meeting_of: null, shared_from: null, attending_faculty: null,
-        counts_toward_contact: null, participates_in_curriculum: null, overlaps: [], listings: [], requires_room: false, unscheduled: false,
+    section: { course: "", department: "", faculty: [], primary_section: null, unscheduled: false,
         contact_hours: null, schedule_type: null, enrollment_classification: null, delivery_method: null,
-        credit_hours: null, campus: null, workload_credits: null, seats_capacity: null, waitlist_capacity: null,
-        room_penalties: [] },
+        credit_hours: null, campus: null, workload_credits: null, seats_capacity: null, waitlist_capacity: null },
+    meeting: { rooms: [], slots: [], room_tags: [], slot_tags: [], requires_room: false, display_only: false,
+        contact_hours: null, schedule_type: null, additional_faculty: [], effects: [], overlaps: [], room_exceptions: [], reason: "" },
+    section_meeting: { meeting: "", attending_faculty: null, counts_toward_contact: null, within_section: null,
+        participates_in_curriculum: null, participates_in_matching: null, reason: "" },
     faculty: { department: "", employee_number: null, phone: null,
         minimum_workload_credits: null, maximum_workload_credits: null },
     availability: { windows: [], blocked_slots: [] },
@@ -127,13 +128,15 @@ function normalize(input: InputValue): void {
         case "course":
             for (const field of ["prerequisites", "corequisites", "rotations", "rotation_details"] as const) input.value[field] = sorted(input.value[field]);
             break;
-        case "section":
+        case "section": input.value.faculty = sorted(input.value.faculty); break;
+        case "section_meeting":
             if (input.value.attending_faculty) input.value.attending_faculty = { names: sorted(input.value.attending_faculty.names) };
-            input.value.shared_from = input.value.shared_from?.replace(/\.1$/, "") ?? null;
-            input.value.overlaps = input.value.overlaps.map(({faculty, other, reason}) =>
-                ({faculty, other: other.replace(/\.1$/, ""), reason}))
-                .sort((a,b) => compareBytes(a.faculty,b.faculty) || compareBytes(a.other,b.other));
-            for (const field of ["rooms", "slots", "faculty", "room_tags", "slot_tags"] as const) input.value[field] = sorted(input.value[field]);
+            break;
+        case "meeting":
+            input.value.effects = [...input.value.effects].sort((a,b) => compareBytes(a.faculty,b.faculty));
+            input.value.overlaps = [...input.value.overlaps].sort((a,b) => compareBytes(a.faculty,b.faculty) || compareBytes(a.other,b.other));
+            input.value.room_exceptions = [...input.value.room_exceptions].sort((a,b) => compareBytes(a.room,b.room) || compareBytes(a.other,b.other));
+            for (const field of ["rooms", "slots", "additional_faculty", "room_tags", "slot_tags"] as const) input.value[field] = sorted(input.value[field]);
             break;
         case "room_tag": input.value.rooms = sorted(input.value.rooms); break;
         case "slot_tag": input.value.slots = sorted(input.value.slots); break;

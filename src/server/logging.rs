@@ -243,8 +243,8 @@ fn placement(published: &Published) -> (BTreeMap<String, (String, Assignment)>, 
     for Leaf { path, value } in &published.snapshot().leaves {
         let Some(kind) = path.as_ref().and_then(|path| path.keys.first()) else { continue };
         match kind.as_slice() {
-            b"prepared_section" => {
-                if let Ok(Value::Section(section)) = decode(value) {
+            b"prepared_meeting" => {
+                if let Ok(Value::PreparedMeeting(section)) = decode(value) {
                     departments.insert(section.code, section.department);
                 }
             }
