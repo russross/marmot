@@ -31,7 +31,7 @@ Use the semantic difference between the committed and proposed records to constr
 
 | Concrete mutation | Resources addressed |
 |-------------------|---------------------|
-| Faculty edit | Profile/contact, administrative identity, affiliation, or workload range for that faculty member, as changed. |
+| Faculty edit | Profile/contact, administrative identity (including structured names and position), affiliation, or workload range and releases for that faculty member, as changed. |
 | Availability or preference-list replacement | The faculty member's availability or complete preference list. Distinguish ordinary windows and approved hard exclusions when policy delegates them separately. |
 | Section edit | Registration, delivery/workload, teaching roster, room options, time options, or listing relationships for the affected section. Adding, removing, or retargeting a listing link checks authority over the affected primary activities as well as the edited listing. Overlap exceptions require roster and listing authority on the excluded endpoint and listing authority on the other. Department closures apply at each endpoint. |
 | Assignment change | Placement of each affected activity, including an explicitly displaced activity. |
@@ -113,3 +113,11 @@ College administrators can edit individual [meeting effects](meetings.md). Deleg
 | ContainedMeeting          | Both meetings. Share a fixed room with the longer booking and waive the common instructor conflicts on the shorter one.    |
 
 Keep reasons on exceptional memberships and individual pair permissions. Recheck fixed room, days, starts, lengths, blocks and common instructors during preparation for every contained pair. Neither a room waiver alone nor an unrelated availability override qualifies for a delegated contained meeting.
+
+
+Department submission and room allocation (target)
+--------------------------------------------------
+
+Record each department submission and administrator reopening in the same transaction as the closure change. Retain department, actor, transition, timestamp and optional note. Reopening removes the closure while preserving any independent restrictions. A retry of the same transaction produces no duplicate entry.
+
+Represent departmental room allocation as a restriction on introducing concrete room options, including options reached through tags. Provide a named delegable override so chairs can use otherwise restricted rooms after the initial scheduling round. Retain separate placement and occupancy checks. Department priority does not change solver scoring. The representation of allocation and its interaction with existing `SpecifyRoom` grants remain open.

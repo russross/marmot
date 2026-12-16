@@ -20,6 +20,7 @@ fn main() {
         "RoomTag",
         "SlotTag",
         "Faculty",
+        "WorkloadRelease",
         "AvailabilityWindow",
         "FacultyAvailability",
         "Department",

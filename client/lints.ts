@@ -26,13 +26,13 @@ export interface Lint {
 const ref = (kind: LintRef["kind"], key: string): LintRef => ({ kind, key });
 const section = (key: string) => ref(/\.\d+$/.test(key) ? "meeting" : "section", key);
 
-export function collectLints(data: Dataset): Lint[] {
+export function collectLints(data: Dataset, workloads = facultyWorkloads(data)): Lint[] {
     const findings: Lint[] = [];
     const emit: Emit = (kind: string, priority: number, subject: LintRef, message: string, related: LintRef[] = [], id = "") => {
         findings.push({ key: JSON.stringify([kind, subject.kind, subject.key, id]), kind, priority, subject, message, related });
     }
     checkOfferings(data, emit);
-    checkWorkloads(data, emit);
+    checkWorkloads(workloads, emit);
     checkDomains(data, emit);
     checkPreferences(data, emit);
     checkContactTime(data, emit);
@@ -53,29 +53,52 @@ function checkOfferings(data: Dataset, emit: Emit) {
     }
 }
 
-function checkWorkloads(data: Dataset, emit: Emit) {
-    const sections = data.values("section");
-    const courses = new Map(data.values("course").map(c => [c.code, c]));
-    const loads = new Map<string, { known: number; incomplete: boolean; sections: LintRef[] }>();
-    for (const s of sections) {
+export interface FacultyWorkload {
+    readonly faculty: string;
+    readonly minimum: number | null;
+    readonly maximum: number | null;
+    readonly teaching: readonly { section: string; credits: number | null }[];
+    readonly releases: readonly { description: string; credits: number }[];
+    readonly teachingCredits: number;
+    readonly releaseCredits: number;
+    readonly total: number;
+    readonly incomplete: boolean;
+}
+
+export function facultyWorkloads(data: Dataset): Map<string, FacultyWorkload> {
+    const courses = new Map(data.values("course").map(c => [c.code, c.workload_credits]));
+    const shares = new Map<string, { section: string; credits: number | null }[]>();
+    for (const s of data.values("section")) {
         if (s.primary_section) continue;
-        const workload = s.workload_credits ?? courses.get(s.course)?.workload_credits;
+        const workload = s.workload_credits ?? courses.get(s.course);
         const teachers = new Set(s.faculty);
         for (const name of teachers) {
-            const load = loads.get(name) ?? { known: 0, incomplete: false, sections: [] };
-            load.sections.push(section(s.code));
-            load.incomplete ||= workload == null;
-            load.known += (workload ?? 0) / teachers.size;
-            loads.set(name, load);
+            const items = shares.get(name) ?? [];
+            items.push({ section: s.code, credits: workload == null ? null : workload / teachers.size });
+            shares.set(name, items);
         }
     }
+    const round = (n: number) => Number(n.toFixed(8));
+    const reports = new Map<string, FacultyWorkload>();
     for (const f of data.values("faculty")) {
-        const load = loads.get(f.name) ?? { known: 0, incomplete: false, sections: [] };
-        const total = Number(load.known.toFixed(8));
-        if (!load.incomplete && f.minimum_workload_credits != null && total < f.minimum_workload_credits)
-            emit("faculty.below_minimum", 60, ref("faculty", f.name), `${f.name} has ${total} workload credits, below the minimum of ${f.minimum_workload_credits}.`, load.sections);
-        if (f.maximum_workload_credits != null && total > f.maximum_workload_credits)
-            emit("faculty.above_maximum", 65, ref("faculty", f.name), `${f.name} has ${load.incomplete ? "at least " : ""}${total} workload credits, above the maximum of ${f.maximum_workload_credits}.`, load.sections);
+        const teaching = shares.get(f.name) ?? [];
+        const taught = teaching.reduce((sum, item) => sum + (item.credits ?? 0), 0);
+        const released = f.releases.reduce((sum, item) => sum + item.credits, 0);
+        reports.set(f.name, {
+            faculty: f.name, minimum: f.minimum_workload_credits, maximum: f.maximum_workload_credits,
+            teaching, releases: f.releases, teachingCredits: round(taught), releaseCredits: round(released),
+            total: round(taught + released), incomplete: teaching.some(item => item.credits === null),
+        });
+    }
+    return reports;
+}
+
+function checkWorkloads(reports: ReadonlyMap<string, FacultyWorkload>, emit: Emit) {
+    for (const { faculty, minimum, maximum, teaching, total, incomplete } of reports.values()) {
+        if (!incomplete && minimum != null && total < minimum)
+            emit("faculty.below_minimum", 60, ref("faculty", faculty), `${faculty} has ${total} workload credits, below the minimum of ${minimum}.`, teaching.map(item => section(item.section)));
+        if (maximum != null && total > maximum)
+            emit("faculty.above_maximum", 65, ref("faculty", faculty), `${faculty} has ${incomplete ? "at least " : ""}${total} workload credits, above the maximum of ${maximum}.`, teaching.map(item => section(item.section)));
     }
 }
 

@@ -12,7 +12,9 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             if a.phone != b.phone {
                 actions.push(FacultyProfile);
             }
-            if (a.name.as_str(), &a.employee_number) != (b.name.as_str(), &b.employee_number) {
+            if (&a.name, &a.employee_number, &a.first_name, &a.middle_initial, &a.last_name, &a.position)
+                != (&b.name, &b.employee_number, &b.first_name, &b.middle_initial, &b.last_name, &b.position)
+            {
                 actions.push(FacultyIdentity);
             }
             if a.department != b.department {
@@ -20,6 +22,7 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             }
             if (a.minimum_workload_credits, a.maximum_workload_credits)
                 != (b.minimum_workload_credits, b.maximum_workload_credits)
+                || a.releases != b.releases
             {
                 actions.push(FacultyWorkload);
             }

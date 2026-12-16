@@ -405,6 +405,15 @@ message Faculty {
   optional string phone = 4;
   optional double minimum_workload_credits = 5;
   optional double maximum_workload_credits = 6;
+  optional string first_name = 7;
+  optional string middle_initial = 8;
+  optional string last_name = 9;
+  optional string position = 10;
+  repeated WorkloadRelease releases = 11;
+}
+message WorkloadRelease {
+  string description = 1;
+  double credits = 2;
 }
 message AvailabilityWindow {
   uint32 days = 1;

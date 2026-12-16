@@ -1,5 +1,5 @@
-import type { Lint } from "./lints";
-export type { Lint, LintRef } from "./lints";
+import type { FacultyWorkload, Lint } from "./lints";
+export type { FacultyWorkload, Lint, LintRef } from "./lints";
 import init, { Cache, bind_policy_review, decode_policy_review, decode_root, decode_identity, decode_session, decode_solve_id, decode_solve_status, decode_worker_directory, encode_solve_id, encode_commit, encode_login, encode_set_password } from "./generated/marmot_browser.js";
 import { Dataset, type Delta } from "./records";
 import { InspectionIndex, type Inspection, type Query, type Scope } from "./inspection";
@@ -167,6 +167,7 @@ export interface Session {
     summary(): Summary;
     scopes(): readonly Scope[];
     selectScope(scope: Scope): void;
+    workloads(): readonly FacultyWorkload[];
     lints(): readonly Lint[];
     watchLints(listener: (rows: readonly Lint[]) => void): Unsubscribe;
     inspect(query: Query): readonly Inspection[];
@@ -309,6 +310,7 @@ class ClientSession implements Session {
         this.publishViews();
     }
 
+    workloads(): FacultyWorkload[] { return this.index.workloads(this.selected); }
     lints(): Lint[] { return this.index.lints(this.selected); }
 
     watchLints(listener: (rows: readonly Lint[]) => void): Unsubscribe {

@@ -16,6 +16,11 @@ from bell import Pattern, band_for, pattern_for, read_bell
 
 DATA = Path(__file__).resolve().parent
 DAYS = "MTWRFSU"
+WORKLOAD_MINIMUM: dict[str, int | None] = {
+    "ASTPRO": 12, "ASPROF": 12, "PROF": 12,
+    "INST": 15, "VSPROF": 15,
+    "ADJINS": None, "ADJASO": None, "ADPROF": None,
+}
 
 
 class Meeting(TypedDict):
@@ -228,7 +233,14 @@ def plan() -> dict[str, Any]:
             continue
         names[employee] = name
         claimed[name] = employee
-        faculty[name] = dict(faculty.get(name, {}), name=name, department=department, employee_number=employee)
+        first, middle, last = Counter((row["Fname"], row["Minitial"], row["Lname"]) for row in rows).most_common(1)[0][0]
+        positions = {row["Position"] for row in rows if row["Position"]}
+        position = next(iter(positions)) if len(positions) == 1 else None
+        if not position or position not in WORKLOAD_MINIMUM:
+            issues["faculty position"].append(f"{name}: {sorted(positions)}")
+        faculty[name] = dict(faculty.get(name, {}), name=name, department=department, employee_number=employee,
+                             first_name=first or None, middle_initial=middle or None, last_name=last or None,
+                             position=position, minimum_workload_credits=WORKLOAD_MINIMUM.get(position or ""))
 
     def instructor_ids(rows: list[dict[str, str]]) -> set[str]:
         return {row["Fac ID"] for row in rows if row["Fac ID"]}

@@ -72,6 +72,7 @@ const defaults: { [K in InputKind]: Omit<Records[K], KeyField<K>> } = {
     section_meeting: { meeting: "", attending_faculty: null, counts_toward_contact: null, within_section: null,
         participates_in_curriculum: null, participates_in_matching: null, reason: "" },
     faculty: { department: "", employee_number: null, phone: null,
+        first_name: null, middle_initial: null, last_name: null, position: null, releases: [],
         minimum_workload_credits: null, maximum_workload_credits: null },
     availability: { windows: [], blocked_slots: [] },
     preferences: { days: 0, requests: [] },

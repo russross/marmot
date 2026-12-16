@@ -181,7 +181,7 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
             changes { after { department { name: "Computing" } } }
             changes { after { department { name: "Science" } } }
             changes { after { program { name: "Computing major" department: "Computing" } } }
-            changes { after { faculty { name: "Ross Example" department: "Computing" } } }
+            changes { after { faculty { name: "Ross Example" department: "Computing" releases { description: "Chair" credits: 3 } } } }
             changes { after { availability { faculty: "Ross Example" windows { days: 1 start: 540 end: 600 } } } }
             changes { after { course { code: "CS 2810" department: "Computing" title: "Systems" } } }
             changes { after { course { code: "BIOL 1000" department: "Science" title: "Biology" } } }
@@ -197,6 +197,7 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
         expect(courses).toHaveLength(1);
         expect(courses[0].related.find((group) => group.label === "Programs")?.items[0].summary).toContain("Computing major");
         expect(client.inspect({ kind: "courses", terms: ["ross"] })).toHaveLength(0);
+        expect(client.workloads()[0].releases).toEqual([{ description: "Chair", credits: 3 }]);
         const faculty = client.inspect({ kind: "faculty", terms: ["ross"] })[0];
         expect(faculty.details.find((item) => item.label === "Availability")?.values).toEqual(["M 09:00–10:00"]);
         expect(faculty.related[0].items[0].summary).toContain("CS 2810-01");

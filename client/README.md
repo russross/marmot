@@ -53,6 +53,8 @@ Type `help`, `help edit`, `help section`, or `edit section -h`. Use `input TYPE 
 
 Use `add`, `edit`, `delete`, and `rename` for the supported input types. A conflict group's key is `DEPARTMENT PROGRAM NAME`. Preference requests are supplied as repeated `requests=` fields in rank order. For example, `requests=day-off requests="avoid-slot|M0900"`. Use `help preferences` for every request form. A rename uses a server cascade where that type supports it. Conflict groups, availability, preference lists, and anti-conflicts have owner-derived or composite keys and no direct rename command.
 
+Use `show faculty` for workload totals and itemized contributions. Replace releases with repeated fields such as `edit faculty "Ada Example" releases="3|Program director" releases="1.5|Grant"`. Use `releases=-` to clear the list.
+
 A rejected commit retains the draft for correction. If the outcome is unknown, retry `commit` with the same draft. `commit refresh` replaces stale before-values for the entire draft. Add `TYPE KEY` to refresh one entry. Refresh reports the values it replaced and preserves the proposed after-value. A plain `commit` always submits the captured before-values. `rollback TYPE KEY` withdraws the edit entirely. An accepted commit is followed by the same synchronized input and prepared-data reports as edits from another client.
 
 Meetings and placement

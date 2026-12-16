@@ -131,6 +131,13 @@ const fields: Record<InputKind, Record<string, Field>> = {
         unscheduled: boolean, credit_hours: optionalNumber, campus: optionalText, workload_credits: optionalNumber,
         seats_capacity: optionalCount, waitlist_capacity: optionalCount },
     faculty: { department: text, employee_number: optionalText, phone: optionalText,
+        first_name: optionalText, middle_initial: optionalText, last_name: optionalText, position: optionalText,
+        releases: { usage: "credits|description ...|-", parse: values =>
+            values.length === 1 && values[0] === "-" ? [] : values.map(value => {
+                const split = value.indexOf("|");
+                if (split < 1) throw new Error("Expected credits|description.");
+                return { credits: number(value.slice(0, split)), description: value.slice(split + 1) };
+            }) },
         minimum_workload_credits: optionalNumber, maximum_workload_credits: optionalNumber },
     availability: { blocked_slots: names, windows: { usage: "days@HH:MM-HH:MM[,window...]|-", parse: (values) => list(values).map((item) => {
         const [mask, range, extra] = item.split("@");

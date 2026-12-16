@@ -10,6 +10,12 @@ Regenerate the review from the repository root with the current working tree.
 The JSON contains `issues` grouped by finding, the proposed input records, and the seed assignments eligible to apply. Use `data/audit` against a bootstrapped test server to review the resulting prepared snapshot.
 
 
+Faculty workload review
+-----------------------
+
+The Fall 2027 seed preserves Argos name components and appointment codes for 155 of 159 faculty. Verify 65 minimums of 12 credits and 21 of 15. The 69 adjuncts have no seeded minimum. Four faculty lack an Argos position. Review Cameron Jeffrey Carroll, Curt B Walker, Yu-Chien Liu and Luke Stocking. No maximums or non-teaching releases are seeded. Chairs should enter releases before reviewing below-minimum findings.
+
+
 Placement omissions
 -------------------
 

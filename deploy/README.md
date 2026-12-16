@@ -32,6 +32,14 @@ Keep a screen current
 *   Read `session.connection` on entry. Use `subscribe` for later connection, update, scope, draft and stale events. During reconnection, keep the last rows visible and show the connection status. Dispose of the subscription on teardown.
 
 
+Department Objectives and workload
+----------------------------------
+
+Use the same section records in Department Objectives and the timetable. Chairs assign instructors. The solver places physical meetings. Display all instructors in each roster. Offer multi-select editing or leave team rosters read-only and direct edits to the REPL. Saving an unrelated field must preserve the complete roster.
+
+Use [faculty workloads](api.md#faculty-workload) for the faculty step. Read `session.workloads()` on entry and on scope or update events. Display teaching, non-teaching releases and the combined total alongside the original bounds. Show “at least” for incomplete totals. Edit releases on the faculty record, for example `fields: { releases: [{ description: "Program director", credits: 3 }] }`. This replaces the list. Preserve every other entry when modifying one release.
+
+
 Meetings and sections
 ---------------------
 

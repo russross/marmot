@@ -820,6 +820,11 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
             {
                 return Err(invalid("minimum faculty workload exceeds maximum"));
             }
+            for release in &faculty.releases {
+                if release.description.trim().is_empty() || !release.credits.is_finite() || release.credits <= 0.0 {
+                    return Err(invalid("workload releases require a description and positive finite credits"));
+                }
+            }
             faculty.name.as_str()
         }
         Value::Availability(availability) => {

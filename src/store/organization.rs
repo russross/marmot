@@ -3,7 +3,7 @@ use super::insert_record;
 use crate::authorization::record_key;
 use crate::transactions::{CommitError, Records, Rename, decode, invalid};
 use crate::wire::record::Value;
-use crate::wire::{Department, Faculty, Program};
+use crate::wire::{Department, Faculty, Program, WorkloadRelease};
 use sqlite::{Connection, State};
 
 pub(super) const SCHEMA: &str = "
@@ -22,7 +22,18 @@ CREATE TABLE IF NOT EXISTS faculty (
     phone TEXT,
     minimum_workload_credits REAL CHECK(minimum_workload_credits >= 0),
     maximum_workload_credits REAL CHECK(maximum_workload_credits >= 0),
+    first_name TEXT,
+    middle_initial TEXT,
+    last_name TEXT,
+    position TEXT,
     CHECK(minimum_workload_credits <= maximum_workload_credits)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS workload_release (
+    faculty TEXT NOT NULL REFERENCES faculty(name) ON UPDATE CASCADE ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    description TEXT NOT NULL CHECK(length(trim(description)) > 0),
+    credits REAL NOT NULL CHECK(credits > 0),
+    PRIMARY KEY(faculty, ordinal)
 ) STRICT, WITHOUT ROWID;
 ";
 
@@ -42,11 +53,25 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
         insert_record(records, record_key(&value).unwrap().into_bytes(), value)?;
     }
     let mut faculty = db.prepare(
-        "SELECT name, department, employee_number, phone, minimum_workload_credits, maximum_workload_credits FROM faculty",
+        "SELECT name, department, employee_number, phone, minimum_workload_credits, maximum_workload_credits, first_name, middle_initial, last_name, position FROM faculty",
     )?;
+    let mut items =
+        db.prepare("SELECT description, credits FROM workload_release WHERE faculty = ?1 ORDER BY ordinal")?;
     while faculty.next()? == State::Row {
+        let name = faculty.read::<String, _>(0)?;
+        items.reset()?;
+        items.bind((1, name.as_str()))?;
+        let mut releases = Vec::new();
+        while items.next()? == State::Row {
+            releases.push(WorkloadRelease { description: items.read(0)?, credits: items.read(1)? });
+        }
         let value = Value::Faculty(Faculty {
-            name: faculty.read(0)?,
+            name,
+            releases,
+            first_name: faculty.read(6)?,
+            middle_initial: faculty.read(7)?,
+            last_name: faculty.read(8)?,
+            position: faculty.read(9)?,
             department: faculty.read(1)?,
             employee_number: faculty.read(2)?,
             phone: faculty.read(3)?,
@@ -91,11 +116,13 @@ pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
         }
         Value::Faculty(faculty) => {
             let mut statement = db.prepare(
-                "INSERT INTO faculty VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO faculty VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(name) DO UPDATE SET department = excluded.department,
                  employee_number = excluded.employee_number, phone = excluded.phone,
                  minimum_workload_credits = excluded.minimum_workload_credits,
-                 maximum_workload_credits = excluded.maximum_workload_credits",
+                 maximum_workload_credits = excluded.maximum_workload_credits,
+                 first_name = excluded.first_name, middle_initial = excluded.middle_initial,
+                 last_name = excluded.last_name, position = excluded.position",
             )?;
             statement.bind((1, faculty.name.as_str()))?;
             statement.bind((2, faculty.department.as_str()))?;
@@ -103,7 +130,25 @@ pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
             statement.bind((4, faculty.phone.as_deref()))?;
             statement.bind((5, faculty.minimum_workload_credits))?;
             statement.bind((6, faculty.maximum_workload_credits))?;
+            statement.bind((7, faculty.first_name.as_deref()))?;
+            statement.bind((8, faculty.middle_initial.as_deref()))?;
+            statement.bind((9, faculty.last_name.as_deref()))?;
+            statement.bind((10, faculty.position.as_deref()))?;
             statement.next()?;
+            let mut clear = db.prepare("DELETE FROM workload_release WHERE faculty = ?1")?;
+            clear.bind((1, faculty.name.as_str()))?;
+            clear.next()?;
+            if !faculty.releases.is_empty() {
+                let mut item = db.prepare("INSERT INTO workload_release VALUES (?1, ?2, ?3, ?4)")?;
+                for (index, release) in faculty.releases.iter().enumerate() {
+                    item.reset()?;
+                    item.bind((1, faculty.name.as_str()))?;
+                    item.bind((2, index as i64))?;
+                    item.bind((3, release.description.as_str()))?;
+                    item.bind((4, release.credits))?;
+                    item.next()?;
+                }
+            }
         }
         _ => return Err(invalid("invalid organization record")),
     }
@@ -136,7 +181,7 @@ mod tests {
         db.execute(
             "INSERT INTO department VALUES ('Computing');
              INSERT INTO program VALUES ('CS', 'Computing');
-             INSERT INTO faculty VALUES ('Ada', 'Computing', NULL, NULL, 6.5, 12.0);",
+             INSERT INTO faculty(name,department,minimum_workload_credits,maximum_workload_credits) VALUES ('Ada', 'Computing', 6.5, 12.0);",
         )
         .unwrap();
         rename(&db, &Rename::Department("Computing".into(), "Computer Science".into())).unwrap();

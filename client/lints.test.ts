@@ -13,6 +13,7 @@ test("workload shares, missing totals, aliases and SI contact time", () => {
     }
     for (const name of ["Ada", "Ben", "Eve"]) {
         put("faculty", name, { name, department: "CS", employee_number: null, phone: null,
+            first_name: null, middle_initial: null, last_name: null, position: null, releases: [],
             minimum_workload_credits: 4, maximum_workload_credits: 5 });
     }
     const primary: Records["section"] = { code: "CS 1000-01B", course: "CS 1000", department: "CS",
@@ -35,7 +36,16 @@ test("workload shares, missing totals, aliases and SI contact time", () => {
     expect(lints.find(l => l.subject.key === "Ada")?.message).toContain("3 workload credits");
     expect(lints.filter(l => l.kind === "section.unknown_workload").map(l => l.subject.key)).toEqual(["unknown"]);
     expect(lints.find(l => l.kind === "section.contact_time")?.message).toContain("expected 100");
+    for (const f of data.values("faculty")) {
+        put("faculty", f.name, { ...f, releases: [{description:"Chair", credits: 1}, {description:"Grant", credits: f.name === "Ben" ? 2 : 0.5}] });
+    }
     const index = new InspectionIndex(data);
+    expect(index.workloads({level:"faculty", faculty:"Ada"})).toEqual([expect.objectContaining({
+        faculty:"Ada", minimum:4, maximum:5, teachingCredits:3, releaseCredits:1.5, total:4.5, incomplete:false,
+    })]);
+    const findings = index.lints({level:"college"}).filter(l => l.kind.startsWith("faculty."));
+    expect(findings.map(l => [l.kind, l.subject.key])).toEqual([["faculty.above_maximum","Ben"],["faculty.below_minimum","Eve"]]);
+    expect(findings[0].message).toContain("at least 6");
     expect(index.lints({ level: "faculty", faculty: "Ada" }).some(l => l.subject.key === "unknown")).toBe(false);
 });
 

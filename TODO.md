@@ -19,7 +19,9 @@ The [frozen seed](data/fall2027-review.md) is ready for department review. It pr
 Accepted designs awaiting implementation
 ----------------------------------------
 
-No specification currently marks a section as **target**. When a design is accepted ahead of implementation, link its marked specification here.
+*   [Offering plans and student groups](spec/input.md#offering-plans-and-student-groups-target) — historical enrollment, optional planning inputs, advisory comparisons, conflict descriptions and a temporary projection of student groups. Defer course capacity targets.
+*   [Submission history and room allocation](spec/authorization.md#department-submission-and-room-allocation-target) — log closure transitions and support delegated access to restricted rooms.
+*   UI integration — add typed inspection and placement destination reports to the shared client. Keep a single term, section-level links, ranked preferences and room and bell tag conventions. Collect precise examples for new constraints such as same-day scheduling. Add full building names alongside room prefixes. Expand the integration guide and publish a comprehensive Marmot skill fetched on demand from the live deployment.
 
 
 Open design decisions

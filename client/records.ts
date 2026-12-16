@@ -47,6 +47,8 @@ export interface Records {
     };
     faculty: Affiliated & {
         employee_number: string | null; phone: string | null;
+        first_name: string | null; middle_initial: string | null; last_name: string | null; position: string | null;
+        releases: { description: string; credits: number }[];
         minimum_workload_credits: number | null; maximum_workload_credits: number | null;
     };
     availability: { faculty: string; windows: Window[]; blocked_slots: string[] };

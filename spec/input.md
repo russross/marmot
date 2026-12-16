@@ -5,6 +5,14 @@ A database contains one term. The identity of a listing is its section code. Eac
 
 For a numeric section identifier, a trailing uppercase `A` or `B` denotes the first or second half of the term. All other section codes denote full-term meetings. The suffix stays in the natural key. Preparation derives the block, and a rename can change it. A cross-list shares its primary's block, and each numbered meeting inherits its listing's block.
 
+Offering plans and student groups (target)
+------------------------------------------
+
+Department Objectives edits the same registrations, teaching rosters and meeting options used for scheduling. A chair chooses the teaching roster. The solver chooses placements only. Retain optional requested section counts, faculty pools, and course and faculty participation flags alongside actual inputs in the term database. Report discrepancies without requiring agreement, changing assignments, or changing solver eligibility. Keep requested counts independent of the existing curriculum count override. Preserve historical enrollment with its source term separately from planned capacities. The resolved Argos waitlists provide no useful historical demand signal.
+
+Allow descriptions on conflict groups. Store student groups separately, retaining descriptions, expected headcounts, participation flags and an ordered list of requirements with alternative courses within each requirement. Project enabled groups into the existing conflict rules during preparation. The priority and treatment of alternatives in that projection remain open. Preserve the original requirements independently of the projection. See [current scoring](scoring.md).
+
+
 RPC record layouts
 ------------------
 
@@ -19,7 +27,7 @@ Each row is a variant of `marmot.sync.v1.Record.value`. Names in parentheses are
 | Room | name, building, capacity |
 | Slot | name, days, start, duration |
 | RoomTag, SlotTag | name, [rooms] or [slots] |
-| Faculty | name, department, employee_number?, phone?, minimum_workload_credits?, maximum_workload_credits? |
+| Faculty | name, department, employee_number?, phone?, minimum_workload_credits?, maximum_workload_credits?, first_name?, middle_initial?, last_name?, position?, [releases] |
 | FacultyAvailability (one per faculty) | faculty, [windows], [blocked_slots]. Each window has days, start, end. |
 | FacultyPreferenceList (one per faculty) | faculty, days, [requests]. Each request has kind, section?, slot?, other_faculty?, minutes?, [targets]. Preparation supplies effective_priority? and [meetings]. |
 | Section | code, department, course, [faculty], primary_section?, unscheduled, credit_hours?, workload_credits?, seats_capacity?, waitlist_capacity?, campus?, contact_hours?, schedule_type?, enrollment_classification?, delivery_method? |
@@ -30,6 +38,14 @@ Each row is a variant of `marmot.sync.v1.Record.value`. Names in parentheses are
 | Placement, Assignment | Singleton presence marker with no fields. Each assignment contains section, slot, room?. Absence of an assignment for an existing activity means unplaced. |
 
 Canonicalize semantic sets by sorting and removing duplicates. Preserve the ordering of preference requests. Replacing an ordered list changes one logical object. A group include names another group in the same department and program. Time values use minutes from midnight and a seven-bit weekday mask. Intervals are half open. Credit and workload ranges preserve absent bounds. A roomless synchronous meeting still needs a slot. Unscheduled offerings can carry workload.
+
+Faculty workload
+----------------
+
+The faculty name remains the natural key. Optional structured name components preserve source spelling independently of the reviewed display name. Position is the source appointment code. It does not establish tenure status. A position change leaves the term's workload bounds unchanged.
+
+Each faculty record owns an ordered list of non-teaching workload releases. Each entry has a nonblank description and a finite positive credit value. Preserve repeated entries. Replace the list as a unit under faculty workload authority. Add every release once to the [teaching shares](meetings.md#faculty-commitments) before comparing against either bound. A release never changes a bound or affects availability, placements or solver scoring. If a teaching contribution is unknown, report the known subtotal as a lower bound. Suppress minimum findings and report a maximum violation only if that subtotal already exceeds the maximum.
+
 
 Editable facets
 ---------------

@@ -1,5 +1,5 @@
 import { meetingOwner, memberships, sectionDetails } from "./section";
-import { collectLints, preferenceNames, type Lint } from "./lints";
+import { collectLints, facultyWorkloads, type FacultyWorkload, preferenceNames, type Lint } from "./lints";
 import { Dataset, type Records } from "./records";
 
 export const kinds = [
@@ -54,10 +54,12 @@ export class InspectionIndex {
     private readonly programs: Records["program"][];
     private readonly faculty: Records["faculty"][];
 
+    private readonly reports: Map<string, FacultyWorkload>;
     private readonly findings: Lint[];
 
     constructor(data: Dataset) {
-        this.findings = collectLints(data);
+        this.reports = facultyWorkloads(data);
+        this.findings = collectLints(data, this.reports);
         this.departments = data.values("department");
         this.programs = data.values("program");
         this.faculty = data.values("faculty");
@@ -128,9 +130,15 @@ export class InspectionIndex {
         for (const item of this.faculty) {
             const list = requests.get(item.name);
             const prepared = effective.get(item.name);
+            const report = this.reports.get(item.name)!;
             const row = this.add("faculty", [item.name], `${item.name} (${item.department})`, [
                 detail("Employee number", item.employee_number), detail("Phone", item.phone),
-                detail("Workload credits, minimum and maximum", item.minimum_workload_credits, item.maximum_workload_credits),
+                detail("Position", item.position),
+                detail("First name", item.first_name), detail("Middle initial", item.middle_initial), detail("Last name", item.last_name),
+                detail("Minimum workload", report.minimum), detail("Maximum workload", report.maximum),
+                detail("Teaching credits", ...report.teaching.map(t => t.section + ": " + (t.credits ?? "unknown"))),
+                detail("Releases", ...report.releases.map(r => r.description + ": " + r.credits)),
+                detail("Total workload", (report.incomplete ? "At least " : "") + report.total),
                 detail("Availability", ...(availability.get(item.name)?.windows.map((window) =>
                     `${days(window.days)} ${clock(window.start)}–${clock(window.end)}`) ?? [])),
                 detail("Blocked time slots", ...(availability.get(item.name)?.blocked_slots ?? [])),
@@ -310,6 +318,11 @@ export class InspectionIndex {
                 this.link(owner, "Diagnostics", row);
             }
         }
+    }
+
+    workloads(scope: Scope): FacultyWorkload[] {
+        const visible = this.visible(scope);
+        return structuredClone([...this.reports.values()].filter(r => !visible || visible.has(key("faculty", r.faculty))));
     }
 
     lints(scope: Scope): Lint[] {

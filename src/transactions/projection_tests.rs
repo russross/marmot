@@ -6,6 +6,7 @@ use crate::wire::record::Value;
 use crate::wire::{
     AntiConflict, Assignment, AvailabilityWindow, Course, Department, Faculty, FacultyAvailability, FacultyRoster,
     Meeting, Placement, Record, Room, RoomException, Section, SectionMeeting, Slot, SlotTag, SolveMetadata, Term,
+    WorkloadRelease,
 };
 use prost::Message;
 use std::collections::BTreeSet;
@@ -215,6 +216,18 @@ fn numbered_meetings_allow_gaps_and_u32_max_but_reserve_the_first_selector() {
 fn invalid_numeric_bounds_and_nonfinite_decisions_never_reach_storage() {
     let course = Course { code: "CS 1000".into(), ..Default::default() };
     let encode = |value| canonical(Record { value: Some(value) });
+    for (description, credits) in
+        [(" ", 3.0), ("Chair", -1.0), ("Chair", 0.0), ("Chair", f64::INFINITY), ("Chair", f64::NAN)]
+    {
+        assert!(
+            encode(Value::Faculty(Faculty {
+                name: "Ada".into(),
+                releases: vec![WorkloadRelease { description: description.into(), credits }],
+                ..Default::default()
+            }))
+            .is_err()
+        );
+    }
     for number in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(encode(Value::Course(Course { minimum_credits: Some(number), ..course.clone() })).is_err());
         assert!(encode(Value::Section(Section { workload_credits: Some(number), ..section("A") })).is_err());

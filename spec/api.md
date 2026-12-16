@@ -131,6 +131,14 @@ Policy administration
 Call `session.reviewPolicy(changes)` with typed policy changes. Show the returned prospective state, including recipients, scopes, actions and issuers. On confirmation, call `session.applyPolicy(review)` with that same review. Retry an unknown outcome with the same review. Review again after a concurrent policy change. See `PolicyChange` for the supported department access, closure, college role, protected score, grant and restriction operations.
 
 
+Faculty workload
+----------------
+
+`session.workloads()` returns a `FacultyWorkload` per visible faculty member from the published snapshot. Refresh on scope and update events. Each row identifies `faculty`, nullable `minimum` and `maximum`, itemized `teaching` (section and nullable credits) and `releases` (description and credits). `teachingCredits`, `releaseCredits` and `total` include known contributions across all departments. When `incomplete` is true, display teaching and combined totals as lower bounds. Each primary registration contributes once, divided equally across its roster, including unscheduled offerings. Lints compare the combined total to the unchanged bounds.
+
+Edit the faculty record's `releases` array as a whole. Each entry requires a nonblank description and finite positive credits. Send an empty array to clear it. Use `FacultyWorkload` for bounds and releases, `FacultyIdentity` for optional `first_name`, `middle_initial`, `last_name` and `position`. The reviewed faculty name remains the key.
+
+
 Term lints
 ----------
 

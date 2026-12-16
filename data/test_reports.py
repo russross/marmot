@@ -60,6 +60,13 @@ class ReportTests(unittest.TestCase):
     def check_seed(self, endpoint: str, root: str) -> None:
         plan = json.loads(subprocess.check_output([DATA / "seed-server", "--dry-run"], timeout=60))
         _, inputs, prepared = read_snapshot(endpoint, root)
+        faculty = inputs["faculty"]
+        self.assertEqual(len(faculty), 159)
+        self.assertEqual(sum(f.minimum_workload_credits == 12 for f in faculty), 65)
+        self.assertEqual(sum(f.minimum_workload_credits == 15 for f in faculty), 21)
+        self.assertEqual(sum(f.HasField("minimum_workload_credits") for f in faculty), 86)
+        self.assertFalse(any(f.HasField("maximum_workload_credits") for f in faculty))
+        self.assertEqual(sum(bool(f.first_name and f.last_name and f.position) for f in faculty), 155)
         positions = active_positions(inputs, prepared)
         self.assertEqual(len(positions), 453)
         self.assertEqual(positions, {a["section"]: (a["slot"], a["room"]) for a in plan["assignments"]})
