@@ -39,6 +39,13 @@ pub(super) fn published(db: &Connection, records: &Records, scheduling: Publishe
     let state = policies::load(db, &term.name)?.to_wire();
     let mut leaves = scheduling.snapshot().leaves.clone();
     leaves.push(leaf(["authorization"], Record { value: Some(Value::Authorization(state)) }.encode_to_vec()));
+    let history = policies::submission_history(db)?;
+    if !history.events.is_empty() {
+        leaves.push(leaf(
+            ["submission_history"],
+            Record { value: Some(Value::SubmissionHistory(history)) }.encode_to_vec(),
+        ));
+    }
     Published::new(leaves).map_err(invalid)
 }
 
@@ -226,7 +233,7 @@ fn apply_edit(
             }
             let action = if closure.closed { Action::SubmitDepartment } else { Action::ReopenDepartment };
             can(action, &scope)?;
-            policies::set_closure(db, closure.department.as_deref(), closure.closed)
+            policies::set_closure(db, closure.department.as_deref(), closure.closed, actor, closure.note.as_deref())
         }
         Change::SetCollegeRole(role) if college_admin => {
             can(Action::Grant, &GrantScope::Term)?;

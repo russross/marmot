@@ -13,12 +13,12 @@ test("workload shares, missing totals, aliases and SI contact time", () => {
     }
     for (const name of ["Ada", "Ben", "Eve"]) {
         put("faculty", name, { name, department: "CS", employee_number: null, phone: null,
-            first_name: null, middle_initial: null, last_name: null, position: null, releases: [],
+            planned: null, first_name: null, middle_initial: null, last_name: null, position: null, releases: [],
             minimum_workload_credits: 4, maximum_workload_credits: 5 });
     }
     const primary: Records["section"] = { code: "CS 1000-01B", course: "CS 1000", department: "CS",
         faculty: ["Ada", "Ben"], primary_section: null, credit_hours: 3, unscheduled: false,
-        workload_credits: 6, campus: null, contact_hours: null, schedule_type: null, enrollment_classification: null, delivery_method: null, seats_capacity: null, waitlist_capacity: null };
+        enrollment_term: null, historical_enrollment: null, workload_credits: 6, campus: null, contact_hours: null, schedule_type: null, enrollment_classification: null, delivery_method: null, seats_capacity: null, waitlist_capacity: null };
     put("section", primary.code, primary);
     put("section", "alias", { ...primary, code: "alias", department: "BIO", primary_section: primary.code });
     put("section", "unknown", { ...primary, code: "unknown", faculty: ["Ben"], workload_credits: null });

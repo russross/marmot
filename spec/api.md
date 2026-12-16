@@ -37,6 +37,19 @@ Every `Inspection` contains an opaque stable `key`, a `summary`, `details` with 
 A `SessionEvent` with type `update` contains the new summary and the observed changes. Each change has an `action`, a record kind, and a diagnostic location. These events support status and troubleshooting. Views should subscribe with `watchInspection` and replace their rendered result as a unit. The data and inspection index already reflect the new published root when callbacks run.
 
 
+Typed reads and reports
+-----------------------
+
+Use the exported `release` string for software compatibility. The snapshot root identifies published term data. `session.calendar()` returns the term name, dates and holidays, or null. The following methods return detached copies.
+
+*   `session.inputs(kind)` returns scoped published `{ref,value}` rows for a singular input kind. Preserve the entire reference, especially on conflict groups. `watchInputs(kind, listener)` delivers the initial rows and replaces them when values or scope change. It returns an unsubscribe function. Faculty-owned availability and preference records follow visible faculty. Memberships and authored anti-conflicts follow their source listings.
+*   `session.timetable()` and `watchTimetable(listener)` use one verified snapshot. `placement` is `"active"` or `"absent"`. Each `sections` row holds a raw `section`, catalog `title`, resolved `instructors`, inherited `details` and local `memberships`. Aliases follow the primary. Unscheduled registrations have no memberships. Each `meetings` row holds authored `meeting`, prepared `domain`, term `block` (`full`, `A`, `B`), nullable raw `stored` assignment and nullable effective `placement` with full `slot` and nullable `room` records. Render only the effective placement. Use `domain.listings` and `domain.faculty` for participants. Referenced keys can extend outside the visible rows. A shared activity appears once.
+*   `session.draftReports()` projects the current open draft into scoped `timetable`, `workloads` and `lints` without submitting or replacing the published views. With no pending edits it returns the published reports. Recompute on demand after draft and synchronized updates. Invalid or stale drafts can throw. Use `reviewDraft()` for the actual decision.
+*   `session.policy()` returns the current term-wide policy or null. `session.submissionHistory()` returns chronological department events with `department`, `actor`, UTC `at`, `closed` and nullable `note`. Read these on startup and synchronized updates. An explicit department closure accepts an optional note. Omit the note for whole-term changes.
+
+Use nullable `planned` on courses and faculty, nullable `requested_sections` and a set of `faculty_pool` names on courses. A planning mismatch is advisory. The section count override has a separate curriculum scoring purpose. Store section `historical_enrollment` and `enrollment_term` together. Null means unavailable. Building `name` is the short key and `display_name` is optional. Conflict groups accept an optional `description`.
+
+
 UI workflow
 -----------
 
@@ -78,7 +91,11 @@ Input editing API
 | `session.commit()`             | Submits the captured group as one optimistic write. A rejection leaves it pending and requires a fresh placement review before retrying. |
 | `session.rollback(ref?)`       | Withdraws one entry or discards the entire draft. |
 
-Pass an `InputRef` with `kind` and its exact natural `key`. A `conflict_group` reference also carries `department` and `program`. For an edit, supply named fields in the patch. For example, a section faculty assignment writes the section's entire instructor list. Availability windows and preference lists are complete logical values, so opening two editors for the same list still addresses one optimistic before-value. For repeated updates to an existing entry, the library builds on its staged after-value and retains the before-value captured on its first edit. A staged rename remains addressed by the original key up to commit.
+Use `inputs("student_group")` and `inspect({kind:"studentgroups"})` alongside program conflict groups. Supply an explicit priority 1–9, optional description and headcount, `enabled` (defaults to true) and ordered `requirements` such as `[{courses:["CS 4307","IT 2300"]},{courses:["CS 2810"]}]`. Each entry is one required choice. Replacing the array replaces every requirement. Enabled groups apply a standalone clique and a program-wide soft reduction of 10 per alternative set. Only acting college administrators may author hard conflict or anti-conflict rules, including changing groups included in hard rules.
+
+Room `departments` is an unordered grant list. Empty permits all departments subject to normal edit rights. Check `AllocateRoom` for changing the list. A new option outside the physical owner's allocation requires `OverrideRoomAllocation` in addition to `SpecifyRoom`. Check both against `room/<name>`. Placement requires separate authority. Review the entire proposed edit to check tag expansion and other effects.
+
+Pass an `InputRef` with `kind` and its exact natural `key`. A `conflict_group` or `student_group` reference also carries `department` and `program`. For an edit, supply named fields in the patch. For example, a section faculty assignment writes the section's entire instructor list. Availability windows and preference lists are complete logical values, so opening two editors for the same list still addresses one optimistic before-value. For repeated updates to an existing entry, the library builds on its staged after-value and retains the before-value captured on its first edit. A staged rename remains addressed by the original key up to commit.
 
 Use `draft` session events to render the draft state and `stale` events to bring a new overlap to the user's attention. `watchInspection` continues to report the verified data, while `readInput` and the draft preview expose pending edits. In a form that needs an explicit Save, open a batch before sending edits as the user changes values. Render the preview for review. Offer the user a choice to refresh the captured before-value or withdraw the edit. Refresh keeps the complete desired value, including fields the other client changed. A delete already reflected in the synchronized base or an after-value already present is dropped on refresh. An occupied rename destination must be resolved before refreshing the rename.
 
@@ -88,6 +105,10 @@ Inspection scope selects what the UI displays. The client refreshes the session�
 
 Placement drafts
 ----------------
+
+`session.destinations(meeting)` evaluates every prepared slot and room combination for the selected physical meeting against the same prospective placement. The room is null for roomless activities. Empty domains return no targets. Finish identity renames before exploring. Each row contains `section`, `slot`, `room`, `displaced` physical keys, `broken_matches` (hard exact-match sources) and `score_delta` relative to the current draft. A trial can be inadmissible. Recompute after changes. Pass a chosen row to `reviewMove` for the complete transaction and permission checks. No trial stages changes.
+
+`session.score()` returns null without a placement, otherwise the whole-term `levels` and `violations` including draft changes. Each violation supplies `priority`, `message` and related physical `meetings`. Count one entry per penalty, including each unplaced activity. Minimize the 50 counts in order, with unplaced at level zero, curriculum at 1–9 and effective preferences at 10–49. Score and destination calls require a live session and an open draft if present. Catch projection errors and show the draft decision.
 
 `session.reviewMove(edit)` proposes a single change against the verified placement with any staged edits applied and includes explicit unplacements for every conflicting incumbent. The normal transaction review checks the entire proposal before it can be staged. Drafts containing identity renames use explicit batch review to address their exact write keys.
 
@@ -184,4 +205,4 @@ Use a numbered selector for a matching-pattern request or anti-conflict source o
 Course catalog metadata
 -----------------------
 
-Course inputs expose `short_title`, `description`, `workload_credits`, `minimum_contact_hours`, `maximum_contact_hours`, `schedule_type`, `enrollment_classification`, `delivery_method`, `required_course`, `rotation_details`, and `rotation_hiatus` in addition to `title` and the existing catalog fields. Values and normalization are specified in [Input data graph](input.md).
+Course inputs expose `short_title`, `description`, `workload_credits`, `minimum_contact_hours`, `maximum_contact_hours`, `schedule_type`, `enrollment_classification`, `delivery_method`, `required_course`, `rotation_details`, and `rotation_hiatus` in addition to `title` and the existing catalog fields. Use lowercase schedule types with underscore separators, catalog classification codes and delivery methods `in_person`, `online`, `in_person_and_online` or `not_applicable`. Preserve absent values.

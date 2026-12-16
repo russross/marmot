@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Check links as served and parse the browser quick start after the client build."""
+import json
+import posixpath
+import re
+import subprocess
+from pathlib import Path
+
+docs = {
+    "llm/index.md": Path("deploy/README.md").read_text(),
+    "llm/changes.md": Path("deploy/changes.md").read_text(),
+    "llm/api.md": Path("spec/api.md").read_text().replace("../client/index.ts", "../static/marmot.d.ts"),
+    "llm/release.json": Path("client/release.json").read_text(),
+}
+for path in Path("deploy/skills/marmot").rglob("*.md"):
+    docs["llm/" + str(path.relative_to("deploy/skills"))] = path.read_text()
+assets = {"static/" + p.name for p in Path("client/generated/browser").glob("*") if p.is_file()}
+for name, body in docs.items():
+    for link in re.findall(r"\]\(([^)]+)\)", body):
+        relative, _, anchor = link.partition("#")
+        dest = posixpath.normpath(posixpath.join(posixpath.dirname(name), relative)) if relative else name
+        if dest not in docs and dest not in assets:
+            raise SystemExit(f"{name} has missing target {link}")
+        if anchor and anchor.replace("-", " ") not in docs[dest].lower():
+            raise SystemExit(f"{name} has missing heading {link}")
+
+release = json.loads(docs["llm/release.json"])["release"]
+if release not in docs["llm/changes.md"].splitlines():
+    raise SystemExit(f"Missing client change entry for {release}")
+example = docs["llm/index.md"].split('<script type="module">')[1].split("</script>")[0]
+subprocess.run(["bun", "-e", "new Bun.Transpiler({loader:'js'}).transformSync(await Bun.stdin.text())"],
+               input=example, text=True, check=True)

@@ -23,6 +23,9 @@ pub fn record_key(value: &Value) -> Option<String> {
         Value::SectionMeeting(value) => ("section_meeting", &value.code),
         Value::Assignment(value) => ("assignment", &value.section),
         Value::AntiConflict(value) => ("anti_conflict", &value.section),
+        Value::StudentGroup(value) => {
+            return Some(format!("student_group/{}\0{}\0{}", value.department, value.program, value.name));
+        }
         Value::ConflictGroup(value) => {
             return Some(format!("conflict_group/{}\0{}\0{}", value.department, value.program, value.name));
         }
@@ -32,6 +35,7 @@ pub fn record_key(value: &Value) -> Option<String> {
         | Value::PlacementScore(_)
         | Value::SolveMetadata(_)
         | Value::PreferenceReport(_)
+        | Value::SubmissionHistory(_)
         | Value::Authorization(_) => return None,
     };
     Some(format!("{kind}/{name}"))
@@ -71,6 +75,7 @@ pub fn record_resource(value: &Value, lookup: impl Fn(&str) -> Option<Value>) ->
         }
         Value::Course(value) => Some(value.department.clone()),
         Value::Program(value) => Some(value.department.clone()),
+        Value::StudentGroup(value) => Some(value.department.clone()),
         Value::ConflictGroup(value) => Some(value.department.clone()),
         Value::Section(value) => {
             instructors = value.faculty.clone();

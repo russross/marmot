@@ -1,10 +1,11 @@
+import { refOf, type InputKind, type InputRef } from "./inputs";
 import { meetingOwner, memberships, sectionDetails } from "./section";
 import { collectLints, facultyWorkloads, type FacultyWorkload, preferenceNames, type Lint } from "./lints";
 import { Dataset, type Records } from "./records";
 
 export const kinds = [
     "term", "departments", "programs", "courses", "sections", "meetings", "faculty", "rooms", "timeslots",
-    "buildings", "roomtags", "slottags", "conflicts", "anticonflicts",
+    "buildings", "roomtags", "slottags", "conflicts", "studentgroups", "anticonflicts",
     "sectionconflicts", "placements", "diagnostics",
 ] as const;
 
@@ -32,6 +33,33 @@ export interface Query {
     readonly terms?: readonly string[];
 }
 
+export interface InputRow<K extends InputKind> {
+    readonly ref: InputRef<K>;
+    readonly value: Records[K];
+}
+
+export interface TimetableSection {
+    readonly section: Records["section"];
+    readonly title: string;
+    readonly instructors: readonly string[];
+    readonly details: ReturnType<typeof sectionDetails>;
+    readonly memberships: readonly Records["section_meeting"][];
+}
+
+export interface TimetableMeeting {
+    readonly meeting: Records["meeting"];
+    readonly domain: Records["prepared_meeting"];
+    readonly block: "A" | "B" | "full";
+    readonly stored: Records["assignment"] | null;
+    readonly placement: { slot: Records["slot"]; room: Records["room"] | null } | null;
+}
+
+export interface Timetable {
+    readonly placement: "absent" | "active";
+    readonly sections: readonly TimetableSection[];
+    readonly meetings: readonly TimetableMeeting[];
+}
+
 interface Row extends Item {
     readonly kind: Kind;
     readonly details: Detail[];
@@ -57,7 +85,11 @@ export class InspectionIndex {
     private readonly reports: Map<string, FacultyWorkload>;
     private readonly findings: Lint[];
 
-    constructor(data: Dataset) {
+    private readonly timetableSections: TimetableSection[] = [];
+    private readonly timetableMeetings: TimetableMeeting[] = [];
+    private readonly placed: boolean;
+
+    constructor(private readonly data: Dataset) {
         this.reports = facultyWorkloads(data);
         this.findings = collectLints(data, this.reports);
         this.departments = data.values("department");
@@ -70,6 +102,7 @@ export class InspectionIndex {
         const score = data.values("placement_score", true)[0];
         const solve = data.values("solve_metadata", true)[0];
         const placed = data.values("placement").length > 0;
+        this.placed = placed;
         if (term) {
             this.add("term", [term.name], term.name, [
                 detail("Dates", term.start_date, term.end_date), detail("Holidays", ...term.holidays),
@@ -86,14 +119,16 @@ export class InspectionIndex {
             this.link(row, "Department", key("departments", item.department));
             this.own(key("departments", item.department), row);
         }
-        for (const item of data.values("building")) this.add("buildings", [item.name], item.name);
+        for (const item of data.values("building")) this.add("buildings", [item.name], item.name, [detail("Display name", item.display_name)]);
 
-        for (const item of data.values("room")) {
-            const row = this.add("rooms", [item.name], `${item.name} · ${item.capacity} seats`);
+        const rooms = new Map(data.values("room").map(item => [item.name, item]));
+        const slots = new Map(data.values("slot").map(item => [item.name, item]));
+        for (const item of rooms.values()) {
+            const row = this.add("rooms", [item.name], `${item.name} · ${item.capacity} seats`, [detail("Room allocation", ...item.departments.length ? item.departments : ["All departments"])]);
             this.link(row, "Building", key("buildings", item.building));
             this.link(key("buildings", item.building), "Rooms", row);
         }
-        for (const item of data.values("slot")) {
+        for (const item of slots.values()) {
             this.add("timeslots", [item.name], `${item.name} · ${days(item.days)} ${clock(item.start)}–${clock(item.start + item.duration)}`);
         }
         for (const item of data.values("room_tag")) {
@@ -113,6 +148,8 @@ export class InspectionIndex {
             const row = this.add("courses", [item.code], `${item.code} · ${item.title} (${item.department})`, [
                 detail("Credits, minimum and maximum", item.minimum_credits, item.maximum_credits),
                 detail("Short title", item.short_title), detail("Description", item.description),
+                detail("Planned", item.planned), detail("Requested sections", item.requested_sections),
+                detail("Faculty pool", ...item.faculty_pool),
                 detail("Workload credits", item.workload_credits), detail("Contact hours, minimum and maximum", item.minimum_contact_hours, item.maximum_contact_hours),
                 detail("Schedule type", item.schedule_type), detail("Enrollment classification", item.enrollment_classification),
                 detail("Delivery method", item.delivery_method), detail("Required course", item.required_course),
@@ -133,7 +170,7 @@ export class InspectionIndex {
             const report = this.reports.get(item.name)!;
             const row = this.add("faculty", [item.name], `${item.name} (${item.department})`, [
                 detail("Employee number", item.employee_number), detail("Phone", item.phone),
-                detail("Position", item.position),
+                detail("Position", item.position), detail("Planned", item.planned),
                 detail("First name", item.first_name), detail("Middle initial", item.middle_initial), detail("Last name", item.last_name),
                 detail("Minimum workload", report.minimum), detail("Maximum workload", report.maximum),
                 detail("Teaching credits", ...report.teaching.map(t => t.section + ": " + (t.credits ?? "unknown"))),
@@ -170,13 +207,17 @@ export class InspectionIndex {
             const effective = sectionDetails(item, catalog.get(item.course));
             const listing = item.primary_section ?? item.code;
             const members = links.get(listing) ?? [];
+            const instructors = raw.get(listing)?.faculty ?? [];
+            this.timetableSections.push({
+                section: item, title: catalog.get(item.course)?.title ?? "", instructors, details: effective, memberships: members,
+            });
             const times = members.map(link => state(link.meeting)).join(", ") || "Unscheduled";
             const row = this.add("sections", [item.code], item.code + " (" + item.department + ") · " + times, [
                 detail("Credits", effective.credits), detail("Workload credits", effective.workload),
                 detail("Contact hours", effective.hours), detail("Schedule type", effective.schedule),
                 detail("Enrollment classification", effective.classification), detail("Delivery method", effective.delivery),
                 detail("Seats", item.seats_capacity), detail("Waitlist capacity", item.waitlist_capacity),
-                detail("Campus", item.campus),
+                detail("Campus", item.campus), detail("Historical enrollment", item.enrollment_term, item.historical_enrollment),
                 ...members.flatMap(link => [
                     detail(link.code, link.meeting, link.reason),
                     detail("Faculty contribution " + link.code, link.attending_faculty?.names.join(", ") ?? "Inherited"),
@@ -195,7 +236,7 @@ export class InspectionIndex {
                 this.link(row, "Primary section", primary);
                 this.link(primary, "Cross-listed sections", row);
             }
-            for (const name of raw.get(listing)?.faculty ?? []) {
+            for (const name of instructors) {
                 const teacher = key("faculty", name);
                 this.link(row, "Faculty", teacher);
                 this.link(teacher, "Sections", row);
@@ -212,6 +253,13 @@ export class InspectionIndex {
             const domain = prepared.get(code);
             if (!domain) continue;
             const assignment = assignments.get(code);
+            const slot = assignment && !unplaced.has(code) ? slots.get(assignment.slot) : undefined;
+            const room = assignment?.room ? rooms.get(assignment.room) : null;
+            const suffix = /-\d+([AB])$/.exec(domain.owner)?.[1];
+            this.timetableMeetings.push({
+                meeting: item, domain, block: suffix === "A" || suffix === "B" ? suffix : "full",
+                stored: assignment ?? null, placement: placed && slot && room !== undefined ? { slot, room } : null,
+            });
             const row = this.add("meetings", [code], code + " · " + state(code), [
                 detail("Owner",domain.owner), detail("Participating listings",...domain.listings),
                 detail("Attending faculty", ...(domain.faculty.length ? domain.faculty : ["None"])),
@@ -260,11 +308,31 @@ export class InspectionIndex {
             }
         }
 
+        for (const item of data.values("student_group")) {
+            const program = key("programs", item.department, item.program);
+            const row = this.add("studentgroups", [item.department, item.program, item.name],
+                `${item.name} · ${item.program} (${item.department}) · ${priority(item.priority)}`, [
+                    detail("Description", item.description), detail("Headcount", item.headcount), detail("Enabled", item.enabled),
+                    detail("Requirements", ...item.requirements.map(r => r.courses.join(" OR "))),
+                ]);
+            this.own(program, row);
+            this.own(key("departments", item.department), row);
+            this.link(program, "Student groups", row);
+            this.link(row, "Program", program);
+            for (const code of item.requirements.flatMap(r => r.courses)) {
+                const course = key("courses", code);
+                this.link(row, "Named courses", course);
+                this.link(course, "Programs", program);
+                this.link(course, "Student groups", row);
+                this.own(program, course);
+                for (const section of sections.filter(s => s.course === code)) this.own(program, key("sections", section.code));
+            }
+        }
         for (const item of data.values("conflict_group")) {
             const program = key("programs", item.department, item.program);
             const row = this.add("conflicts", [item.department, item.program, item.name],
                 `${item.name} · ${item.program} (${item.department}) · ${priority(item.priority)}`, [
-                    detail("Reduction", item.reduction),
+                    detail("Description", item.description), detail("Reduction", item.reduction),
                 ]);
             this.own(program, row);
             this.own(key("departments", item.department), row);
@@ -318,6 +386,33 @@ export class InspectionIndex {
                 this.link(owner, "Diagnostics", row);
             }
         }
+    }
+
+    inputs<K extends InputKind>(scope: Scope, kind: K): InputRow<K>[] {
+        const visible = this.visible(scope);
+        const rows = this.data.values(kind).map(value => ({ ref: refOf(kind, value), value }));
+        if (!visible) return structuredClone(rows);
+        const ids: Record<InputKind, Kind> = {
+            department: "departments", program: "programs", course: "courses", building: "buildings",
+            room: "rooms", room_tag: "roomtags", slot: "timeslots", slot_tag: "slottags",
+            faculty: "faculty", availability: "faculty", preferences: "faculty", section: "sections",
+            section_meeting: "sections", meeting: "meetings", conflict_group: "conflicts", student_group: "studentgroups", anti_conflict: "sections",
+        };
+        return structuredClone(rows.filter(({ ref, value }) => {
+            if ("program" in value) return visible.has(key(ids[kind], value.department, value.program, value.name));
+            if (kind === "program" && "department" in value) return visible.has(key("programs", value.department, ref.key));
+            const id = kind === "section_meeting" || kind === "anti_conflict" ? meetingOwner(ref.key) : ref.key;
+            return visible.has(key(ids[kind], id));
+        }));
+    }
+
+    timetable(scope: Scope): Timetable {
+        const visible = this.visible(scope);
+        return structuredClone({
+            placement: this.placed ? "active" : "absent",
+            sections: this.timetableSections.filter(s => !visible || visible.has(key("sections", s.section.code))),
+            meetings: this.timetableMeetings.filter(m => !visible || visible.has(key("meetings", m.meeting.code))),
+        });
     }
 
     workloads(scope: Scope): FacultyWorkload[] {

@@ -433,6 +433,8 @@ def plan() -> dict[str, Any]:
                     contact_hours=None if contact == fixed_hours else contact,
                     schedule_type=None if kind == baseline.get("schedule_type") else kind or None,
                     delivery_method=None if delivery == baseline.get("delivery_method") else delivery,
+                    enrollment_term="Fall 2026" if first["Enroll"] else None,
+                    historical_enrollment=int(first["Enroll"]) if first["Enroll"] else None,
                     seats_capacity=int(first["Seats CAP"]), waitlist_capacity=int(first["Waitlist Capacity"] or 0),
                     campus=first["Campus"] or None)
             if len(patterns) == 1 and slot and key and key[3] not in ("", "ONLINE", "VIRT") and key[4]:
@@ -605,7 +607,7 @@ def plan() -> dict[str, Any]:
         if not row["meeting_of"]:
             listings.append({key: row[key] for key in (
                 "code", "department", "course", "faculty", "unscheduled", "primary_section", "credit_hours",
-                "workload_credits", "seats_capacity", "waitlist_capacity", "campus", "contact_hours",
+                "workload_credits", "enrollment_term", "historical_enrollment", "seats_capacity", "waitlist_capacity", "campus", "contact_hours",
                 "schedule_type", "delivery_method", "enrollment_classification") if key in row})
         if row["unscheduled"]:
             continue

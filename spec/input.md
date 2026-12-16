@@ -5,12 +5,20 @@ A database contains one term. The identity of a listing is its section code. Eac
 
 For a numeric section identifier, a trailing uppercase `A` or `B` denotes the first or second half of the term. All other section codes denote full-term meetings. The suffix stays in the natural key. Preparation derives the block, and a rename can change it. A cross-list shares its primary's block, and each numbered meeting inherits its listing's block.
 
-Offering plans and student groups (target)
-------------------------------------------
+Offering plans and history
+--------------------------
 
 Department Objectives edits the same registrations, teaching rosters and meeting options used for scheduling. A chair chooses the teaching roster. The solver chooses placements only. Retain optional requested section counts, faculty pools, and course and faculty participation flags alongside actual inputs in the term database. Report discrepancies without requiring agreement, changing assignments, or changing solver eligibility. Keep requested counts independent of the existing curriculum count override. Preserve historical enrollment with its source term separately from planned capacities. The resolved Argos waitlists provide no useful historical demand signal.
 
-Allow descriptions on conflict groups. Store student groups separately, retaining descriptions, expected headcounts, participation flags and an ordered list of requirements with alternative courses within each requirement. Project enabled groups into the existing conflict rules during preparation. The priority and treatment of alternatives in that projection remain open. Preserve the original requirements independently of the projection. See [current scoring](scoring.md).
+Course and faculty `planned` flags are nullable. Missing means undecided. Compare a course's requested count with its actual registration count, including aliases and unscheduled listings. A nonempty faculty pool names possible instructors and follows faculty renames. An empty pool makes no assertion. A registration's nonnegative historical enrollment and nonblank source term must be supplied together or both absent. The building key is its room prefix, with an optional display name. Room type and bell conventions use existing tags.
+
+
+Student groups
+--------------
+
+A program owns separate student groups and conflict groups. They can have the same name. Each student group has a description, optional expected headcount, participation switch, explicit priority 1–9 and an ordered list of requirements. Within a requirement, a nonempty set of catalog courses expresses alternatives. Follow course, program and department renames. Validate references even when the group is disabled.
+
+For now, prepare each enabled group as one standalone conflict clique at its priority over the union of its courses. Apply a reduction of 10 to every requirement with multiple alternatives, as in Software Engineering's database choice. As with authored reductions this cancels soft pressure for the pair across its program, including pressure from other rules. Preserve independent hard constraints and other programs' contributions. Generate no include links. Generated rules are internal to [conflict preparation](scoring.md) and never appear as editable conflict groups. Headcounts do not affect scoring. A disabled group contributes neither boosts nor reductions.
 
 
 RPC record layouts
@@ -21,19 +29,21 @@ Each row is a variant of `marmot.sync.v1.Record.value`. Names in parentheses are
 | Record | Fields |
 |--------|--------|
 | Term (singleton) | name, start_date, end_date, [holidays] |
-| Department, Building | name |
+| Department | name |
+| Building | name, display_name? |
 | Program | name, department |
-| Course | code, department, title, [prerequisites], [corequisites], section_count_override?, minimum_credits?, maximum_credits?, [rotations], short_title?, description?, workload_credits?, minimum_contact_hours?, maximum_contact_hours?, schedule_type?, enrollment_classification?, delivery_method?, required_course?, [rotation_details], rotation_hiatus? |
-| Room | name, building, capacity |
+| Course | code, department, title, [prerequisites], [corequisites], section_count_override?, minimum_credits?, maximum_credits?, [rotations], short_title?, description?, workload_credits?, minimum_contact_hours?, maximum_contact_hours?, schedule_type?, enrollment_classification?, delivery_method?, required_course?, [rotation_details], rotation_hiatus?, planned?, requested_sections?, [faculty_pool] |
+| Room | name, building, capacity, [departments] granting peer access. See [room allocation](authorization.md#room-allocation). |
 | Slot | name, days, start, duration |
 | RoomTag, SlotTag | name, [rooms] or [slots] |
-| Faculty | name, department, employee_number?, phone?, minimum_workload_credits?, maximum_workload_credits?, first_name?, middle_initial?, last_name?, position?, [releases] |
+| Faculty | name, department, employee_number?, phone?, minimum_workload_credits?, maximum_workload_credits?, first_name?, middle_initial?, last_name?, position?, [releases], planned? |
 | FacultyAvailability (one per faculty) | faculty, [windows], [blocked_slots]. Each window has days, start, end. |
 | FacultyPreferenceList (one per faculty) | faculty, days, [requests]. Each request has kind, section?, slot?, other_faculty?, minutes?, [targets]. Preparation supplies effective_priority? and [meetings]. |
-| Section | code, department, course, [faculty], primary_section?, unscheduled, credit_hours?, workload_credits?, seats_capacity?, waitlist_capacity?, campus?, contact_hours?, schedule_type?, enrollment_classification?, delivery_method? |
+| Section | code, department, course, [faculty], primary_section?, unscheduled, credit_hours?, workload_credits?, seats_capacity?, waitlist_capacity?, campus?, contact_hours?, schedule_type?, enrollment_classification?, delivery_method?, enrollment_term?, historical_enrollment? |
 | SectionMeeting | code, meeting, attending_faculty? ([names]), counts_toward_contact?, within_section?, participates_in_curriculum?, participates_in_matching?, reason |
 | Meeting | code, [rooms], [slots], [room_tags], [slot_tags], requires_room, display_only, contact_hours?, schedule_type?, [additional_faculty], [effects], [overlaps], [room_exceptions], reason |
-| ConflictGroup | department, program, name (together the key), priority, [courses], [sections], [includes], reduction? |
+| ConflictGroup | department, program, name (together the key), priority, [courses], [sections], [includes], description?, reduction? |
+| StudentGroup | department, program, name (together the key), priority (required), description?, headcount?, enabled, [requirements] each containing [courses] |
 | AntiConflict (one per source section) | section, priority, [courses], [sections] |
 | Placement, Assignment | Singleton presence marker with no fields. Each assignment contains section, slot, room?. Absence of an assignment for an existing activity means unplaced. |
 

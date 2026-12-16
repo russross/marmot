@@ -3,6 +3,14 @@ Term server
 
 The scheduling server owns one live SQLite database for one term. Start a fresh database for another term. It persists canonical editable records, placement presence, assignments, solve metadata and operation receipts. Rebuild the prepared projection from durable facts at startup. Native clients, browser clients, reporting tools and the term importer use the service. The importer uses the same client session and edits as interactive clients.
 
+Deployment and persistence
+--------------------------
+
+One shared deployment serves the UI integration and later faculty use. Keep disposable tests separate. At the explicit integration handover, archive the seed and treat the live database as the ongoing authority. Preserve edits across breaking changes with ordered migrations. Record operator and client steps separately in the [operations guide](../doc/deployment.md) and [client changes](../deploy/changes.md).
+
+SQLite `user_version` identifies the last completed storage migration. Opening an empty store installs the current schema. Opening a recognized older store applies missing upgrades, checks foreign keys and installs the current schema in one immediate transaction. Reject unsupported versions and roll back failed schema changes. The offline `migrate` command opens an existing database and exercises service startup without a listener. Rehearse against a private backup first. An application release identifies compatible server, JS, WASM, declarations and documentation independently of schema version and term snapshot root.
+
+
 Relational storage
 ------------------
 

@@ -6,17 +6,17 @@ The v1 tree represents one complete committed term, including editable facts, pr
 Path grammar
 ------------
 
-The root has one child per populated object type. A singleton is a leaf directly under the root. A collection is a branch with one leaf per natural key. No leaf has more than two path segments. Department membership, course ownership and relationships live in the records. Only identities that include those fields use them in keys.
+The root has one child per populated object type. Publish the read-only submission history singleton only after the first [department transition](authorization.md#department-submission-history). A singleton is a leaf directly under the root. A collection is a branch with one leaf per natural key. No leaf has more than two path segments. Department membership, course ownership and relationships live in the records. Only identities that include those fields use them in keys.
 
 Each segment is UTF-8. For an editable record, split the canonical logical key at its first slash only. A slash inside the identifier stays in the second segment. For a composite key join the components below in order with a single NUL byte between adjacent components. Components cannot contain NUL. Write numeric components as unsigned decimal without leading zeroes.
 
 | Root child                                                                             | Second segment                                             |
 |----------------------------------------------------------------------------------------|------------------------------------------------------------|
-| `term`, `placement`, `authorization`                                                   | None                                                       |
+| `term`, `placement`, `authorization`, `submission_history`                                                   | None                                                       |
 | `department`, `program`, `building`, `room`, `slot`, `room_tag`, `slot_tag`, `faculty` | Name                                                       |
 | `course`, `section`, `section_meeting`, `meeting`, `prepared_meeting`                  | Code                                                       |
 | `availability`, `preferences`, `prepared_preferences`                                  | Faculty name                                               |
-| `conflict_group`                                                                       | Department, program, group name                            |
+| `conflict_group`, `student_group`                                                      | Department, program, group name                            |
 | `anti_conflict`, `assignment`                                                          | Source selector or physical meeting key                                               |
 | `prepared_section_conflict`                                                            | First section code, second section code in canonical order |
 | `prepared_anti_conflict`                                                               | Source section code, priority                              |

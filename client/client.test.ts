@@ -158,6 +158,7 @@ test("flat snapshot paths keep natural keys stable across department changes", a
         ]);
         expect(client.scope).toEqual(scope);
         expect(client.inspect({ kind: "term" })).toEqual([]);
+        expect(client.inputs("program")).toEqual([]);
         expect(views[1]).toEqual([]);
         expect(() => client.selectScope(scope)).toThrow("unavailable");
         unsubscribe();
@@ -198,6 +199,19 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
         expect(courses[0].related.find((group) => group.label === "Programs")?.items[0].summary).toContain("Computing major");
         expect(client.inspect({ kind: "courses", terms: ["ross"] })).toHaveLength(0);
         expect(client.workloads()[0].releases).toEqual([{ description: "Chair", credits: 3 }]);
+        expect(client.score()).toBeNull();
+        const groups = client.inputs("conflict_group");
+        expect(groups[0].ref).toEqual({ kind: "conflict_group", key: "Required courses", department: "Computing", program: "Computing major" });
+        expect(client.readInput(groups[0].ref)?.value).toEqual(groups[0].value);
+        const timetableCounts: number[] = [];
+        const stopTimetable = client.watchTimetable(view => timetableCounts.push(view.meetings.length));
+        const courseCounts: number[] = [];
+        const stopInputs = client.watchInputs("course", rows => courseCounts.push(rows.length));
+        const view = client.timetable();
+        expect(view.sections[0].memberships[0].meeting).toBe("CS 2810-01.1");
+        expect(view.meetings[0].placement).toBeNull();
+        view.meetings[0].domain.rooms.push("test");
+        expect(client.timetable().meetings[0].domain.rooms).toEqual([]);
         const faculty = client.inspect({ kind: "faculty", terms: ["ross"] })[0];
         expect(faculty.details.find((item) => item.label === "Availability")?.values).toEqual(["M 09:00–10:00"]);
         expect(faculty.related[0].items[0].summary).toContain("CS 2810-01");
@@ -205,11 +219,20 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
 
         client.selectScope({ level: "department", department: "Science" });
         expect(client.inspect({ kind: "faculty" })).toHaveLength(0);
+        expect(client.inputs("availability")).toEqual([]);
+        expect(client.inputs("section_meeting")).toEqual([]);
+        expect(timetableCounts).toEqual([1, 0]);
+        expect(courseCounts).toEqual([2, 1]);
+        stopTimetable();
+        stopInputs();
         client.selectScope({ level: "program", department: "Computing", program: "Computing major" });
         expect(client.inspect({ kind: "courses" }).map(({ summary }) => summary)).toEqual(["CS 2810 · Systems (Computing)"]);
         client.selectScope({ level: "faculty", faculty: "Ross Example" });
         expect(client.inspect({ kind: "sections" })).toHaveLength(1);
 
+        expect(client.inputs("section_meeting")[0].ref.key).toBe("CS 2810-01.1");
+        expect(timetableCounts).toEqual([1, 0]);
+        expect(courseCounts).toEqual([2, 1]);
         const views: (readonly Inspection[])[] = [];
         const unsubscribe = client.watchInspection({ kind: "courses" }, (rows) => views.push(rows));
         expect(views).toHaveLength(1);
@@ -258,6 +281,15 @@ async function exerciseEdits(): Promise<void> {
     try {
         await editor.editInput({ action: "add", ref: { kind: "building", key: "Smith" }, fields: {} });
         expect((await editor.editInput({ action: "add", ref: room, fields: { capacity: 25 } })).status).toBe("saved");
+        const students = { kind: "student_group", department: "Computing", program: "Computing major", key: "Required courses" } as const;
+        await expect(editor.editInput({action:"add", ref:students, fields:{}})).rejects.toThrow("explicit");
+        await expect(editor.editInput({action:"add", ref:students, fields:{priority:0}})).rejects.toThrow("explicit");
+        await editor.editInput({action:"add", ref:students, fields:{priority:4, headcount:0, requirements:[{courses:["CS 2810","BIOL 1000"]}]}});
+        editor.selectScope({level:"program",department:students.department,program:students.program});
+        expect(editor.inputs("student_group")[0]).toMatchObject({ref:students,value:{priority:4,headcount:0,enabled:true,requirements:[{courses:["BIOL 1000","CS 2810"]}]}});
+        expect(editor.inputs("conflict_group")).toHaveLength(1);
+        editor.selectScope({level:"college"});
+        await editor.editInput({action:"delete",ref:students});
         const saved = editor.summary().root;
         editor.begin();
         await editor.editInput({ action: "edit", ref: course, fields: { title: "Local title" } });
@@ -430,7 +462,12 @@ async function exerciseEdits(): Promise<void> {
         editor.stagePlacement(editor.reviewMove({ section: "CS 2810-02.1", slot: "M0900" }));
         await editor.commit();
         const occupiedRoot = editor.summary().root;
-        const displacement = editor.reviewMove({ section: "CS 2810-03.1", slot: "M0900" });
+        const beforeMove = editor.score()!;
+        expect(beforeMove.violations.some(v => v.priority === 0 && v.meetings.includes("CS 2810-03.1"))).toBe(true);
+        const targets = editor.destinations("CS 2810-03.1");
+        expect(targets).toHaveLength(1);
+        expect(targets[0]).toMatchObject({slot:"M0900",room:null,displaced:["CS 2810-02.1"],broken_matches:[]});
+        const displacement = editor.reviewMove(targets[0]);
         expect(displacement.decision.status).toBe("accepted");
         expect(displacement.edits).toEqual([
             { section: "CS 2810-03.1", slot: "M0900", room: null },
@@ -438,6 +475,11 @@ async function exerciseEdits(): Promise<void> {
         ]);
         expect(editor.summary().root).toBe(occupiedRoot);
         editor.stagePlacement(displacement);
+        expect(editor.draftReports().timetable.meetings.find(m => m.meeting.code === "CS 2810-03.1")?.placement?.slot.name).toBe("M0900");
+        expect(editor.score()!.levels).toEqual(beforeMove.levels.map((v,i) => v + targets[0].score_delta[i]));
+        expect(editor.destinations("CS 2810-02.1")[0].displaced).toEqual(["CS 2810-03.1"]);
+        expect(editor.timetable().meetings.find(row => row.meeting.code === "CS 2810-02.1")?.placement)
+            .toMatchObject({slot: {name:"M0900", days:1, start:540, duration:50}, room:null});
         expect(editor.preview()?.placements).toHaveLength(2);
         const reverse = editor.reviewMove({ section: "CS 2810-02.1", slot: "M0900" });
         expect(reverse.decision.status).toBe("accepted");
@@ -448,6 +490,26 @@ async function exerciseEdits(): Promise<void> {
         expect(editor.preview()?.placements).toHaveLength(2);
 
         expect((await editor.commit()).status).toBe("saved");
+
+        editor.begin();
+        await editor.editInput({ action:"edit", ref:course, fields:{ requested_sections:7, planned:false, faculty_pool:["Ross Example"] } });
+        await editor.editInput({ action:"edit", ref:{kind:"faculty",key:"Ross Example"},fields:{planned:false} });
+        const reports = editor.draftReports();
+        expect(reports.lints.map(l => l.kind)).toContain("course.section_count");
+        expect(reports.lints.map(l => l.kind)).toContain("course.unplanned");
+        expect(reports.lints.map(l => l.kind)).toContain("section.unplanned_faculty");
+        expect(editor.lints().some(l => l.kind === "course.section_count")).toBe(false);
+        expect(editor.reviewDraft()?.status).toBe("accepted");
+        editor.rollback();
+
+        const submit = await editor.reviewPolicy([{kind:"closure", department:"Computing", closed:true, note:"Ready"}]);
+        expect(editor.submissionHistory()).toEqual([]);
+        await editor.applyPolicy(submit);
+        expect(editor.policy()?.closed_departments).toContain("Computing");
+        expect(editor.submissionHistory()).toEqual([expect.objectContaining({department:"Computing",actor:"Admin",closed:true,note:"Ready"})]);
+        await editor.applyPolicy(await editor.reviewPolicy([{kind:"closure",department:"Computing",closed:false}]));
+        expect(editor.submissionHistory().map(e=>e.closed)).toEqual([true,false]);
+        expect(editor.policy()?.closed_departments).toEqual([]);
 
         const stalePolicy = await editor.reviewPolicy([{ kind: "protectedScorePrefix", count: 11 }]);
         const policy = await editor.reviewPolicy([

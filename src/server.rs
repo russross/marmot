@@ -638,7 +638,7 @@ mod tests {
                 ..Default::default()
             }),
             Value::Faculty(Faculty { name: "Ada".into(), department: "Computing".into(), ..Default::default() }),
-            Value::Room(Room { name: "Lab".into(), building: String::new(), capacity: 20 }),
+            Value::Room(Room { name: "Lab".into(), building: String::new(), capacity: 20, departments: vec![] }),
             Value::Slot(Slot { name: "M0900".into(), days: 1, start: 540, duration: 50 }),
             Value::Placement(Placement {}),
         ];

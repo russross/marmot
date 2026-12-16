@@ -115,9 +115,23 @@ College administrators can edit individual [meeting effects](meetings.md). Deleg
 Keep reasons on exceptional memberships and individual pair permissions. Recheck fixed room, days, starts, lengths, blocks and common instructors during preparation for every contained pair. Neither a room waiver alone nor an unrelated availability override qualifies for a delegated contained meeting.
 
 
-Department submission and room allocation (target)
---------------------------------------------------
+Department submission history
+-----------------------------
 
 Record each department submission and administrator reopening in the same transaction as the closure change. Retain department, actor, transition, timestamp and optional note. Reopening removes the closure while preserving any independent restrictions. A retry of the same transaction produces no duplicate entry.
 
-Represent departmental room allocation as a restriction on introducing concrete room options, including options reached through tags. Provide a named delegable override so chairs can use otherwise restricted rooms after the initial scheduling round. Retain separate placement and occupancy checks. Department priority does not change solver scoring. The representation of allocation and its interaction with existing `SpecifyRoom` grants remain open.
+The server records actual department transitions in commit order with the department and account names at the time, server UTC time and optional note. Retain the record across renames and deletions. History is visible to scheduling readers. Preview, rolled-back writes, repeated states and whole-term closures add no entries. Events live independently of the authorization state so the server timestamp does not alter the reviewed policy digest. Department term planning uses CourseOfferingPlan for requested counts, pools and course flags, FacultyProfile for faculty participation and SectionRegistration for historical enrollment.
+
+
+Curriculum authority
+--------------------
+
+Use `CurriculumRule` for program conflict groups, student groups and section anti-conflicts. Only a user acting as college administrator can create, edit or remove a priority-zero boost or anti-conflict. Protect the transitive membership of hard groups in both the old and new graphs. A reduction's unused priority field has no authority implications. Student groups always require a soft priority, including for administrators.
+
+
+Room allocation
+---------------
+
+A room grants equal access to a set of departments. Empty means open to all. Resolve department from the physical meeting's owning registration. This is an additional check when introducing options. A nonadministrator needs ordinary section authority and `SpecifyRoom` on the concrete room. Outside the room's allocation, also require the delegable `OverrideRoomAllocation` on that room. Check the final department and allocation, including direct options, tag expansion and effective room domains transferred between departments. Renames preserve references and previous permissions. Existing choices survive allocation changes.
+
+Use `AllocateRoom` to change a room's department list, including creating or removing a room with a nonempty allocation. Room identity, capacity and building edits use `Room`. Neither allocation nor override grants `PlaceInRoom`, displaces another meeting or changes solver scoring. College administrators can introduce options across departments.

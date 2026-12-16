@@ -1,13 +1,13 @@
 //! Pure scheduling transaction evaluation shared by server and browser.
 use crate::authorization::{Action, GrantBook, record_key};
-use crate::input::SectionBlock;
+use crate::input::{Input, SectionBlock};
 use crate::prepared_input::SolverSnapshot;
 use crate::published::Published;
 use crate::solver::{Schedule, move_section};
 use crate::wire::record::Value;
 use crate::wire::{
-    AuthorizationState, CommitRequest, Leaf, Path, PreferenceKind, PreparedMeeting, ProposedPlacement, Record,
-    ScoreReview, SectionConflict, Snapshot, SolveMetadata,
+    AuthorizationState, CommitRequest, ConflictGroup, Leaf, Path, PreferenceKind, PreparedMeeting, ProposedPlacement,
+    Record, ScoreReview, SectionConflict, Snapshot, SolveMetadata,
 };
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
@@ -107,23 +107,38 @@ pub(crate) struct EvaluatedTransaction {
     pub review: Option<ScoreReview>,
 }
 
+/// Project a draft for reporting. This does not decide edit authority.
+pub fn project_draft(snapshot: &Snapshot, draft: &CommitRequest) -> Result<Snapshot, CommitError> {
+    let (base, _) = snapshot_records(snapshot)?;
+    let transaction = SchedulingTransaction::parse(draft)?;
+    let mut records = apply_changes(&base, &transaction.changes)?;
+    cascade(&mut records, &transaction.renames)?;
+    Ok(prepare(&records, &BTreeSet::new())?.snapshot().clone())
+}
+
+/// Build the same projected state for inspection, destination trials and single moves.
+pub fn placement_state(
+    mut snapshot: Snapshot,
+    draft: Option<&CommitRequest>,
+) -> Result<(Input, Schedule), CommitError> {
+    if let Some(draft) = draft {
+        snapshot = project_draft(&snapshot, draft)?;
+    }
+    let source = SolverSnapshot::decode(snapshot).map_err(|error| invalid(error.to_string()))?;
+    let schedule = source.schedule().map_err(|error| invalid(error.to_string()))?;
+    Ok((source.input, schedule))
+}
+
 /// Suggest the exact writes for a single move on the prospective placement.
 pub fn propose_move(
-    mut snapshot: Snapshot,
+    snapshot: Snapshot,
     draft: Option<&CommitRequest>,
     destination: ProposedPlacement,
 ) -> Result<Vec<ProposedPlacement>, CommitError> {
-    if let Some(draft) = draft {
-        let (base, _) = snapshot_records(&snapshot)?;
-        let transaction = SchedulingTransaction::parse(draft)?;
-        if !transaction.renames.is_empty() {
-            return Err(invalid("review explicit placement edits when the draft renames records"));
-        }
-        let records = apply_changes(&base, &transaction.changes)?;
-        snapshot = prepare(&records, &BTreeSet::new())?.snapshot().clone();
+    if draft.is_some_and(|request| request.changes.iter().any(|edit| edit.rename)) {
+        return Err(invalid("review explicit placement edits when the draft renames records"));
     }
-    let source = SolverSnapshot::decode(snapshot).map_err(|error| invalid(error.to_string()))?;
-    let input = &source.input;
+    let (input, mut schedule) = placement_state(snapshot, draft)?;
     let section = input
         .sections
         .iter()
@@ -153,9 +168,8 @@ pub fn propose_move(
         ),
         None => None,
     };
-    let mut schedule = source.schedule().map_err(|error| invalid(error.to_string()))?;
     let placed: Vec<_> = schedule.placements.iter().map(|placement| placement.time_slot.is_some()).collect();
-    move_section(input, &mut schedule, section, time, &room);
+    move_section(&input, &mut schedule, section, time, &room);
     let mut edits = vec![destination];
     for (index, (was_placed, placement)) in placed.into_iter().zip(&schedule.placements).enumerate() {
         if index != section && was_placed && placement.time_slot.is_none() {
@@ -581,6 +595,7 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
                         replace_selector(target, old, new);
                     }
                 }
+                (Rename::Faculty(old, new), Value::Course(course)) => replace_all(&mut course.faculty_pool, old, new),
                 (Rename::Faculty(old, new), Value::Section(section)) => replace_all(&mut section.faculty, old, new),
                 (Rename::Faculty(old, new), Value::SectionMeeting(link)) => {
                     if let Some(roster) = &mut link.attending_faculty {
@@ -624,6 +639,14 @@ pub(crate) fn cascade(records: &mut Records, renames: &[Rename]) -> Result<Vec<(
                     replace_all(&mut course.prerequisites, old, new);
                     replace_all(&mut course.corequisites, old, new);
                 }
+                (Rename::Course(old, new), Value::StudentGroup(group)) => {
+                    for requirement in &mut group.requirements {
+                        replace_all(&mut requirement.courses, old, new);
+                    }
+                }
+                (Rename::Department(old, new), Value::StudentGroup(item)) => replace(&mut item.department, old, new),
+                (Rename::Program(old, new), Value::StudentGroup(item)) => replace(&mut item.program, old, new),
+                (Rename::Department(old, new), Value::Room(room)) => replace_all(&mut room.departments, old, new),
                 (Rename::Course(old, new), Value::ConflictGroup(group)) => replace_all(&mut group.courses, old, new),
                 (Rename::Course(old, new), Value::AntiConflict(rule)) => replace_all(&mut rule.courses, old, new),
                 (Rename::RoomTag(old, new), Value::Meeting(section)) => replace_all(&mut section.room_tags, old, new),
@@ -736,6 +759,23 @@ fn replace_all(values: &mut [String], old: &str, new: &str) {
 
 pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), CommitError> {
     let value = record.value.as_mut().ok_or_else(|| invalid("missing record value"))?;
+    if let Value::StudentGroup(group) = value {
+        if [&group.department, &group.program, &group.name]
+            .iter()
+            .any(|part| part.trim().is_empty() || part.contains('\0'))
+            || !matches!(group.priority, Some(1..=9))
+        {
+            return Err(invalid("student group requires department, program, name and explicit priority 1–9"));
+        }
+        for requirement in &mut group.requirements {
+            if requirement.courses.is_empty() {
+                return Err(invalid("student requirement must name at least one course"));
+            }
+            requirement.courses.sort();
+            requirement.courses.dedup();
+        }
+        return Ok((record_key(value).unwrap().into_bytes(), record.encode_to_vec()));
+    }
     if let Value::ConflictGroup(group) = value {
         if [&group.department, &group.program, &group.name]
             .iter()
@@ -779,6 +819,7 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
                 return Err(invalid("minimum course credits exceed maximum"));
             }
             for keys in [
+                &mut course.faculty_pool,
                 &mut course.prerequisites,
                 &mut course.corequisites,
                 &mut course.rotations,
@@ -789,7 +830,11 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
             }
             course.code.as_str()
         }
-        Value::Room(room) => room.name.as_str(),
+        Value::Room(room) => {
+            room.departments.sort();
+            room.departments.dedup();
+            room.name.as_str()
+        }
         Value::Slot(slot) => slot.name.as_str(),
         Value::Section(section) => {
             canonicalize_relational_numbers([
@@ -797,6 +842,11 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
                 &mut section.workload_credits,
                 &mut section.contact_hours,
             ])?;
+            match (&section.enrollment_term, section.historical_enrollment) {
+                (None, None) => {}
+                (Some(term), Some(_)) if !term.trim().is_empty() => {}
+                _ => return Err(invalid("historical enrollment requires both a source term and a count")),
+            }
             section.faculty.sort();
             section.faculty.dedup();
             section.code.as_str()
@@ -896,13 +946,14 @@ pub(crate) fn canonical(mut record: Record) -> Result<(Vec<u8>, Vec<u8>), Commit
         }
         Value::Assignment(assignment) => assignment.section.as_str(),
         Value::Placement(_) => "placement",
-        Value::ConflictGroup(_) => unreachable!("handled above"),
+        Value::StudentGroup(_) | Value::ConflictGroup(_) => unreachable!("handled above"),
         Value::PreparedMeeting(_)
         | Value::SectionConflict(_)
         | Value::Diagnostic(_)
         | Value::PlacementScore(_)
         | Value::SolveMetadata(_)
         | Value::PreferenceReport(_)
+        | Value::SubmissionHistory(_)
         | Value::Authorization(_) => {
             return Err(invalid("cannot write prepared records"));
         }
@@ -977,6 +1028,11 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                 {
                     return Err(invalid(format!("room {} refers to unknown building {}", room.name, room.building)));
                 }
+                for department in &room.departments {
+                    if !records.contains_key(format!("department/{department}").as_bytes()) {
+                        return Err(invalid(format!("unknown department {department} for room {}", room.name)));
+                    }
+                }
                 rooms.insert(room.name.as_str());
             }
             Value::Slot(slot) => {
@@ -1010,6 +1066,11 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
                         "unknown department {} for course {}",
                         course.department, course.code
                     )));
+                }
+                for name in &course.faculty_pool {
+                    if !records.contains_key(format!("faculty/{name}").as_bytes()) {
+                        return Err(invalid(format!("unknown faculty member {name} in pool for {}", course.code)));
+                    }
                 }
                 for target in course.prerequisites.iter().chain(&course.corequisites) {
                     if !records.contains_key(format!("course/{target}").as_bytes()) {
@@ -1145,6 +1206,20 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
     let mut anti_conflicts = BTreeMap::<(&str, u32), BTreeSet<&str>>::new();
     for value in &values {
         match value {
+            Value::StudentGroup(group) => {
+                let program = records
+                    .get(format!("program/{}", group.program).as_bytes())
+                    .map(|bytes| decode(bytes))
+                    .transpose()?;
+                if !matches!(program,Some(Value::Program(p)) if p.department == group.department) {
+                    return Err(invalid(format!("invalid program {} for student group {}", group.program, group.name)));
+                }
+                for course in group.requirements.iter().flat_map(|r| &r.courses) {
+                    if !records.contains_key(format!("course/{course}").as_bytes()) {
+                        return Err(invalid(format!("unknown course {course} in student group {}", group.name)));
+                    }
+                }
+            }
             Value::ConflictGroup(group) => {
                 let program = records
                     .get(format!("program/{}", group.program).as_bytes())
@@ -1205,6 +1280,7 @@ pub(crate) fn prepare(records: &Records, changed_assignments: &BTreeSet<&str>) -
             | Value::PlacementScore(_)
             | Value::SolveMetadata(_)
             | Value::PreferenceReport(_)
+            | Value::SubmissionHistory(_)
             | Value::Authorization(_) => {
                 return Err(invalid("unexpected stored prepared record"));
             }
@@ -1674,9 +1750,17 @@ pub(crate) fn explain_coverage(records: &Records, report: &mut crate::wire::Cove
     let values = records
         .iter()
         .filter(|(key, _)| {
-            [b"section/".as_slice(), b"meeting/", b"section_meeting/", b"faculty/", b"course/", b"conflict_group/"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix))
+            [
+                b"section/".as_slice(),
+                b"meeting/",
+                b"section_meeting/",
+                b"faculty/",
+                b"course/",
+                b"conflict_group/",
+                b"student_group/",
+            ]
+            .iter()
+            .any(|prefix| key.starts_with(prefix))
         })
         .map(|(_, bytes)| decode(bytes))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1710,8 +1794,6 @@ fn collect_conflicts<'a>(
     meetings: &Meetings<'a>,
     mut reasons: Option<&mut Reasons>,
 ) -> Result<PreparedConflicts<'a>, CommitError> {
-    use crate::wire::ConflictGroup;
-
     let groups: BTreeMap<GroupKey<'_>, &ConflictGroup> = values
         .iter()
         .filter_map(|value| {
@@ -1719,13 +1801,45 @@ fn collect_conflicts<'a>(
             Some(((group.department.as_str(), group.program.as_str(), group.name.as_str()), group))
         })
         .collect();
+    // Keep generated rules out of the authored include namespace, even on name collisions.
+    let mut projected = Vec::new();
+    for value in values {
+        let Value::StudentGroup(group) = value else { continue };
+        if !group.enabled {
+            continue;
+        }
+        let priority = group
+            .priority
+            .filter(|p| (1..=9).contains(p))
+            .ok_or_else(|| invalid("student group requires a priority from 1 through 9"))?;
+        let clique = ConflictGroup {
+            department: group.department.clone(),
+            program: group.program.clone(),
+            name: group.name.clone(),
+            priority,
+            courses: group.requirements.iter().flat_map(|r| r.courses.iter().cloned()).collect(),
+            ..Default::default()
+        };
+        for requirement in &group.requirements {
+            if requirement.courses.len() > 1 {
+                projected.push(ConflictGroup {
+                    department: group.department.clone(),
+                    program: group.program.clone(),
+                    courses: requirement.courses.clone(),
+                    reduction: Some(10),
+                    ..Default::default()
+                });
+            }
+        }
+        projected.push(clique);
+    }
     let mut hard_groups = BTreeMap::<_, Vec<_>>::new();
     let mut per_program = BTreeMap::<_, (Option<u32>, u32)>::new();
-    for group in groups.values() {
+    for group in groups.values().copied().chain(&projected) {
         let mut courses = BTreeSet::new();
         let mut explicit = BTreeSet::new();
         let mut visited = BTreeSet::new();
-        let mut pending = vec![*group];
+        let mut pending = vec![group];
 
         // Includes contribute membership only. The outer group's own
         // action and priority apply to every imported member.
@@ -1761,7 +1875,7 @@ fn collect_conflicts<'a>(
                     continue;
                 }
                 if reasons.is_some() && group.priority == 0 && group.reduction.is_none() {
-                    hard_groups.entry((first.code.as_str(), second.code.as_str())).or_default().push(*group);
+                    hard_groups.entry((first.code.as_str(), second.code.as_str())).or_default().push(group);
                 }
                 let (boost, reduction) = per_program
                     .entry((&group.department, &group.program, first.code.as_str(), second.code.as_str()))
@@ -1961,7 +2075,10 @@ fn ordered_pair<'a>(a: &'a str, b: &'a str) -> SectionPair<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{ConflictGroup, Course, FacultyEffect, FacultyOverlap, Meeting, Section, SectionMeeting};
+    use crate::wire::{
+        ConflictGroup, Course, FacultyEffect, FacultyOverlap, Meeting, Section, SectionMeeting, StudentGroup,
+        StudentRequirement,
+    };
 
     fn owned(code: &str) -> [Value; 2] {
         [
@@ -2056,6 +2173,58 @@ mod tests {
         let Value::Meeting(m) = &mut values[3] else { panic!() };
         m.overlaps.push(FacultyOverlap { faculty: "Ada".into(), other: "A.1".into(), reason: "duplicate".into() });
         assert!(Meetings::new(&values, &sections, &faculty).is_err());
+    }
+
+    #[test]
+    fn student_choices_reduce_only_their_program_and_require_soft_priority() {
+        let sections = BTreeMap::from(
+            ["A-01", "B-01", "C-01"]
+                .map(|code| (code, Section { code: code.into(), course: code[..1].into(), ..Default::default() })),
+        );
+        let mut group = StudentGroup {
+            name: "Core".into(),
+            department: "D".into(),
+            program: "P".into(),
+            enabled: true,
+            requirements: vec![
+                StudentRequirement { courses: vec!["A".into(), "B".into()] },
+                StudentRequirement { courses: vec!["C".into()] },
+            ],
+            ..Default::default()
+        };
+        for priority in [None, Some(0), Some(10)] {
+            group.priority = priority;
+            assert!(canonical(Record { value: Some(Value::StudentGroup(group.clone())) }).is_err());
+        }
+        group.priority = Some(3);
+        let conflicts = |group: StudentGroup, program: &str, priority| {
+            let mut values = vec![
+                Value::StudentGroup(group),
+                Value::ConflictGroup(ConflictGroup {
+                    name: "Core".into(),
+                    department: "D".into(),
+                    program: program.into(),
+                    priority,
+                    courses: vec!["A".into(), "B".into()],
+                    ..Default::default()
+                }),
+            ];
+            for code in ["A-01.1", "B-01.1", "C-01.1"] {
+                values.extend(owned(code));
+            }
+            let meetings = Meetings::new(&values, &sections, &BTreeSet::new()).unwrap();
+            prepare_conflicts(&values, &sections, &meetings)
+                .unwrap()
+                .0
+                .into_iter()
+                .map(|((a, b), p)| (format!("{a}/{b}"), p))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(conflicts(group.clone(), "P", 2), vec![("A-01.1/C-01.1".into(), 3), ("B-01.1/C-01.1".into(), 3)]);
+        assert_eq!(conflicts(group.clone(), "Q", 2)[0], ("A-01.1/B-01.1".into(), 2));
+        assert_eq!(conflicts(group.clone(), "P", 0)[0], ("A-01.1/B-01.1".into(), 0));
+        group.enabled = false;
+        assert_eq!(conflicts(group, "P", 2), vec![("A-01.1/B-01.1".into(), 2)]);
     }
 
     #[test]

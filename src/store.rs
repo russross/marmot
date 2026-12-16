@@ -15,6 +15,7 @@ pub(crate) mod catalog;
 mod curriculum;
 pub(crate) mod facilities;
 mod meetings;
+mod migrations;
 pub(crate) mod organization;
 mod placement;
 pub mod policies;
@@ -50,6 +51,7 @@ impl Store {
             {
                 return Err(CommitError::Invalid("serialized scheduling schema is unsupported".into()));
             }
+            migrations::apply(db)?;
             db.execute(
                 "CREATE TABLE IF NOT EXISTS receipts (
                     operation BLOB PRIMARY KEY, request BLOB NOT NULL, root BLOB NOT NULL,
@@ -451,7 +453,7 @@ mod tests {
         );
         let create_building = |name: &str| {
             let (key, value) = crate::transactions::canonical(Record {
-                value: Some(Value::Building(crate::wire::Building { name: name.into() })),
+                value: Some(Value::Building(crate::wire::Building { name: name.into(), display_name: None })),
             })
             .unwrap();
             Change { key, before: None, after: Some(value) }

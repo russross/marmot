@@ -45,9 +45,33 @@ function checkOfferings(data: Dataset, emit: Emit) {
     const sections = data.values("section");
     const courses = data.values("course");
     const season = data.values("term")[0]?.name.split(" ")[0].toLowerCase();
-    const offered = new Set(sections.map(s => s.course));
+    const byCourse = new Map<string, Records["section"][]>();
+    const excluded = new Set(data.values("faculty").filter(f => f.planned === false).map(f => f.name));
+    for (const s of sections) {
+        const rows = byCourse.get(s.course) ?? [];
+        rows.push(s);
+        byCourse.set(s.course, rows);
+        for (const name of s.faculty) {
+            if (excluded.has(name))
+                emit("section.unplanned_faculty", 55, section(s.code), `${name} teaches ${s.code} despite being excluded from the plan.`, [ref("faculty", name)], name);
+        }
+    }
     for (const course of courses) {
-        if (!offered.has(course.code) && course.rotations.some(r => r.toLowerCase() === season)) {
+        const rows = byCourse.get(course.code) ?? [];
+        const subject = ref("course", course.code);
+        const count = rows.length;
+        if (course.requested_sections != null && count !== course.requested_sections)
+            emit("course.section_count", 50, subject, `${course.code} has ${count} listings against ${course.requested_sections} requested.`, rows.map(s => section(s.code)));
+        if (course.planned === false && count)
+            emit("course.unplanned", 50, subject, `${course.code} has listings despite being excluded from the plan.`, rows.map(s => section(s.code)));
+        if (course.faculty_pool.length) {
+            for (const s of rows) {
+                const outside = s.faculty.filter(name => !course.faculty_pool.includes(name));
+                if (outside.length) emit("section.outside_pool", 45, section(s.code),
+                    `${s.code} has instructors outside the planned pool: ${outside.join(", ")}.`, [subject, ...outside.map(name => ref("faculty", name))]);
+            }
+        }
+        if (!count && (course.planned === true || course.rotations.some(r => r.toLowerCase() === season))) {
             emit("course.missing_offering", 50, ref("course", course.code), `${course.code} has no ${season} section.`);
         }
     }

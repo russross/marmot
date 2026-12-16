@@ -2,12 +2,13 @@ import type { PolicyChange, PolicyReview, PolicyScope, Session } from "./index";
 import { groups, integer, requireEnd } from "./repl-edits";
 
 export const adminHelp = {
+    submissions: "submissions · Show department closures, term closure and submission history.",
     whoami: "whoami · Show the signed-in account, role and connection.",
     allows: "allows ACTION RESOURCE · Check current authority on a resource key.",
     password: "password set ACCOUNT FILE | password clear ACCOUNT · Stage one password change.",
     policy: `policy CHANGE [-- CHANGE ...] · Review and stage a policy transaction.
   access NAME DEPARTMENT ACCOUNT chair|peerEdits|ownPreferences on|off
-  close|open [DEPARTMENT] · Omit the department for the whole term.
+  close|open [DEPARTMENT [NOTE]] · Omit the department for the whole term.
   admin ACCOUNT on|off [create]
   protect COUNT [placement-only]
   grant NAME GRANTEE ACTION SCOPE [delegable] [parent=NAME]
@@ -31,7 +32,7 @@ function change(args: string[]): PolicyChange {
             }
             break;
         case "close": case "open":
-            if (!b) return { kind: "closure", department: a, closed: kind === "close" };
+            if (!c) return { kind: "closure", department: a, closed: kind === "close", note: b };
             break;
         case "admin":
             if (b && !d && (!c || (b === "on" && c === "create"))) {
@@ -82,6 +83,12 @@ export class Administration {
 
     async run(command: string, args: string[]): Promise<boolean> {
         const session = this.session;
+        if (command === "submissions") {
+            requireEnd(args);
+            const policy = session.policy();
+            console.log(JSON.stringify({ closed: policy?.closed_departments, term: policy?.term_closed, history: session.submissionHistory() }, null, 2));
+            return true;
+        }
         if (command === "whoami") {
             requireEnd(args);
             console.log(session.account ?? "Anonymous", session.actingRole ?? "", session.connection.phase);

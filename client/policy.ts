@@ -8,7 +8,7 @@ export type PolicyScope =
 export type PolicyChange =
     | { readonly kind: "departmentAccess"; readonly name: string; readonly department: string; readonly account: string;
         readonly access: "chair" | "peerEdits" | "ownPreferences"; readonly enabled: boolean }
-    | { readonly kind: "closure"; readonly department?: string; readonly closed: boolean }
+    | { readonly kind: "closure"; readonly department?: string; readonly closed: boolean; readonly note?: string }
     | { readonly kind: "collegeRole"; readonly account: string; readonly granted: boolean; readonly createAccount?: boolean }
     | { readonly kind: "protectedScorePrefix"; readonly count: number; readonly placementOnly?: boolean }
     | { readonly kind: "issueGrant"; readonly name: string; readonly grantee: string; readonly action: string;
@@ -17,6 +17,14 @@ export type PolicyChange =
     | { readonly kind: "imposeRestriction"; readonly name: string; readonly actor: string; readonly action: string;
         readonly scope: PolicyScope }
     | { readonly kind: "removeRestriction"; readonly name: string };
+
+export interface SubmissionEvent {
+    readonly department: string;
+    readonly actor: string;
+    readonly at: string;
+    readonly closed: boolean;
+    readonly note: string | null;
+}
 
 export interface PolicyState {
     readonly college_administrators: readonly string[];
@@ -63,7 +71,7 @@ export function encodePolicyChanges(changes: readonly PolicyChange[]): string {
                     kind: access[edit.access], enabled: edit.enabled } };
                 break;
             case "closure":
-                change = { set_closure: { department: edit.department, closed: edit.closed } };
+                change = { set_closure: { department: edit.department, closed: edit.closed, note: edit.note } };
                 break;
             case "collegeRole":
                 change = { set_college_role: { account: edit.account, granted: edit.granted, create_account: edit.createAccount ?? false } };

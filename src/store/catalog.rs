@@ -17,8 +17,15 @@ CREATE TABLE IF NOT EXISTS course (
     minimum_contact_hours REAL CHECK(minimum_contact_hours >= 0), maximum_contact_hours REAL CHECK(maximum_contact_hours >= 0),
     schedule_type TEXT, enrollment_classification TEXT, delivery_method TEXT,
     required_course INTEGER CHECK(required_course IN (0, 1)), rotation_hiatus INTEGER CHECK(rotation_hiatus IN (0, 1)),
+    planned INTEGER CHECK(planned IN (0,1)),
+    requested_sections INTEGER CHECK(requested_sections BETWEEN 0 AND 4294967295),
     CHECK(minimum_contact_hours <= maximum_contact_hours),
     CHECK(minimum_credits <= maximum_credits)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS course_faculty_pool (
+    course TEXT NOT NULL REFERENCES course(code) ON UPDATE CASCADE ON DELETE CASCADE,
+    faculty TEXT NOT NULL REFERENCES faculty(name) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    PRIMARY KEY(course, faculty)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS course_requisite (
     course TEXT NOT NULL REFERENCES course(code) ON UPDATE CASCADE ON DELETE CASCADE,
@@ -44,13 +51,14 @@ pub(super) fn handles(key: &[u8]) -> bool {
 
 pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitError> {
     let mut courses = db.prepare(
-        "SELECT code, department, title, section_count_override, minimum_credits, maximum_credits, short_title, description, workload_credits, minimum_contact_hours, maximum_contact_hours, schedule_type, enrollment_classification, delivery_method, required_course, rotation_hiatus FROM course",
+        "SELECT code, department, title, section_count_override, minimum_credits, maximum_credits, short_title, description, workload_credits, minimum_contact_hours, maximum_contact_hours, schedule_type, enrollment_classification, delivery_method, required_course, rotation_hiatus, planned, requested_sections FROM course",
     )?;
     let mut requisites = db.prepare(
         "SELECT requisite, is_corequisite FROM course_requisite WHERE course = ?1 ORDER BY is_corequisite, requisite",
     )?;
     let mut rotations = db.prepare("SELECT rotation FROM course_rotation WHERE course = ?1 ORDER BY rotation")?;
     let mut details = db.prepare("SELECT detail FROM course_rotation_detail WHERE course = ?1 ORDER BY detail")?;
+    let mut pool = db.prepare("SELECT faculty FROM course_faculty_pool WHERE course=? ORDER BY faculty")?;
     while courses.next()? == State::Row {
         let mut course = Course {
             code: courses.read(0)?,
@@ -68,9 +76,16 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
             enrollment_classification: courses.read(12)?,
             delivery_method: courses.read(13)?,
             required_course: courses.read::<Option<i64>, _>(14)?.map(|flag| flag != 0),
+            planned: courses.read::<Option<i64>, _>(16)?.map(|flag| flag != 0),
+            requested_sections: courses.read::<Option<i64>, _>(17)?.map(|n| n as u32),
             rotation_hiatus: courses.read::<Option<i64>, _>(15)?.map(|flag| flag != 0),
             ..Default::default()
         };
+        pool.reset()?;
+        pool.bind((1, course.code.as_str()))?;
+        while pool.next()? == State::Row {
+            course.faculty_pool.push(pool.read(0)?);
+        }
         requisites.reset()?;
         requisites.bind((1, course.code.as_str()))?;
         while requisites.next()? == State::Row {
@@ -129,14 +144,15 @@ pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
 fn save_course(db: &Connection, course: Course) -> Result<(), CommitError> {
     let code = course.code.as_str();
     let mut statement = db.prepare(
-        "INSERT INTO course VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+        "INSERT INTO course VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(code) DO UPDATE SET department = excluded.department, title = excluded.title,
          section_count_override = excluded.section_count_override, minimum_credits = excluded.minimum_credits,
          maximum_credits = excluded.maximum_credits,
          short_title = excluded.short_title, description = excluded.description, workload_credits = excluded.workload_credits,
          minimum_contact_hours = excluded.minimum_contact_hours, maximum_contact_hours = excluded.maximum_contact_hours,
          schedule_type = excluded.schedule_type, enrollment_classification = excluded.enrollment_classification,
-         delivery_method = excluded.delivery_method, required_course = excluded.required_course, rotation_hiatus = excluded.rotation_hiatus",
+         delivery_method = excluded.delivery_method, required_course = excluded.required_course, rotation_hiatus = excluded.rotation_hiatus,
+         planned = excluded.planned, requested_sections = excluded.requested_sections",
     )?;
     statement.bind((1, code))?;
     statement.bind((2, course.department.as_str()))?;
@@ -154,7 +170,17 @@ fn save_course(db: &Connection, course: Course) -> Result<(), CommitError> {
     statement.bind((14, course.delivery_method.as_deref()))?;
     statement.bind((15, course.required_course.map(i64::from)))?;
     statement.bind((16, course.rotation_hiatus.map(i64::from)))?;
+    statement.bind((17, course.planned.map(i64::from)))?;
+    statement.bind((18, course.requested_sections.map(i64::from)))?;
     statement.next()?;
+    execute_key(db, "DELETE FROM course_faculty_pool WHERE course=?1", code)?;
+    let mut pool = db.prepare("INSERT INTO course_faculty_pool VALUES (?1, ?2)")?;
+    for faculty in course.faculty_pool {
+        pool.reset()?;
+        pool.bind((1, code))?;
+        pool.bind((2, faculty.as_str()))?;
+        pool.next()?;
+    }
     execute_key(db, "DELETE FROM course_requisite WHERE course = ?1", code)?;
     let mut requisite = db.prepare("INSERT INTO course_requisite VALUES (?1, ?2, ?3)")?;
     for (is_corequisite, names) in [(0i64, course.prerequisites), (1, course.corequisites)] {
@@ -210,7 +236,7 @@ mod tests {
         db.execute("PRAGMA foreign_keys = ON").unwrap();
         db.execute(organization::SCHEMA).unwrap();
         db.execute(SCHEMA).unwrap();
-        db.execute("INSERT INTO department VALUES ('Computing'); BEGIN").unwrap();
+        db.execute("INSERT INTO department VALUES ('Computing'); INSERT INTO faculty(name,department) VALUES ('Ada','Computing'); BEGIN").unwrap();
         let mut course = Course {
             code: "CS 2000".into(),
             department: "Computing".into(),
@@ -232,6 +258,9 @@ mod tests {
             required_course: Some(false),
             rotation_details: vec!["fall_odd".into()],
             rotation_hiatus: Some(false),
+            requested_sections: Some(0),
+            planned: Some(true),
+            faculty_pool: vec!["Ada".into()],
         };
         for value in [
             Value::Course(course.clone()),

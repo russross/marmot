@@ -8,8 +8,16 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
     let mut actions = Vec::new();
     match (before, after) {
         (Some(a), Some(b)) if a == b => {}
+        (Some(Value::Room(a)), Some(Value::Room(b))) => {
+            if (&a.name, &a.building, a.capacity) != (&b.name, &b.building, b.capacity) {
+                actions.push(Room);
+            }
+            if a.departments != b.departments {
+                actions.push(AllocateRoom);
+            }
+        }
         (Some(Value::Faculty(a)), Some(Value::Faculty(b))) => {
-            if a.phone != b.phone {
+            if a.phone != b.phone || a.planned != b.planned {
                 actions.push(FacultyProfile);
             }
             if (&a.name, &a.employee_number, &a.first_name, &a.middle_initial, &a.last_name, &a.position)
@@ -36,8 +44,10 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             }
         }
         (Some(Value::Section(a)), Some(Value::Section(b))) => {
-            if (&a.code, &a.course, &a.department, a.seats_capacity, a.waitlist_capacity, &a.campus)
-                != (&b.code, &b.course, &b.department, b.seats_capacity, b.waitlist_capacity, &b.campus)
+            if a.enrollment_term != b.enrollment_term
+                || a.historical_enrollment != b.historical_enrollment
+                || (&a.code, &a.course, &a.department, a.seats_capacity, a.waitlist_capacity, &a.campus)
+                    != (&b.code, &b.course, &b.department, b.seats_capacity, b.waitlist_capacity, &b.campus)
             {
                 actions.push(SectionRegistration);
             }
@@ -129,8 +139,11 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             if a.department != b.department {
                 actions.push(CourseOwnership);
             }
-            if (a.section_count_override, &a.rotations, &a.rotation_details, a.rotation_hiatus)
-                != (b.section_count_override, &b.rotations, &b.rotation_details, b.rotation_hiatus)
+            if a.planned != b.planned
+                || a.requested_sections != b.requested_sections
+                || a.faculty_pool != b.faculty_pool
+                || (a.section_count_override, &a.rotations, &a.rotation_details, a.rotation_hiatus)
+                    != (b.section_count_override, &b.rotations, &b.rotation_details, b.rotation_hiatus)
             {
                 actions.push(CourseOfferingPlan);
             }
@@ -153,6 +166,7 @@ fn facets(value: &Value) -> &'static [Action] {
         Value::Department(_) => &[Department],
         Value::Program(_) => &[ProgramProfile],
         Value::Building(_) => &[Building],
+        Value::Room(room) if !room.departments.is_empty() => &[Room, AllocateRoom],
         Value::Room(_) => &[Room],
         Value::Slot(_) => &[Slot],
         Value::RoomTag(_) => &[RoomGroup],
@@ -164,7 +178,7 @@ fn facets(value: &Value) -> &'static [Action] {
         Value::Meeting(_) => &[SectionRoomOptions, SectionTimeOptions, SectionDelivery, SectionRoster, SectionListings],
         Value::SectionMeeting(_) => &[SectionRoster, SectionDelivery, SectionListings],
         Value::Section(_) => &[SectionRegistration, SectionDelivery, SectionRoster, SectionListings],
-        Value::ConflictGroup(_) | Value::AntiConflict(_) => &[CurriculumRule],
+        Value::ConflictGroup(_) | Value::StudentGroup(_) | Value::AntiConflict(_) => &[CurriculumRule],
         Value::Assignment(_) | Value::Placement(_) => &[Placement],
         Value::PreparedMeeting(_)
         | Value::SectionConflict(_)
@@ -172,6 +186,7 @@ fn facets(value: &Value) -> &'static [Action] {
         | Value::PlacementScore(_)
         | Value::SolveMetadata(_)
         | Value::PreferenceReport(_)
+        | Value::SubmissionHistory(_)
         | Value::Authorization(_) => &[],
     }
 }

@@ -3,6 +3,8 @@ Fall 2027 scheduling decisions
 
 **Seed preparation complete.** The December 12, 2026 seed is frozen for department review. Chairs will review the remaining exceptions case by case. See the [project roadmap](../TODO.md) for project-wide work. The seed is the final Fall 2026 university schedule carried forward as the Fall 2027 pre-draft. The importer filters to the college's prefixes and excludes administrative and off-site listings according to the current suffix rules. See [the import notes](README.md) for sources, commands, and override formats.
 
+The importer captures Fall 2026 enrollment for all 585 retained listings, including 39 zeros. The report was generated after waitlists resolved, so its zeros cannot measure unmet demand. The December 15 development rebuild uses these counts. No department room restrictions or student groups were inferred from historical scheduling.
+
 Regenerate the review from the repository root with the current working tree.
 
     data/seed-server --dry-run > /tmp/fall2027-plan.json

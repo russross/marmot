@@ -1,20 +1,24 @@
+import version from "./release.json";
 import type { FacultyWorkload, Lint } from "./lints";
 export type { FacultyWorkload, Lint, LintRef } from "./lints";
 import init, { Cache, bind_policy_review, decode_policy_review, decode_root, decode_identity, decode_session, decode_solve_id, decode_solve_status, decode_worker_directory, encode_solve_id, encode_commit, encode_login, encode_set_password } from "./generated/marmot_browser.js";
-import { Dataset, type Delta } from "./records";
-import { InspectionIndex, type Inspection, type Query, type Scope } from "./inspection";
+import { Dataset, type Delta, type Records } from "./records";
+import { InspectionIndex, type Inspection, type InputRow, type Timetable, type Query, type Scope } from "./inspection";
 import { Draft, type DraftEntry, type DraftPreview, type PlacementDraftEntry, type PlacementEdit, type WriteResult } from "./draft";
-import { identity, refOf, sameInput, type InputRef, type InputValue, type InputWrite } from "./inputs";
-import { encodePolicyChanges, type PolicyChange, type PolicyReview, type PolicyState } from "./policy";
+import { identity, refOf, sameInput, type InputKind, type InputRef, type InputValue, type InputWrite } from "./inputs";
+import { encodePolicyChanges, type PolicyChange, type PolicyReview, type PolicyState, type SubmissionEvent } from "./policy";
 import { type LoginStorage, RpcError, Transport } from "./transport";
 
-export type { PolicyChange, PolicyReview, PolicyScope, PolicyState } from "./policy";
+export type { PolicyChange, PolicyReview, PolicyScope, PolicyState, SubmissionEvent } from "./policy";
 export { sectionDetails, addSection, addMeeting, shareMeeting, supplementalInstruction, concurrentTeaching, containedMeeting } from "./section";
 export { inputKinds, inputLabel } from "./inputs";
 export type { InputKind, InputPatch, InputRef, InputValue, InputWrite } from "./inputs";
 export type { DraftEntry, DraftPreview, PlacementDraftEntry, PlacementEdit, WriteResult } from "./draft";
 export { kinds, scopeLabel } from "./inspection";
-export type { Detail, Inspection, Item, Kind, Query, Scope } from "./inspection";
+export type { Detail, InputRow, Timetable, TimetableMeeting, TimetableSection, Inspection, Item, Kind, Query, Scope } from "./inspection";
+
+export const release = version.release;
+export type Calendar = Records["term"];
 
 export interface Summary {
     readonly term: string | null;
@@ -74,6 +78,30 @@ export type CommitPreview =
     | { readonly status: "protected-score"; readonly priority: number; readonly before: number; readonly after: number }
     | { readonly status: "conflict"; readonly keys: readonly string[] }
     | { readonly status: "invalid"; readonly message: string };
+
+export interface Destination {
+    readonly section: string;
+    readonly slot: string;
+    readonly room: string | null;
+    readonly displaced: readonly string[];
+    readonly broken_matches: readonly string[];
+    readonly score_delta: readonly number[];
+}
+
+export interface DraftReports {
+    readonly timetable: Timetable;
+    readonly workloads: readonly FacultyWorkload[];
+    readonly lints: readonly Lint[];
+}
+
+export interface ScoreReport {
+    readonly levels: readonly number[];
+    readonly violations: readonly {
+        readonly priority: number;
+        readonly message: string;
+        readonly meetings: readonly string[];
+    }[];
+}
 
 export interface PlacementReview {
     readonly root: string;
@@ -167,12 +195,19 @@ export interface Session {
     summary(): Summary;
     scopes(): readonly Scope[];
     selectScope(scope: Scope): void;
+    inputs<K extends InputKind>(kind: K): readonly InputRow<K>[];
+    watchInputs<K extends InputKind>(kind: K, listener: (rows: readonly InputRow<K>[]) => void): Unsubscribe;
+    timetable(): Timetable;
+    watchTimetable(listener: (view: Timetable) => void): Unsubscribe;
     workloads(): readonly FacultyWorkload[];
     lints(): readonly Lint[];
     watchLints(listener: (rows: readonly Lint[]) => void): Unsubscribe;
     inspect(query: Query): readonly Inspection[];
     watchInspection(query: Query, listener: (rows: readonly Inspection[]) => void): Unsubscribe;
     subscribe(listener: (event: SessionEvent) => void): Unsubscribe;
+    calendar(): Calendar | null;
+    policy(): PolicyState | null;
+    submissionHistory(): readonly SubmissionEvent[];
     allowsAction(action: string, resourceKey: string): boolean;
     readInput(ref: InputRef): InputValue | undefined;
     editInput(write: InputWrite): Promise<WriteResult>;
@@ -180,6 +215,9 @@ export interface Session {
     begin(): void;
     preview(): DraftPreview | null;
     reviewDraft(): CommitPreview | null;
+    draftReports(): DraftReports;
+    destinations(meeting: string): readonly Destination[];
+    score(): ScoreReport | null;
     reviewMove(edit: PlacementEdit): PlacementReview;
     reviewPlacement(edits: readonly PlacementEdit[], initialize?: boolean, options?: { readonly forSolve?: boolean }): PlacementReview;
     stagePlacement(review: PlacementReview): void;
@@ -275,6 +313,12 @@ class ClientSession implements Session {
     get account(): string | null { return this.actor ?? null; }
     get actingRole() { return this.identity?.actingRole; }
 
+    calendar(): Calendar | null { return structuredClone(this.data.values("term")[0] ?? null); }
+    policy(): PolicyState | null { return structuredClone(this.data.values("authorization")[0] ?? null); }
+    submissionHistory(): readonly SubmissionEvent[] {
+        return structuredClone(this.data.values("submission_history")[0]?.events ?? []);
+    }
+
     allowsAction(action: string, resourceKey: string): boolean {
         return this.actor !== undefined && !this.abort.signal.aborted &&
             this.cache.allows_action(this.actor, this.identity?.actingRole === "college-admin", action, resourceKey);
@@ -308,6 +352,18 @@ class ClientSession implements Session {
         this.selected = matches;
         this.emit({ type: "scope", scope: this.scope });
         this.publishViews();
+    }
+
+    inputs<K extends InputKind>(kind: K): InputRow<K>[] { return this.index.inputs(this.selected, kind); }
+
+    watchInputs<K extends InputKind>(kind: K, listener: (rows: readonly InputRow<K>[]) => void): Unsubscribe {
+        return this.watchRows(() => this.inputs(kind), listener);
+    }
+
+    timetable(): Timetable { return this.index.timetable(this.selected); }
+
+    watchTimetable(listener: (view: Timetable) => void): Unsubscribe {
+        return this.watchRows(() => this.timetable(), listener);
     }
 
     workloads(): FacultyWorkload[] { return this.index.workloads(this.selected); }
@@ -424,11 +480,38 @@ class ClientSession implements Session {
         return link?.kind === "section_meeting" ? link.value.meeting : key;
     }
 
-    reviewMove(edit: PlacementEdit): PlacementReview {
+    private placementDraft(): Uint8Array | undefined {
         this.abort.signal.throwIfAborted();
         this.draft?.requireOpen();
-        const draft = this.draft && !this.draft.empty
+        return this.draft && !this.draft.empty
             ? encode_commit(this.draft.term, new Uint8Array([1]), this.draft.changes()) : undefined;
+    }
+
+    draftReports(): DraftReports {
+        const draft = this.placementDraft();
+        let index = this.index;
+        if (draft) {
+            const data = new Dataset();
+            data.apply(JSON.parse(this.cache.draft_entries(draft)) as Delta[]);
+            index = new InspectionIndex(data);
+        }
+        return { timetable: index.timetable(this.selected), workloads: index.workloads(this.selected), lints: index.lints(this.selected) };
+    }
+
+    destinations(meeting: string): Destination[] {
+        if (this.preview()?.entries.some(e => e.destination)) throw new Error("Finish renames before exploring destinations.");
+        const draft = this.placementDraft();
+        return JSON.parse(this.cache.destinations(this.activity(meeting), draft)) as Destination[];
+    }
+
+    score(): ScoreReport | null {
+        const draft = this.placementDraft();
+        if (!this.data.values("placement").length && !this.preview()?.initializesPlacement) return null;
+        return JSON.parse(this.cache.score_report(draft)) as ScoreReport;
+    }
+
+    reviewMove(edit: PlacementEdit): PlacementReview {
+        const draft = this.placementDraft();
         let edits: readonly PlacementEdit[];
         try {
             edits = JSON.parse(this.cache.propose_move(this.activity(edit.section), edit.slot ?? undefined, edit.room ?? undefined, draft)) as readonly PlacementEdit[];

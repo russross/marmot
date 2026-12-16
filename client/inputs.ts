@@ -2,16 +2,16 @@ import type { Records } from "./records";
 
 export const inputKinds = [
     "department", "program", "building", "room", "slot", "room_tag", "slot_tag",
-    "course", "section", "meeting", "section_meeting", "faculty", "availability", "preferences", "conflict_group", "anti_conflict",
+    "course", "section", "meeting", "section_meeting", "faculty", "availability", "preferences", "student_group", "conflict_group", "anti_conflict",
 ] as const;
 export type InputKind = typeof inputKinds[number];
 export type InputRef<K extends InputKind = InputKind> = { [T in K]: {
     readonly kind: T;
     readonly key: string;
-} & (T extends "conflict_group" ? { readonly department: string; readonly program: string } : object) }[K];
+} & (T extends "conflict_group" | "student_group" ? { readonly department: string; readonly program: string } : object) }[K];
 type KeyField<K extends InputKind> = K extends "course" | "section" | "meeting" | "section_meeting" ? "code"
     : K extends "availability" | "preferences" ? "faculty" : K extends "anti_conflict" ? "section"
-    : K extends "conflict_group" ? "name" | "department" | "program" : "name";
+    : K extends "conflict_group" | "student_group" ? "name" | "department" | "program" : "name";
 export type InputPatch<K extends InputKind> = Partial<Omit<Records[K], KeyField<K> | "room_penalties" | "listings">>;
 
 export type InputValue = { [K in InputKind]: { kind: K; value: Records[K] } }[InputKind];
@@ -25,7 +25,7 @@ export const renameKinds: readonly InputKind[] = [
 ];
 
 export function identity(ref: InputRef): string {
-    const parts = ref.kind === "conflict_group" ? [ref.department, ref.program, ref.key] : [ref.key];
+    const parts = ref.kind === "conflict_group" || ref.kind === "student_group" ? [ref.department, ref.program, ref.key] : [ref.key];
     if (parts.some((part) => typeof part !== "string" || !part.trim() || part.includes("\0"))) {
         throw new Error("Enter a nonempty natural key.");
     }
@@ -33,7 +33,7 @@ export function identity(ref: InputRef): string {
 }
 
 export function inputLabel(ref: InputRef): string {
-    return ref.kind === "conflict_group" ? `conflict_group ${ref.department} / ${ref.program} / ${ref.key}`
+    return ref.kind === "conflict_group" || ref.kind === "student_group" ? `${ref.kind} ${ref.department} / ${ref.program} / ${ref.key}`
         : `${ref.kind} ${ref.key}`;
 }
 
@@ -49,23 +49,25 @@ const nameField = (kind: InputKind): "code" | "faculty" | "section" | "name" => 
 export function refOf<K extends InputKind>(kind: K, value: Records[K]): InputRef<K> {
     // Field identifiers here are the same natural keys used by the service.
     const key = (value as Record<string, unknown>)[nameField(kind)] as string;
-    return (kind === "conflict_group"
-        ? { kind, key, department: (value as Records["conflict_group"]).department,
-            program: (value as Records["conflict_group"]).program }
+    return (kind === "conflict_group" || kind === "student_group"
+        ? { kind, key, department: (value as Records["conflict_group" | "student_group"]).department,
+            program: (value as Records["conflict_group" | "student_group"]).program }
         : { kind, key }) as InputRef<K>;
 }
 
 const defaults: { [K in InputKind]: Omit<Records[K], KeyField<K>> } = {
-    department: {}, building: {}, program: { department: "" },
-    room: { building: "", capacity: 0 },
+    department: {}, building: { display_name: null }, program: { department: "" },
+    room: { building: "", capacity: 0, departments: [] },
     slot: { days: 0, start: 0, duration: 0 },
     room_tag: { rooms: [] }, slot_tag: { slots: [] },
     course: { department: "", title: "", prerequisites: [], corequisites: [], rotations: [],
         minimum_credits: null, maximum_credits: null, section_count_override: null, short_title: null, description: null,
         workload_credits: null, minimum_contact_hours: null, maximum_contact_hours: null, schedule_type: null,
-        enrollment_classification: null, delivery_method: null, required_course: null, rotation_details: [], rotation_hiatus: null },
+        enrollment_classification: null, delivery_method: null, required_course: null, rotation_details: [], rotation_hiatus: null,
+        planned: null, requested_sections: null, faculty_pool: [] },
     section: { course: "", department: "", faculty: [], primary_section: null, unscheduled: false,
         contact_hours: null, schedule_type: null, enrollment_classification: null, delivery_method: null,
+        enrollment_term: null, historical_enrollment: null,
         credit_hours: null, campus: null, workload_credits: null, seats_capacity: null, waitlist_capacity: null },
     meeting: { rooms: [], slots: [], room_tags: [], slot_tags: [], requires_room: false, display_only: false,
         contact_hours: null, schedule_type: null, additional_faculty: [], effects: [], overlaps: [], room_exceptions: [], reason: "" },
@@ -73,10 +75,11 @@ const defaults: { [K in InputKind]: Omit<Records[K], KeyField<K>> } = {
         participates_in_curriculum: null, participates_in_matching: null, reason: "" },
     faculty: { department: "", employee_number: null, phone: null,
         first_name: null, middle_initial: null, last_name: null, position: null, releases: [],
-        minimum_workload_credits: null, maximum_workload_credits: null },
+        planned: null, minimum_workload_credits: null, maximum_workload_credits: null },
     availability: { windows: [], blocked_slots: [] },
     preferences: { days: 0, requests: [] },
-    conflict_group: { priority: 0, reduction: null, courses: [], sections: [], includes: [] },
+    student_group: { description: null, headcount: null, enabled: true, priority: 0, requirements: [] },
+    conflict_group: { description: null, priority: 0, reduction: null, courses: [], sections: [], includes: [] },
     anti_conflict: { priority: 0, courses: [], sections: [] },
 };
 
@@ -92,7 +95,7 @@ const compareBytes = (a: string, b: string): number => {
 const sorted = (values: string[]) => [...new Set(values)].sort(compareBytes);
 
 function fieldsFor(ref: InputRef): object {
-    return ref.kind === "conflict_group" ? { name: ref.key, department: ref.department, program: ref.program }
+    return ref.kind === "conflict_group" || ref.kind === "student_group" ? { name: ref.key, department: ref.department, program: ref.program }
         : { [nameField(ref.kind)]: ref.key };
 }
 
@@ -127,7 +130,7 @@ function normalize(input: InputValue): void {
     // and semantic sets for drafts, no-op detection and preview.
     switch (input.kind) {
         case "course":
-            for (const field of ["prerequisites", "corequisites", "rotations", "rotation_details"] as const) input.value[field] = sorted(input.value[field]);
+            for (const field of ["prerequisites", "corequisites", "rotations", "rotation_details", "faculty_pool"] as const) input.value[field] = sorted(input.value[field]);
             break;
         case "section": input.value.faculty = sorted(input.value.faculty); break;
         case "section_meeting":
@@ -138,6 +141,16 @@ function normalize(input: InputValue): void {
             input.value.overlaps = [...input.value.overlaps].sort((a,b) => compareBytes(a.faculty,b.faculty) || compareBytes(a.other,b.other));
             input.value.room_exceptions = [...input.value.room_exceptions].sort((a,b) => compareBytes(a.room,b.room) || compareBytes(a.other,b.other));
             for (const field of ["rooms", "slots", "additional_faculty", "room_tags", "slot_tags"] as const) input.value[field] = sorted(input.value[field]);
+            break;
+        case "room": input.value.departments = sorted(input.value.departments); break;
+        case "student_group":
+            if (!Number.isInteger(input.value.priority) || input.value.priority < 1 || input.value.priority > 9) {
+                throw new Error("Enter an explicit student group priority from 1 through 9.");
+            }
+            for (const requirement of input.value.requirements) {
+                if (!requirement.courses.length) throw new Error("Each requirement needs at least one course.");
+                requirement.courses = sorted(requirement.courses);
+            }
             break;
         case "room_tag": input.value.rooms = sorted(input.value.rooms); break;
         case "slot_tag": input.value.slots = sorted(input.value.slots); break;

@@ -3,6 +3,8 @@ Fall 2027 seed
 
 `fall2027-seed.csv` is the actual final **Fall 2026** university schedule from Argos. The campus carries it forward as the **Fall 2027 pre-draft**. Departments and colleges revise it before submitting the first draft. The importer reads active listings whose subject appears in the college prefix map. Before inferring faculty, cross-lists, or meetings, it excludes listings with a `D`, `F`, `I`, `J`, `K`, `Q`, `S`, `V`, `X`, or `Z` anywhere in the trailing letter suffix.
 
+Preserve Argos `Enroll` once per registration with source term `Fall 2026`, including explicit zeros. Repeated meeting rows do not add enrollment. Blank means unknown. Ignore resolved waitlist counts. Keep seat and waitlist capacities independent of this historical observation.
+
 Sources
 -------
 

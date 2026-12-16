@@ -1,5 +1,6 @@
 //! Relational storage for scheduling grants and restrictions.
 use crate::authorization::{Action, Grant, GrantBook, GrantScope, Restriction, SCHEMA_VERSION};
+use crate::wire::{SubmissionEvent, SubmissionHistory};
 use sqlite::{Connection, State, Statement};
 use std::collections::BTreeSet;
 
@@ -53,6 +54,14 @@ CREATE TABLE IF NOT EXISTS scheduling_restriction (
     CHECK((scope = 'term') = (resource IS NULL)),
     FOREIGN KEY(scope, resource) REFERENCES authorization_resource(kind, name) ON UPDATE CASCADE ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS submission_event (
+    sequence INTEGER PRIMARY KEY,
+    department TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    closed INTEGER NOT NULL CHECK(closed IN (0,1)),
+    note TEXT
+) STRICT;
 CREATE TABLE IF NOT EXISTS department_closure (
     department TEXT PRIMARY KEY,
     kind TEXT NOT NULL DEFAULT 'department' CHECK(kind = 'department'),
@@ -247,7 +256,28 @@ pub(crate) fn remove_restriction(db: &Connection, name: &str) -> Result<(), Comm
     Ok(())
 }
 
-pub(crate) fn set_closure(db: &Connection, department: Option<&str>, closed: bool) -> Result<(), CommitError> {
+pub(crate) fn submission_history(db: &Connection) -> Result<SubmissionHistory, CommitError> {
+    let mut rows = db.prepare("SELECT department, actor, at, closed, note FROM submission_event ORDER BY sequence")?;
+    let mut events = Vec::new();
+    while rows.next()? == State::Row {
+        events.push(SubmissionEvent {
+            department: rows.read(0)?,
+            actor: rows.read(1)?,
+            at: rows.read(2)?,
+            closed: rows.read::<i64, _>(3)? != 0,
+            note: rows.read(4)?,
+        });
+    }
+    Ok(SubmissionHistory { events })
+}
+
+pub(crate) fn set_closure(
+    db: &Connection,
+    department: Option<&str>,
+    closed: bool,
+    actor: &str,
+    note: Option<&str>,
+) -> Result<(), CommitError> {
     if let Some(department) = department {
         let mut statement = db.prepare(if closed {
             "INSERT INTO department_closure(department) VALUES (?1) ON CONFLICT DO NOTHING"
@@ -256,7 +286,18 @@ pub(crate) fn set_closure(db: &Connection, department: Option<&str>, closed: boo
         })?;
         statement.bind((1, sql_key(department).as_str()))?;
         statement.next()?;
+        if db.change_count() != 0 {
+            let mut log = db.prepare("INSERT INTO submission_event(department,actor,closed,note) VALUES (?,?,?,?)")?;
+            log.bind((1, department))?;
+            log.bind((2, actor))?;
+            log.bind((3, i64::from(closed)))?;
+            log.bind((4, note))?;
+            log.next()?;
+        }
     } else {
+        if note.is_some() {
+            return Err(CommitError::Invalid("submission notes require a department".into()));
+        }
         db.execute(if closed {
             "INSERT INTO term_closure VALUES (1) ON CONFLICT DO NOTHING"
         } else {

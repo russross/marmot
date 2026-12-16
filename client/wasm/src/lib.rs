@@ -1,10 +1,15 @@
 //! Verified browser snapshot and incremental reconciliation.
 use marmot::authorization::{Action, GrantBook, GrantScope, record_key, scope_resource};
+use marmot::input::Input;
 use marmot::merkle::{Hash, NodeView, Tree};
-use marmot::transactions::{CommitError, preview_commit_with_score_guard, propose_move};
+use marmot::score::{Penalty, ScoreLevel};
+use marmot::solver::{PlacementLogEntry, Schedule, move_section, revert_move};
+use marmot::transactions::{
+    CommitError, placement_state, preview_commit_with_score_guard, project_draft, propose_move,
+};
 use marmot::wire::{
-    CommitRequest as SharedCommitRequest, Leaf as SharedLeaf, Path as SharedPath, Record as SharedRecord,
-    Snapshot as SharedSnapshot, record::Value as SharedValue,
+    CommitRequest as SharedCommitRequest, Leaf as SharedLeaf, Path as SharedPath, ProposedPlacement as SharedPlacement,
+    Record as SharedRecord, Snapshot as SharedSnapshot, record::Value as SharedValue,
 };
 use prost::Message;
 use serde::Serialize;
@@ -38,6 +43,29 @@ struct Pending {
     queue: Vec<(Key, Hash)>,
     requested: Vec<(Key, Hash)>,
     leaves: Leaves,
+}
+
+#[derive(Serialize)]
+struct Destination<'a> {
+    section: &'a str,
+    slot: &'a str,
+    room: Option<&'a str>,
+    displaced: Vec<&'a str>,
+    broken_matches: Vec<&'a str>,
+    score_delta: Vec<ScoreLevel>,
+}
+
+#[derive(Serialize)]
+struct Violation<'a> {
+    priority: u8,
+    message: String,
+    meetings: Vec<&'a str>,
+}
+
+#[derive(Serialize)]
+struct ScoreReport<'a> {
+    levels: &'a [ScoreLevel],
+    violations: Vec<Violation<'a>>,
 }
 
 #[derive(Serialize)]
@@ -187,6 +215,92 @@ impl Cache {
         }
     }
 
+    fn placement_state(&self, draft: Option<Vec<u8>>) -> Result<(Input, Schedule)> {
+        let draft = draft.as_deref().map(SharedCommitRequest::decode).transpose().map_err(display)?;
+        placement_state(self.snapshot(), draft.as_ref()).map_err(|error| match error {
+            CommitError::Invalid(message) => message,
+            other => format!("{other:?}"),
+        })
+    }
+
+    pub fn draft_entries(&self, draft: &[u8]) -> Result<String> {
+        let draft = SharedCommitRequest::decode(draft).map_err(display)?;
+        let projected = project_draft(&self.snapshot(), &draft).map_err(|err| format!("{err:?}"))?;
+        let mut leaves = Leaves::new();
+        for leaf in projected.leaves {
+            leaves.insert(leaf.path.ok_or("missing draft path")?.keys, leaf.value);
+        }
+        differences(&Leaves::new(), &leaves)
+    }
+
+    pub fn score_report(&self, draft: Option<Vec<u8>>) -> Result<String> {
+        let (input, schedule) = self.placement_state(draft)?;
+        let name = |i: usize| input.sections[i].name.as_str();
+        let mut violations = Vec::new();
+        for (i, activity) in input.sections.iter().enumerate() {
+            if !schedule.is_placed(i) {
+                violations.push(Violation {
+                    priority: 0,
+                    message: format!("{} is unplaced", activity.name),
+                    meetings: vec![name(i)],
+                });
+            }
+        }
+        for penalty in schedule.penalties.iter().flatten() {
+            let (priority, message) = penalty.get_score_message(&input, &schedule);
+            let meetings = penalty.get_sections(&input).into_iter().map(name).collect();
+            violations.push(Violation { priority, message, meetings });
+        }
+        violations.sort_by_key(|v| v.priority);
+        serde_json::to_string(&ScoreReport { levels: &schedule.score.levels, violations }).map_err(display)
+    }
+
+    pub fn destinations(&self, section: String, draft: Option<Vec<u8>>) -> Result<String> {
+        let (input, mut schedule) = self.placement_state(draft)?;
+        let i = input.sections.iter().position(|s| s.name == section).ok_or("unknown scheduling activity")?;
+        let activity = &input.sections[i];
+        let mut rows = Vec::new();
+        let before = schedule.score;
+        for slot in &activity.time_slots {
+            let time = slot.time_slot;
+            let rooms = activity.rooms.iter().map(|r| Some(r.room)).chain(activity.rooms.is_empty().then_some(None));
+            for room in rooms {
+                let log = move_section(&input, &mut schedule, i, time, &room);
+                let displaced = log
+                    .moves
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        &PlacementLogEntry::Remove { section: other, .. } if other != i => {
+                            Some(input.sections[other].name.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let broken_matches = log
+                    .criteria
+                    .iter()
+                    .flat_map(|&c| &schedule.penalties[c])
+                    .filter_map(|penalty| match penalty {
+                        Penalty::AntiConflict { priority: 0, single, .. } => {
+                            Some(input.sections[*single].name.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                rows.push(Destination {
+                    section: &activity.name,
+                    slot: &input.time_slots[time].name,
+                    room: room.map(|r| input.rooms[r].name.as_str()),
+                    displaced,
+                    broken_matches,
+                    score_delta: (schedule.score - before).levels.to_vec(),
+                });
+                revert_move(&input, &mut schedule, &log);
+            }
+        }
+        serde_json::to_string(&rows).map_err(display)
+    }
+
     pub fn propose_move(
         &self,
         section: String,
@@ -195,12 +309,12 @@ impl Cache {
         draft: Option<Vec<u8>>,
     ) -> Result<String> {
         let draft = draft.as_deref().map(SharedCommitRequest::decode).transpose().map_err(display)?;
-        let edits =
-            propose_move(self.snapshot(), draft.as_ref(), marmot::wire::ProposedPlacement { section, slot, room })
-                .map_err(|error| match error {
-                    CommitError::Invalid(message) => message,
-                    other => format!("{other:?}"),
-                })?;
+        let edits = propose_move(self.snapshot(), draft.as_ref(), SharedPlacement { section, slot, room }).map_err(
+            |error| match error {
+                CommitError::Invalid(message) => message,
+                other => format!("{other:?}"),
+            },
+        )?;
         let edits: Vec<_> = edits
             .into_iter()
             .map(|edit| wire::ProposedPlacement { section: edit.section, slot: edit.slot, room: edit.room })

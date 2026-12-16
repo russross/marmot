@@ -1,87 +1,69 @@
 Marmot UI integration
 =====================
 
-Build each screen around one Marmot client session. Start with sign-in and a live course list, then add an editor for one object. Use the [client API reference](api.md) for workflows and the [deployed TypeScript declarations](../static/marmot.d.ts) for exact arguments, results and events.
+Start with a read-only view of the live timetable. The service at `https://marmot.russross.com` hosts one term. Use its public browser library for every read, edit, permission check and calculation. All users share this database. A committed experiment changes other people's schedules.
+
+For a client project's agent instructions, retain only this pointer to Marmot guidance.
+
+> For Marmot work, fetch https://marmot.russross.com/llm/marmot/SKILL.md afresh at the start of each task. Follow its links as needed. Never install, mirror or commit copies of the skill or its references. Record the integrated release identifier in this project.
+
+Read the [live skill](marmot/SKILL.md), [current release](release.json), [client changes](changes.md), [API reference](api.md) and [TypeScript declarations](../static/marmot.d.ts). The skill includes an [integration checklist for the CSET screens](marmot/references/integration.md). No server login shell, database access, Marmot checkout or private documentation is needed.
 
 
-Sign in and show courses
-------------------------
+First live view
+---------------
 
-    import { connect } from "https://marmot.russross.com/static/marmot.js";
+Serve the UI from a trusted web origin. Use a module script. This complete example works anonymously and makes no edits.
 
-    const endpoint = "https://marmot.russross.com";
-    let session = await connect(endpoint, { remember: localStorage });
-    if (session.account === null) showLoginForm();
-    else session.watchInspection({ kind: "courses" }, renderCourses);
+    <!doctype html>
+    <meta charset="utf-8">
+    <title>Marmot timetable</title>
+    <p id="status">Connecting…</p>
+    <ul id="classes"></ul>
+    <script type="module">
+      import { connect, release } from "https://marmot.russross.com/static/marmot.js";
+      const endpoint = "https://marmot.russross.com";
+      const status = document.querySelector("#status");
+      const list = document.querySelector("#classes");
+      try {
+        const session = await connect(endpoint);
+        function render({ sections, meetings }) {
+          const titles = new Map(sections.map(r => [r.section.code, r.title]));
+          list.replaceChildren(...meetings.map(({ meeting, domain, placement }) => {
+            const li = document.createElement("li");
+            const when = placement ? placement.slot.name : "Unplaced";
+            const where = placement ? placement.room?.name ?? "Roomless" : "";
+            li.textContent = [meeting.code, titles.get(domain.owner), when, where,
+              domain.faculty.join(", ")].filter(Boolean).join(" · ");
+            return li;
+          }));
+        }
+        const stop = session.watchTimetable(render);
+        const update = () => {
+          status.textContent = [session.calendar()?.name, release, session.connection.phase].join(" · ");
+        };
+        update();
+        const off = session.subscribe(update);
+        window.addEventListener("pagehide", () => { stop(); off(); session.close(); }, { once: true });
+      } catch (error) {
+        status.textContent = String(error);
+      }
+    </script>
 
-Restore sign-in on startup. On form submission close the anonymous session and call `session = await connect(endpoint, { credentials: { account, password }, remember: localStorage })`. Supply `actingRole: "college-admin"` inside credentials when the user selects that role. Show a connecting state until the promise resolves and display errors at the form. Subscribe to views on the new session.
-
-Sign-in lasts 90 days from login. The library saves the bearer token and role for this endpoint. Use a dedicated trusted UI origin because its scripts can read local storage. Omit `remember` on shared devices. Omit both options for anonymous browsing.
-
-Call `session.close()` when leaving the view. For explicit sign-out or account changes, finish or discard pending work, call `await session.logout()` and clear the views. Show any revocation failure to the user. Signing out revokes this login across tabs and preserves other independent sessions.
-
-The JS module loads its adjacent WASM file. When bundling locally, keep the [JS module](../static/marmot.js), [WASM file](../static/marmot_browser_bg.wasm) and adjacent declaration files from one build together. For a UI with a Content Security Policy, allow the Marmot origin for scripts and connections and permit WASM compilation.
-
-
-Keep a screen current
----------------------
-
-*   Populate the view picker from `session.scopes()`. Pass the selected descriptor to `selectScope`. Finish the draft before switching scope.
-*   `watchInspection` calls the renderer immediately and again when the result changes. Replace the displayed rows each time. Call `stopCourses()` when leaving the screen or replacing the query.
-*   Use `watchLints` for advisory findings. Group by kind, sort by descending priority and link the supplied subject and related references. Keep inactive preferences in their stated order and show `preference.inactive` alongside the corresponding request. Changes to assignments or eligibility can make a request applicable again.
-*   Read `session.connection` on entry. Use `subscribe` for later connection, update, scope, draft and stale events. During reconnection, keep the last rows visible and show the connection status. Dispose of the subscription on teardown.
-
-
-Department Objectives and workload
-----------------------------------
-
-Use the same section records in Department Objectives and the timetable. Chairs assign instructors. The solver places physical meetings. Display all instructors in each roster. Offer multi-select editing or leave team rosters read-only and direct edits to the REPL. Saving an unrelated field must preserve the complete roster.
-
-Use [faculty workloads](api.md#faculty-workload) for the faculty step. Read `session.workloads()` on entry and on scope or update events. Display teaching, non-teaching releases and the combined total alongside the original bounds. Show “at least” for incomplete totals. Edit releases on the faculty record, for example `fields: { releases: [{ description: "Program director", credits: 3 }] }`. This replaces the list. Preserve every other entry when modifying one release.
-
-
-Meetings and sections
----------------------
-
-Use a single room and time editor for ordinary sections. Call `session.editInputs(addSection(code, fields, first))` to create a registration and its default meeting. Each meeting has its own key, starting with `.1`. Keep teaching assignments and workload on the registration. Use `addMeeting` or `supplementalInstruction` for later meetings and `sectionDetails(section, course, meeting)` for component bell rules.
-
-For a shared meeting show each affected listing and edit the physical owner once. Show the attendance override separately from the teaching roster. Put a faculty overlap exception on the meeting excluded from that person's preferences. Review the reason and incomplete placements in lints. See [multiple meetings](api.md#multiple-meetings) for selectors, fields and defaults.
-
-
-Edit and save
--------------
-
-1.  Call `session.begin()` when opening an editor. One session holds one draft. Use the same sequence for a single-edit autosave, with the UI performing the Save step automatically.
-2.  Read the object with `session.readInput(ref)`. A reference uses the input kind and natural key. Inspection row keys are opaque. Stage changes with `await session.editInput({ action: "edit", ref, fields })`. Use the typed add, rename or delete variant for those operations. For section entry, show inherited course values as hints. Save null for inheritance and omit both time selector arrays to request a core default on creation. Use the exported `sectionDetails(section, course)` on the input values to show expected weekly minutes and tag choices by time band. Offer each available tag as a separate choice. Check `defaultCore` for the recommendation.
-3.  Render pending values from `readInput` and differences from `session.preview()`. Inspection lists continue to show published values. On draft or synchronized updates, reevaluate the Save control with `session.reviewDraft()`.
-4.  Enable Save for an open draft with an `accepted` review. A null review means there is nothing to submit. For `denied`, show the action and resource when supplied. For `conflict`, show the affected keys. For `invalid` or `personal-score`, show the message. For `protected-score`, show the priority and before/after counts.
-5.  Save with `await session.commit()`. Disable editing while submitting or refreshing. A resolved `saved` confirms the write. Let the inspection subscription update the list. Cancel an open draft with `session.rollback()`.
-
-If another user changes an edited object, show its captured, current and proposed values from the draft preview. Let the user withdraw that edit with `rollback(ref)` or keep its complete proposed value with `await session.refresh(ref)`, then review again. Refresh can replace fields changed by the other user. If commit throws, inspect the draft state. An open draft can be corrected and reviewed again. For `outcome-unknown`, offer Retry using `commit()` on the same session and draft.
+The [module](../static/marmot.js) loads [WASM](../static/marmot_browser_bg.wasm) beside it. Prefer importing directly. If bundling, keep the JS, WASM and adjacent declaration files from one release together. Allow the server origin for scripts and connections and enable WASM compilation in the UI's content security policy. Use [connection troubleshooting](marmot/references/sessions.md) if startup fails.
 
 
-Choose available actions
-------------------------
+Integration sequence
+--------------------
 
-Use `session.allowsAction(action, resourceKey)` for a specific control. For example, check `allowsAction("FacultyPreferences", "preferences/" + facultyName)` before offering preference edits and `allowsAction("ChangeOwnPassword", "account/" + account)` before offering a password change. Recheck on synchronized updates. Scope selects visible data. Review the complete draft to decide whether its combined changes can be submitted.
+1.  **Session and accounts.** Own one session in the application. Call `connect(endpoint, { remember: localStorage })` at startup on a trusted device. If `session.account` is null, offer sign-in or read-only browsing. Close that session when replacing it. Use `connect(endpoint, { credentials: { account, password, actingRole: "college-admin" } })` for a dedicated administrator login. Omit the role for faculty. Include `remember` only when requested. Never put a credential in source, an agent prompt or an issue. See [sessions](marmot/references/sessions.md).
+2.  **Replace mock catalogs.** Use `watchInputs("course", render)` and the other singular input kinds. Retain each row's typed `ref` for edits. Choose the view with `scopes()` and `selectScope()`. Subscribe once per mounted view and unsubscribe on teardown. Keep presentation filters local.
+3.  **Render the timetable.** Use `watchTimetable`. Index by physical meeting code and registration code separately. Display unscheduled offerings in a list, unplaced meetings in a placement queue, and each active meeting once per weekday. See [meetings](marmot/references/meetings.md).
+4.  **Build one editor.** Start with a section's seat or waitlist capacity. Open `begin()` before staging anything. Read the input, patch one field, show `reviewDraft()`, and exercise Cancel with `rollback()`. Test Save only on an intended change. Handle stale edits and uncertain outcomes before reusing the form pattern. See [transactions](marmot/references/transactions.md).
+5.  **Connect Department Objectives.** Use real listing edits and optional planning fields. Show `workloads()` and `watchLints`. Use `draftReports()` to preview the effects of a valid draft across the timetable, workload and lints. Let the chair confirm the roster. Show student groups and conflict groups separately under each program. See [planning](marmot/references/planning.md) and [curriculum](marmot/references/curriculum.md).
+6.  **Add faculty controls.** Start with availability, ordered preferences and releases. Display every team member. A read-only team roster with REPL editing is acceptable until the editor can preserve the complete team. See [faculty](marmot/references/faculty.md).
+7.  **Enable moves.** Request `destinations(code)` on selection. On drop, review the chosen move, show displaced meetings and the complete decision, stage an accepted review, then use the ordinary Save flow. See [placement and scores](marmot/references/placement.md).
+8.  **Add solving.** Choose an available worker, follow the run and review its candidate. Show partial coverage and omitted meetings explicitly. A completed solve never substitutes for Save. See [solving](marmot/references/solving.md).
+9.  **Add submission and reopening.** Show `policy()` and `submissionHistory()`. Use [authorization](marmot/references/authorization.md) to check available actions. Save input changes before submitting the separate closure transaction.
 
-For timetable moves, begin a draft, call `reviewMove(edit)`, show the proposed changes and decision, and pass the accepted review to `stagePlacement(review)`. Use the same Save and Cancel controls. The [API reference](api.md) also covers solver candidates, policy review and password changes.
-
-
-Review a partial SAT result
----------------------------
-
-Check `status.coverage` on the terminal event from `watchSolve`, even when the run completed successfully. Keep this notice visible with a staged partial result. For example, when `optimal` is true and there are no fixed absences:
-
-> **470 of 475 meetings placed.** Five meetings must remain unplaced under the current rules. Another schedule could leave out different meetings. The solver maximized the number placed. It did not optimize curriculum conflicts or faculty preferences.
-
-When `optimal` is false, show the achieved count and say that more meetings may fit. Show fixed absences separately. For each omitted meeting, let users expand the room and time options and see the affected sections, instructors, rooms and all other reasons together. Mark fixed meetings and link to their schedules. Show which assignments the candidate would change or remove before Save. Trial displacements are explanatory only. See the [report fields](api.md#partial-sat-candidates).
-
-
-When a screen needs more from the client
-----------------------------------------
-
-If the public API cannot express a screen action or provide a value the designer needs, bring the mismatch back to the Marmot maintainer. Give the user gesture, the session calls and typed results available today, the missing behavior, and the smallest interface change that would support the flow. For example, if a course list must open an editor but the row exposes only an opaque key and display text, request a typed input reference on the row. Keep display text out of identity and permission decisions.
-
-
-Course catalog records include short titles, descriptions, course workload, contact-hour ranges, schedule type, enrollment classification, delivery method, required-course status, and detailed rotations. See the [API reference](api.md) for field definitions.
+When a gesture cannot be represented accurately, keep that action unavailable and show the stored values. Send the maintainer the gesture, an anonymized example, API calls attempted, observed decision and desired result. Record the release. Avoid a second scheduling model or durable client-side database.

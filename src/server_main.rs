@@ -22,6 +22,20 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if matches!(args.as_slice(), [mode] if mode == "--version") {
+        print!("{}", include_str!("../client/release.json"));
+        return Ok(());
+    }
+    if let [mode, database] = args.as_slice()
+        && mode == "migrate"
+    {
+        let path = Path::new(database);
+        if !path.is_file() || path.metadata()?.len() == 0 {
+            return Err("migrate requires an existing nonempty term database".into());
+        }
+        SchedulingService::open(path).map_err(|error| format!("open and migrate database: {error:?}"))?;
+        return Ok(());
+    }
     if let [mode, database, term, start, end, admin, holidays @ ..] = args.as_slice()
         && mode == "bootstrap"
     {
@@ -45,7 +59,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let [database, address] = args.as_slice() else {
-        return Err("usage: marmot-server DATABASE LISTEN_ADDRESS or marmot-server bootstrap DATABASE TERM START END ADMIN [HOLIDAY...] (password on stdin)".into());
+        return Err("usage: marmot-server --version or marmot-server migrate DATABASE or marmot-server DATABASE LISTEN_ADDRESS or marmot-server bootstrap DATABASE TERM START END ADMIN [HOLIDAY...] (password on stdin)".into());
     };
     let address: SocketAddr = address.parse()?;
     let (writes, sync) =

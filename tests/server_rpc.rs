@@ -597,7 +597,10 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     first
         .commit(request(
             "unrelated building",
-            vec![edit(None, Some(Value::Building(marmot::wire::Building { name: "Unused Hall".into() })))],
+            vec![edit(
+                None,
+                Some(Value::Building(marmot::wire::Building { name: "Unused Hall".into(), display_name: None })),
+            )],
         ))
         .await
         .unwrap();
@@ -686,9 +689,10 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
 #[tokio::test]
 async fn policy_batches_publish_atomically_and_bound_delegation() {
     use marmot::sync::wire::{
-        AuthorizationState, Department, Faculty, LoginRequest, PolicyChange, PolicyChangeRequest, PolicyScope,
-        SchedulingClosure, SchedulingGrant, SetPasswordRequest, accounts_client::AccountsClient,
-        accounts_server::AccountsServer, policy_administration_client::PolicyAdministrationClient,
+        AntiConflict, AuthorizationState, ConflictGroup, Department, Faculty, LoginRequest, PolicyChange,
+        PolicyChangeRequest, PolicyScope, Program, SchedulingClosure, SchedulingGrant, SetPasswordRequest,
+        accounts_client::AccountsClient, accounts_server::AccountsServer,
+        policy_administration_client::PolicyAdministrationClient,
         policy_administration_server::PolicyAdministrationServer, policy_change, policy_scope,
     };
     use sha2::{Digest, Sha256};
@@ -726,7 +730,11 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
             changes: [
                 Value::Slot(marmot::wire::Slot { name: "M0900".into(), days: 1, start: 540, duration: 50 }),
                 Value::Slot(marmot::wire::Slot { name: "M1000".into(), days: 1, start: 600, duration: 50 }),
-                Value::Room(marmot::wire::Room { name: "Lab".into(), ..Default::default() }),
+                Value::Room(marmot::wire::Room {
+                    name: "Lab".into(),
+                    departments: vec!["Math".into()],
+                    ..Default::default()
+                }),
                 Value::RoomTag(shared.clone()),
                 Value::SlotTag(shared_time.clone()),
                 Value::Course(marmot::wire::Course {
@@ -761,6 +769,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
                 Value::Assignment(assignment.clone()),
                 Value::Department(Department { name: "Computing".into() }),
                 Value::Department(Department { name: "Math".into() }),
+                Value::Program(Program { name: "Computing major".into(), department: "Computing".into() }),
                 Value::Faculty(Faculty { name: "Chair".into(), department: "Computing".into(), ..Default::default() }),
                 Value::Faculty(Faculty { name: "Outside".into(), department: "Math".into(), ..Default::default() }),
             ]
@@ -1006,8 +1015,13 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         request
     };
     delegate_writer.commit(preference("create preference", None, list(1))).await.unwrap();
-    let close =
-        |closed| policy_change::Change::SetClosure(SchedulingClosure { department: Some("Computing".into()), closed });
+    let close = |closed| {
+        policy_change::Change::SetClosure(SchedulingClosure {
+            department: Some("Computing".into()),
+            closed,
+            note: None,
+        })
+    };
     let stale = request(&active, "stale closure", vec![close(true)]);
     assert_eq!(policy.apply(authenticate(stale, &chair.token, false)).await.unwrap_err().code(), Code::Aborted);
     policy.apply(authenticate(request(&delegated, "submit", vec![close(true)]), &chair.token, false)).await.unwrap();
@@ -1019,7 +1033,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         Code::PermissionDenied
     );
 
-    let freeze = |closed| policy_change::Change::SetClosure(SchedulingClosure { department: None, closed });
+    let freeze = |closed| policy_change::Change::SetClosure(SchedulingClosure { department: None, closed, note: None });
     let freeze_request = request(&closed, "freeze term", vec![freeze(true)]);
     assert_eq!(
         policy.apply(authenticate(freeze_request.clone(), &admin.token, false)).await.unwrap_err().code(),
@@ -1091,6 +1105,50 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         request.metadata_mut().insert_bin("marmot-session-bin", MetadataValue::from_bytes(&chair.token));
         request
     };
+    let group = |name: &str, priority, includes| {
+        Value::ConflictGroup(ConflictGroup {
+            name: name.into(),
+            department: "Computing".into(),
+            program: "Computing major".into(),
+            priority,
+            includes,
+            courses: vec!["CS 1010".into()],
+            ..Default::default()
+        })
+    };
+    let add_rule = |value| Change { before: None, after: Some(Record { value: Some(value) }), rename: false };
+    let soft = group("Core", 4, vec![]);
+    delegate_writer.commit(chair_commit("ordinary curriculum", vec![add_rule(soft.clone())])).await.unwrap();
+    let hard = group("Hard", 0, vec!["Core".into()]);
+    let anti = Value::AntiConflict(AntiConflict {
+        section: "CS 1010-01".into(),
+        courses: vec!["MATH 1010".into()],
+        ..Default::default()
+    });
+    for (id, rule) in [("hard group", hard.clone()), ("hard matching", anti)] {
+        assert_eq!(
+            delegate_writer.commit(chair_commit(id, vec![add_rule(rule)])).await.unwrap_err().code(),
+            Code::PermissionDenied
+        );
+    }
+    writer
+        .commit(CommitRequest {
+            operation_id: b"administrator hard group".to_vec(),
+            term: "Fall 2027".into(),
+            changes: vec![add_rule(hard)],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut edit = add_rule(group("Core", 4, vec![]));
+    edit.before = Some(Record { value: Some(soft) });
+    if let Some(Value::ConflictGroup(group)) = edit.after.as_mut().and_then(|r| r.value.as_mut()) {
+        group.courses.push("MATH 1010".into());
+    }
+    assert_eq!(
+        delegate_writer.commit(chair_commit("change hard membership indirectly", vec![edit])).await.unwrap_err().code(),
+        Code::PermissionDenied
+    );
     let cross_listing = Change {
         before: None,
         after: Some(Record {
@@ -1113,8 +1171,9 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         Code::PermissionDenied
     );
     let open = current(&mut reader).await;
-    let math_closure =
-        |closed| policy_change::Change::SetClosure(SchedulingClosure { department: Some("Math".into()), closed });
+    let math_closure = |closed| {
+        policy_change::Change::SetClosure(SchedulingClosure { department: Some("Math".into()), closed, note: None })
+    };
     policy
         .apply(authenticate(
             request(
@@ -1432,6 +1491,37 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         ))
         .await
         .unwrap();
+    let restricted = chair_commit("restricted room", vec![room_options.clone()]);
+    let cache = marmot::sync_client::SnapshotCache::load(&mut reader).await.unwrap();
+    assert!(matches!(
+        preview_commit(&cache.snapshot(), restricted.get_ref(), "Chair", false),
+        Err(marmot::transactions::CommitError::ActionDenied {
+            action: marmot::authorization::Action::OverrideRoomAllocation,
+            ..
+        })
+    ));
+    assert_eq!(delegate_writer.commit(restricted).await.unwrap_err().code(), Code::PermissionDenied);
+    let mut via_tag = room_options.clone();
+    via_tag.after = Some(Record {
+        value: Some(Value::Meeting(Meeting {
+            rooms: vec![],
+            room_tags: vec!["Shared".into()],
+            ..room_section.clone()
+        })),
+    });
+    assert_eq!(
+        delegate_writer.commit(chair_commit("restricted via tag", vec![via_tag])).await.unwrap_err().code(),
+        Code::PermissionDenied
+    );
+    let open = current(&mut reader).await;
+    policy
+        .apply(authenticate(
+            request(&open, "override allocation", vec![room_grant("open lab", "OverrideRoomAllocation")]),
+            &admin.token,
+            true,
+        ))
+        .await
+        .unwrap();
     delegate_writer.commit(chair_commit("specify room", vec![room_options])).await.unwrap();
 
     let place = Change {
@@ -1468,7 +1558,15 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         ))
         .await
         .unwrap();
-    let lab = marmot::wire::Room { name: "Lab".into(), ..Default::default() };
+    let lab = marmot::wire::Room { name: "Lab".into(), departments: vec!["Math".into()], ..Default::default() };
+    let clear = change_record(
+        Some(Record { value: Some(Value::Room(lab.clone())) }),
+        Some(Record { value: Some(Value::Room(marmot::wire::Room { departments: vec![], ..lab.clone() })) }),
+    );
+    assert_eq!(
+        delegate_writer.commit(chair_commit("clear room allocation", vec![clear])).await.unwrap_err().code(),
+        Code::PermissionDenied
+    );
     let tagged = Meeting {
         rooms: Vec::new(),
         room_tags: vec!["Shared".into()],

@@ -93,6 +93,7 @@ impl SolverSnapshot {
                 Value::Meeting(_)
                 | Value::SectionMeeting(_)
                 | Value::Section(_)
+                | Value::StudentGroup(_)
                 | Value::ConflictGroup(_)
                 | Value::Course(_)
                 | Value::Department(_)
@@ -105,7 +106,10 @@ impl SolverSnapshot {
                     }
                 }
                 Value::Placement(_) => placement_exists = true,
-                Value::PlacementScore(_) | Value::PreferenceReport(_) | Value::Authorization(_) => {}
+                Value::PlacementScore(_)
+                | Value::PreferenceReport(_)
+                | Value::SubmissionHistory(_)
+                | Value::Authorization(_) => {}
                 Value::SolveMetadata(value) => metadata = Some(value),
                 Value::RoomTag(_) | Value::SlotTag(_) | Value::Faculty(_) | Value::Availability(_) => {}
             }

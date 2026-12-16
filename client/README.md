@@ -51,11 +51,17 @@ Type `help`, `help edit`, `help section`, or `edit section -h`. Use `input TYPE 
     rollback availability "Russ Ross"
     commit
 
-Use `add`, `edit`, `delete`, and `rename` for the supported input types. A conflict group's key is `DEPARTMENT PROGRAM NAME`. Preference requests are supplied as repeated `requests=` fields in rank order. For example, `requests=day-off requests="avoid-slot|M0900"`. Use `help preferences` for every request form. A rename uses a server cascade where that type supports it. Conflict groups, availability, preference lists, and anti-conflicts have owner-derived or composite keys and no direct rename command.
+Use `add`, `edit`, `delete`, and `rename` for the supported input types. Conflict groups and student groups both use `DEPARTMENT PROGRAM NAME`. Use `show studentgroups` for inspection. For example, `add student_group Computing "Software Engineering" Juniors priority=4 requirements="CS 4307|IT 2300,CS 2810"` requires either database class and CS 2810. Priority must be 1–9. Use `departments="Computing,Math"` on a room for equal access or `departments=-` to open it to every department. Preference requests are supplied as repeated `requests=` fields in rank order. For example, `requests=day-off requests="avoid-slot|M0900"`. Use `help preferences` for every request form. A rename uses a server cascade where that type supports it. Conflict groups, student groups, availability, preference lists, and anti-conflicts have owner-derived or composite keys and no direct rename command.
 
 Use `show faculty` for workload totals and itemized contributions. Replace releases with repeated fields such as `edit faculty "Ada Example" releases="3|Program director" releases="1.5|Grant"`. Use `releases=-` to clear the list.
 
 A rejected commit retains the draft for correction. If the outcome is unknown, retry `commit` with the same draft. `commit refresh` replaces stale before-values for the entire draft. Add `TYPE KEY` to refresh one entry. Refresh reports the values it replaced and preserves the proposed after-value. A plain `commit` always submits the captured before-values. `rollback TYPE KEY` withdraws the edit entirely. An accepted commit is followed by the same synchronized input and prepared-data reports as edits from another client.
+
+Typed reports
+-------------
+
+Use `timetable` for the published view, `projections` for draft-aware timetable, workload and lint reports, `score` for term-wide penalties and `destinations "CS 2810-01.1"` for individual move trials. These are read-only. Use `submissions` for current closures and department history. A department transition accepts a note, for example `policy close Computing "Ready for review"`, followed by review and commit.
+
 
 Meetings and placement
 ----------------------

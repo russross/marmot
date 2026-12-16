@@ -2,6 +2,10 @@ import type { PlacementEdit, PlacementReview, Session, SolveRequest } from "./in
 import { groups, integer, requireEnd } from "./repl-edits";
 
 export const schedulingHelp = {
+    projections: "projections · Show timetable, workload and lint reports including staged changes.",
+    timetable: "timetable · Show published registrations and physical meetings in the selected scope.",
+    destinations: "destinations MEETING · Show trial moves, displacements and score changes before review.",
+    score: "score · Explain the full term score including staged changes.",
     move: "move MEETING SLOT|- [ROOM] · Stage a move including required displacements. Use - to unplace.",
     place: "place [--for-solve] MEETING SLOT|- [ROOM] [-- MEETING SLOT|- [ROOM] ...] · Stage exact assignments together.",
     initialize: "initialize · Stage an empty first placement. Moves and placements initialize automatically.",
@@ -57,6 +61,22 @@ export async function schedule(session: Session, command: string, args: string[]
     let proposal: PlacementReview;
     const initial = session.summary().placement === "absent" && !session.preview()?.initializesPlacement;
     switch (command) {
+        case "projections":
+            requireEnd(args);
+            console.log(JSON.stringify(session.draftReports(), null, 2));
+            return true;
+        case "timetable":
+            requireEnd(args);
+            console.log(JSON.stringify(session.timetable(), null, 2));
+            return true;
+        case "destinations":
+            if (args.length !== 1) throw new Error(schedulingHelp.destinations);
+            console.log(JSON.stringify(session.destinations(args[0]), null, 2));
+            return true;
+        case "score":
+            requireEnd(args);
+            console.log(JSON.stringify(session.score(), null, 2));
+            return true;
         case "move":
             proposal = session.reviewMove(assignment(args));
             break;

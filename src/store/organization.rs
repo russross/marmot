@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS faculty (
     middle_initial TEXT,
     last_name TEXT,
     position TEXT,
+    planned INTEGER CHECK(planned IN (0,1)),
     CHECK(minimum_workload_credits <= maximum_workload_credits)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS workload_release (
@@ -53,7 +54,7 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
         insert_record(records, record_key(&value).unwrap().into_bytes(), value)?;
     }
     let mut faculty = db.prepare(
-        "SELECT name, department, employee_number, phone, minimum_workload_credits, maximum_workload_credits, first_name, middle_initial, last_name, position FROM faculty",
+        "SELECT name, department, employee_number, phone, minimum_workload_credits, maximum_workload_credits, first_name, middle_initial, last_name, position, planned FROM faculty",
     )?;
     let mut items =
         db.prepare("SELECT description, credits FROM workload_release WHERE faculty = ?1 ORDER BY ordinal")?;
@@ -72,6 +73,7 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
             middle_initial: faculty.read(7)?,
             last_name: faculty.read(8)?,
             position: faculty.read(9)?,
+            planned: faculty.read::<Option<i64>, _>(10)?.map(|flag| flag != 0),
             department: faculty.read(1)?,
             employee_number: faculty.read(2)?,
             phone: faculty.read(3)?,
@@ -116,13 +118,13 @@ pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
         }
         Value::Faculty(faculty) => {
             let mut statement = db.prepare(
-                "INSERT INTO faculty VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "INSERT INTO faculty VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(name) DO UPDATE SET department = excluded.department,
                  employee_number = excluded.employee_number, phone = excluded.phone,
                  minimum_workload_credits = excluded.minimum_workload_credits,
                  maximum_workload_credits = excluded.maximum_workload_credits,
                  first_name = excluded.first_name, middle_initial = excluded.middle_initial,
-                 last_name = excluded.last_name, position = excluded.position",
+                 last_name = excluded.last_name, position = excluded.position, planned = excluded.planned",
             )?;
             statement.bind((1, faculty.name.as_str()))?;
             statement.bind((2, faculty.department.as_str()))?;
@@ -134,6 +136,7 @@ pub(super) fn save(db: &Connection, encoded: &[u8]) -> Result<(), CommitError> {
             statement.bind((8, faculty.middle_initial.as_deref()))?;
             statement.bind((9, faculty.last_name.as_deref()))?;
             statement.bind((10, faculty.position.as_deref()))?;
+            statement.bind((11, faculty.planned.map(i64::from)))?;
             statement.next()?;
             let mut clear = db.prepare("DELETE FROM workload_release WHERE faculty = ?1")?;
             clear.bind((1, faculty.name.as_str()))?;

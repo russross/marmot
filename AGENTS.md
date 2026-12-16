@@ -42,8 +42,7 @@ Working layout
 Development deployment
 ----------------------
 
-*   The UI has yet to connect to Marmot. Iterate rapidly on the server, protocol, and client API as preparation for that first integration. Revisit deployment coordination when the project enters the next development phase.
+*   Independent development continues until the explicit [handover](doc/deployment.md#integration-handover). Use one shared deployment at `https://marmot.russross.com` for integration and eventual faculty access. David uses the API only. Run destructive tests on isolated instances.
 *   Keep the static Alpine server binary at `mnt/bin/marmot-server` up to date. Run `make deploy` to publish the server, browser assets, and docs. After publishing a changed binary, restart the service with `ssh ocean 'doas rc-service marmot restart'`.
-*   Run routine integration checks and seed imports through `https://marmot.russross.com` whenever practical. Use isolated instances for tests that need independent state.
-*   Rebuild the development database under `mnt/db/` as needed without warning or confirmation. Make database, protocol, and API changes directly. This phase has no backward compatibility or migration requirements.
-*   Treat `mnt/llm/` as a deployment target for the UI client's LLM agent. Maintain the integration guide in `deploy/README.md` and the full API reference in `spec/api.md`, then republish them when the deployed behavior changes. Describe the current interface and setup only. Omit upgrade, migration, and delta notes.
+*   During independent development the development database can be rebuilt as needed. At handover retire this permission, archive the seed, preserve the live database and follow the [release and migration procedure](doc/deployment.md#release-and-migration-procedure). Breaking changes remain possible.
+*   Keep `deploy/README.md`, `deploy/skills/marmot/` and `spec/api.md` aligned with the public client. Publish them under `mnt/llm/` with `make deploy`. Record client changes and migration steps in `deploy/changes.md`, keeping current usage in the guide and skill. Bump `client/release.json` for coordinated releases.

@@ -248,6 +248,17 @@ message AuthorizationState {
 message SchedulingClosure {
   optional string department = 1;
   bool closed = 2;
+  optional string note = 3;
+}
+message SubmissionEvent {
+  string department = 1;
+  string actor = 2;
+  string at = 3;
+  bool closed = 4;
+  optional string note = 5;
+}
+message SubmissionHistory {
+  repeated SubmissionEvent events = 1;
 }
 message CollegeRoleChange {
   string account = 1;
@@ -302,6 +313,7 @@ message Room {
   string name = 1;
   string building = 2;
   uint32 capacity = 3;
+  repeated string departments = 4; // Empty means open to all departments.
 }
 message Slot {
   string name = 1;
@@ -325,6 +337,8 @@ message Section {
   optional string schedule_type = 20;
   optional string enrollment_classification = 21;
   optional string delivery_method = 22;
+  optional string enrollment_term = 23;
+  optional uint32 historical_enrollment = 24;
 }
 message SectionMeeting {
   string code = 1; // Local selector, including .1.
@@ -410,6 +424,7 @@ message Faculty {
   optional string last_name = 9;
   optional string position = 10;
   repeated WorkloadRelease releases = 11;
+  optional bool planned = 12;
 }
 message WorkloadRelease {
   string description = 1;
@@ -427,7 +442,7 @@ message FacultyAvailability {
 }
 message Department { string name = 1; }
 message Program { string name = 1; string department = 2; }
-message Building { string name = 1; }
+message Building { string name = 1; optional string display_name = 2; }
 message Course {
   string code = 1;
   string department = 2;
@@ -449,6 +464,9 @@ message Course {
   optional bool required_course = 19;
   repeated string rotation_details = 20;
   optional bool rotation_hiatus = 21;
+  optional bool planned = 22;
+  optional uint32 requested_sections = 23;
+  repeated string faculty_pool = 24;
 }
 message ConflictGroup {
   string department = 1;
@@ -458,7 +476,21 @@ message ConflictGroup {
   repeated string courses = 5;
   repeated string sections = 6;
   repeated string includes = 7;
+  optional string description = 9;
   optional uint32 reduction = 8; // 10 cancels soft conflicts in this program.
+}
+message StudentRequirement {
+  repeated string courses = 1; // One course or a set of alternatives.
+}
+message StudentGroup {
+  string department = 1;
+  string program = 2;
+  string name = 3;
+  optional uint32 priority = 4; // Presence required, including explicit zero.
+  optional string description = 5;
+  optional uint32 headcount = 6;
+  bool enabled = 7;
+  repeated StudentRequirement requirements = 8;
 }
 message AntiConflict {
   string section = 1;
@@ -556,6 +588,8 @@ message Record {
     PreparedMeeting prepared_meeting = 25;
     Meeting meeting = 26;
     SectionMeeting section_meeting = 27;
+    SubmissionHistory submission_history = 28;
+    StudentGroup student_group = 29;
   }
 }
 message Change {

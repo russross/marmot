@@ -1,5 +1,7 @@
 // Internal projections of the typed v1 records decoded in WASM. Fields used
 // exclusively by the protocol stay private to the session implementation.
+import type { PolicyState, SubmissionEvent } from "./policy";
+
 type Named = { name: string };
 type Affiliated = Named & { department: string };
 type Window = { days: number; start: number; end: number };
@@ -10,6 +12,8 @@ type Preference = {
 
 export interface Records {
     term: Named & { start_date: string; end_date: string; holidays: string[] };
+    authorization: PolicyState;
+    submission_history: { events: SubmissionEvent[] };
     department: Named;
     program: Affiliated;
     course: {
@@ -20,6 +24,7 @@ export interface Records {
         minimum_contact_hours: number | null; maximum_contact_hours: number | null; schedule_type: string | null;
         enrollment_classification: string | null; delivery_method: string | null; required_course: boolean | null;
         rotation_details: string[]; rotation_hiatus: boolean | null;
+        planned: boolean | null; requested_sections: number | null; faculty_pool: string[];
     };
     prepared_meeting: {
         code: string; department: string; owner: string; rooms: string[]; slots: string[]; faculty: string[];
@@ -29,6 +34,7 @@ export interface Records {
     section: {
         code: string; course: string; department: string; faculty: string[]; primary_section: string | null;
         contact_hours: number | null; schedule_type: string | null; enrollment_classification: string | null; delivery_method: string | null;
+        enrollment_term: string | null; historical_enrollment: number | null;
         unscheduled: boolean; credit_hours: number | null; campus: string | null;
         workload_credits: number | null; seats_capacity: number | null; waitlist_capacity: number | null;
     };
@@ -48,18 +54,23 @@ export interface Records {
     faculty: Affiliated & {
         employee_number: string | null; phone: string | null;
         first_name: string | null; middle_initial: string | null; last_name: string | null; position: string | null;
+        planned: boolean | null;
         releases: { description: string; credits: number }[];
         minimum_workload_credits: number | null; maximum_workload_credits: number | null;
     };
     availability: { faculty: string; windows: Window[]; blocked_slots: string[] };
     preferences: { faculty: string; days: number; requests: Preference[] };
-    room: Named & { building: string; capacity: number };
+    room: Named & { building: string; capacity: number; departments: string[] };
     slot: Named & { days: number; start: number; duration: number };
-    building: Named;
+    building: Named & { display_name: string | null };
     room_tag: Named & { rooms: string[] };
     slot_tag: Named & { slots: string[] };
+    student_group: Affiliated & {
+        program: string; priority: number; description: string | null; headcount: number | null; enabled: boolean;
+        requirements: { courses: string[] }[];
+    };
     conflict_group: Affiliated & {
-        program: string; priority: number; reduction: number | null; courses: string[]; sections: string[]; includes: string[];
+        description: string | null; program: string; priority: number; reduction: number | null; courses: string[]; sections: string[]; includes: string[];
     };
     anti_conflict: { section: string; priority: number; courses: string[]; sections: string[] };
     section_conflict: { first: string; second: string; priority: number; first_meetings: string[]; second_meetings: string[] };

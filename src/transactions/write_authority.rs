@@ -37,6 +37,27 @@ impl CommitAuthority<'_> {
             .ok_or_else(|| CommitError::ActionDenied { action, resource: resource.key.clone() })
     }
 
+    fn check_room(
+        &self,
+        records: &Records,
+        name: &str,
+        owner: &RecordResource,
+        target: &RecordResource,
+    ) -> Result<(), CommitError> {
+        self.check(Action::SpecifyRoom, target)?;
+        let Some(bytes) = records.get(format!("room/{name}").as_bytes()) else {
+            return Err(invalid("missing room"));
+        };
+        let Value::Room(room) = decode(bytes)? else {
+            return Err(invalid("invalid room"));
+        };
+        let department = owner.department.as_ref().ok_or_else(|| invalid("missing meeting department"))?;
+        if !room.departments.is_empty() && !room.departments.contains(department) {
+            self.check(Action::OverrideRoomAllocation, target)?;
+        }
+        Ok(())
+    }
+
     fn check_placement(&self, resource: &RecordResource) -> Result<bool, CommitError> {
         if self
             .book
@@ -145,6 +166,15 @@ impl CommitAuthority<'_> {
             if actions.is_empty() {
                 continue;
             }
+            if !self.college_admin && actions.contains(&Action::CurriculumRule) {
+                for (records, rule) in [(base, before.as_ref()), (next, after.as_ref())] {
+                    if let Some(rule) = rule
+                        && hard_curriculum_rule(records, rule)?
+                    {
+                        return Err(CommitError::Forbidden);
+                    }
+                }
+            }
             let source = before.as_ref().map(|value| self.resource(base, value)).transpose()?;
             let final_key = renamed_key(after_key, implicit_renames);
             let after_final = if after.is_some() {
@@ -201,7 +231,9 @@ impl CommitAuthority<'_> {
                         let target = prior_resource(target, renames, implicit_renames);
                         let prior_name = target.key.strip_prefix("room/").expect("room resource key");
                         if !old_rooms.contains(prior_name) {
-                            self.check(Action::SpecifyRoom, &target)?;
+                            let meeting = after_final.as_ref().ok_or_else(|| invalid("missing meeting"))?;
+                            let owner = self.resource(next, meeting)?;
+                            self.check_room(next, &room, &owner, &target)?;
                         }
                     }
                 }
@@ -577,6 +609,41 @@ fn override_changed(before: Option<&Value>, after: Option<&Value>) -> bool {
     }
 }
 
+// Editing an included set can change a hard rule just as directly as editing its root.
+fn hard_curriculum_rule(records: &Records, rule: &Value) -> Result<bool, CommitError> {
+    let group = match rule {
+        Value::AntiConflict(rule) => return Ok(rule.priority == 0),
+        Value::ConflictGroup(group) => group,
+        _ => return Ok(false),
+    };
+    let prefix = format!("conflict_group/{}\0{}\0", group.department, group.program);
+    let mut pending = Vec::new();
+    for (key, bytes) in records.range(prefix.as_bytes().to_vec()..) {
+        if !key.starts_with(prefix.as_bytes()) {
+            break;
+        }
+        if let Value::ConflictGroup(root) = decode(bytes)?
+            && root.priority == 0
+            && root.reduction.is_none()
+        {
+            pending.push(root.name);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if name == group.name {
+            return Ok(true);
+        }
+        if seen.insert(name.clone())
+            && let Some(bytes) = records.get(format!("{prefix}{name}").as_bytes())
+            && let Value::ConflictGroup(member) = decode(bytes)?
+        {
+            pending.extend(member.includes);
+        }
+    }
+    Ok(false)
+}
+
 fn specified_rooms(records: &Records, value: Option<&Value>) -> Result<BTreeSet<String>, CommitError> {
     let Some(Value::Meeting(section)) = value else { return Ok(BTreeSet::new()) };
     let mut rooms: BTreeSet<_> = section.rooms.iter().cloned().collect();
@@ -649,27 +716,32 @@ fn check_room_options(
     for section in &new.input.sections {
         let previous = old_rooms.get(section.name.as_str());
         let rooms: BTreeSet<_> = section.rooms.iter().map(|room| new.input.rooms[room.room].name.as_str()).collect();
+        if rooms.is_empty() && previous.is_none_or(|(_, old)| old.is_empty()) {
+            continue;
+        }
+        let owner = authority.target(records, format!("meeting/{}", section.name))?;
+        let destination = prior_resource(owner.clone(), renames, &[]);
+        let mut retained = None;
         if let Some((source, previous_rooms)) = previous {
-            if previous_rooms != &rooms {
-                let target = authority.target(records, format!("meeting/{}", section.name))?;
-                let destination = prior_resource(target, renames, &[]);
-                let original = authority.target(base, format!("meeting/{source}"))?;
-                authority.check(Action::SectionRoomOptions, &original)?;
-                if original.department != destination.department {
-                    authority.check(Action::SectionRoomOptions, &destination)?;
-                }
+            let original = authority.target(base, format!("meeting/{source}"))?;
+            let transferred = original.department != destination.department;
+            if !transferred && previous_rooms == &rooms {
+                continue;
             }
-            for room in rooms.difference(previous_rooms) {
-                let target = authority.target(records, format!("room/{room}"))?;
-                authority.check(Action::SpecifyRoom, &prior_resource(target, renames, &[]))?;
+            authority.check(Action::SectionRoomOptions, &original)?;
+            if !transferred {
+                retained = Some(previous_rooms);
             }
-        } else if !rooms.is_empty() {
-            let target = authority.target(records, format!("meeting/{}", section.name))?;
-            authority.check(Action::SectionRoomOptions, &prior_resource(target, renames, &[]))?;
-            for room in rooms {
-                let target = authority.target(records, format!("room/{room}"))?;
-                authority.check(Action::SpecifyRoom, &prior_resource(target, renames, &[]))?;
+        }
+        if retained.is_none() {
+            authority.check(Action::SectionRoomOptions, &destination)?;
+        }
+        for room in rooms {
+            if retained.is_some_and(|old| old.contains(room)) {
+                continue;
             }
+            let target = authority.target(records, format!("room/{room}"))?;
+            authority.check_room(records, room, &owner, &prior_resource(target, renames, &[]))?;
         }
     }
     Ok(())

@@ -92,8 +92,8 @@ function request(spec: string): Records["preferences"]["requests"][number] {
 // Tables define both accepted field names and field help. Repeated fields
 // replace an unordered list or provide the displayed order for requests.
 const fields: Record<InputKind, Record<string, Field>> = {
-    department: {}, building: {}, program: { department: text },
-    room: { building: text, capacity: count },
+    department: {}, building: { display_name: optionalText }, program: { department: text },
+    room: { building: text, capacity: count, departments: names },
     slot: { days: field("MTWRFSU", days), start: field("HH:MM", clock), duration: count },
     room_tag: { rooms: names }, slot_tag: { slots: names },
     course: { department: text, title: text, prerequisites: names, corequisites: names,
@@ -101,7 +101,8 @@ const fields: Record<InputKind, Record<string, Field>> = {
         short_title: optionalText, description: optionalText, workload_credits: optionalNumber,
         minimum_contact_hours: optionalNumber, maximum_contact_hours: optionalNumber, schedule_type: optionalText,
         enrollment_classification: optionalText, delivery_method: optionalText, required_course: optionalBoolean,
-        rotation_details: names, rotation_hiatus: optionalBoolean },
+        rotation_details: names, rotation_hiatus: optionalBoolean,
+        planned: optionalBoolean, requested_sections: optionalCount, faculty_pool: names },
     section_meeting: { meeting:text, within_section:optionalBoolean, participates_in_matching:optionalBoolean, reason:text,
         counts_toward_contact: optionalBoolean, participates_in_curriculum: optionalBoolean,
         attending_faculty: { usage: "inherit|name[,name...]|-", parse: values =>
@@ -129,8 +130,9 @@ const fields: Record<InputKind, Record<string, Field>> = {
     section: { course:text, department:text, faculty:names, primary_section:optionalText,
         contact_hours: optionalNumber, schedule_type: optionalText, enrollment_classification: optionalText, delivery_method: optionalText,
         unscheduled: boolean, credit_hours: optionalNumber, campus: optionalText, workload_credits: optionalNumber,
+        enrollment_term: optionalText, historical_enrollment: optionalCount,
         seats_capacity: optionalCount, waitlist_capacity: optionalCount },
-    faculty: { department: text, employee_number: optionalText, phone: optionalText,
+    faculty: { planned: optionalBoolean, department: text, employee_number: optionalText, phone: optionalText,
         first_name: optionalText, middle_initial: optionalText, last_name: optionalText, position: optionalText,
         releases: { usage: "credits|description ...|-", parse: values =>
             values.length === 1 && values[0] === "-" ? [] : values.map(value => {
@@ -148,7 +150,10 @@ const fields: Record<InputKind, Record<string, Field>> = {
     preferences: { days: field("MTWRFSU|-", (value) => value === "-" ? 0 : days(value)),
         requests: { usage: "request (repeat in rank order)|-", parse: (values) =>
             values.length === 1 && values[0] === "-" ? [] : values.map(request) } },
-    conflict_group: { priority: count, reduction: optionalCount, courses: names, sections: names, includes: names },
+    student_group: { description: optionalText, headcount: optionalCount, enabled: boolean, priority: count,
+        requirements: field("course[|alternative...][,course...]|-", value => value === "-" ? [] :
+            value.split(",").map(part => ({ courses: list(part.split("|")) }))) },
+    conflict_group: { description: optionalText, priority: count, reduction: optionalCount, courses: names, sections: names, includes: names },
     anti_conflict: { priority: count, courses: names, sections: names },
 };
 
@@ -159,9 +164,9 @@ function takeRef(args: readonly string[]): [InputRef, string[]] {
     const [name, first, ...rest] = args;
     const kind = kindName(name);
     if (!kind) throw new Error(`Choose an input type: ${inputKinds.join(", ")}.`);
-    if (kind === "conflict_group") {
+    if (kind === "conflict_group" || kind === "student_group") {
         const [program, key, ...tail] = rest;
-        if (!first || !program || !key) throw new Error("Enter conflict_group DEPARTMENT PROGRAM NAME.");
+        if (!first || !program || !key) throw new Error(`Enter ${kind} DEPARTMENT PROGRAM NAME.`);
         return [{ kind, key, department: first, program }, tail];
     }
     if (!first) throw new Error(`Enter the ${kind} key. Quote keys containing spaces.`);
@@ -221,7 +226,7 @@ export function describeInput(request: string): string | undefined {
     const kind = kindName(request);
     if (!kind) return;
     const parts = Object.entries(fields[kind]).map(([name, { usage }]) => `${name}=${usage}`);
-    let help = (kind === "conflict_group" ? "conflict_group DEPARTMENT PROGRAM NAME" : `${kind} KEY`)
+    let help = (kind === "conflict_group" || kind === "student_group" ? `${kind} DEPARTMENT PROGRAM NAME` : `${kind} KEY`)
         + (parts.length ? "\n  " + parts.join("\n  ") : "\n  No editable fields.");
     if (kind === "preferences") help += "\n  Request forms: " + preferenceSpecs.map((spec) => spec.join("|")).join(", ");
     return help;
