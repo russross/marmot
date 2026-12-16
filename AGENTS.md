@@ -3,7 +3,7 @@ Marmot
 
 Marmot builds a university timetable for one term. Users describe offerings, teaching assignments, facilities, curriculum pressure, and faculty preferences. The server prepares those facts into scheduling activities. Search, SAT, and interactive editors operate on the same activities and scoring contract.
 
-Marmot evolves forward. Add backward compatibility or migration shims only with explicit direction or approval from the project owner.
+Marmot evolves forward. Preserve live data through ordered migrations. Breaking API changes require documented client upgrade steps. Add compatibility shims only with explicit approval.
 
 Use [the roadmap](TODO.md) for project-wide TODOs and [the Fall 2027 review](data/fall2027-review.md) for seed findings. Keep both current as work closes or decisions change.
 
@@ -39,10 +39,10 @@ Working layout
 *   Trace changes from authored input through preparation, scoring, publication and consumers as applicable. Keep natural keys at protocol boundaries and compact solver indices local to a prepared snapshot.
 
 
-Development deployment
-----------------------
+Shared deployment
+-----------------
 
-*   Independent development continues until the explicit [handover](doc/deployment.md#integration-handover). Use one shared deployment at `https://marmot.russross.com` for integration and eventual faculty access. David uses the API only. Run destructive tests on isolated instances.
+*   Independent development ended on December 15, 2026. The live Fall 2027 database on ocean is authoritative. Never reset, rebuild from seed or run the importer against it. Use isolated disposable instances for test writes. David uses the API only at `https://marmot.russross.com`.
+*   Follow the [release and migration procedure](doc/deployment.md#release-and-migration-procedure) for every release. Migrate stored data and authorization state in place. Test upgrades against private backups before deployment. Follow [backup and recovery](doc/deployment.md#backups-and-recovery) for restores. Keep the shared Litestream service on manual startup.
 *   Keep the static Alpine server binary at `mnt/bin/marmot-server` up to date. Run `make deploy` to publish the server, browser assets, and docs. After publishing a changed binary, restart the service with `ssh ocean 'doas rc-service marmot restart'`.
-*   During independent development the development database can be rebuilt as needed. At handover retire this permission, archive the seed, preserve the live database and follow the [release and migration procedure](doc/deployment.md#release-and-migration-procedure). Breaking changes remain possible.
-*   Keep `deploy/README.md`, `deploy/skills/marmot/` and `spec/api.md` aligned with the public client. Publish them under `mnt/llm/` with `make deploy`. Record client changes and migration steps in `deploy/changes.md`, keeping current usage in the guide and skill. Bump `client/release.json` for coordinated releases.
+*   Keep `deploy/README.md`, `deploy/skills/marmot/` and `spec/api.md` aligned with the public client. Publish them under `mnt/llm/` with `make deploy`. For every API change, bump `client/release.json` and add a dated entry to `deploy/changes.md` with affected interfaces, compatibility impact and client migration instructions. State explicitly when no client change is needed. Keep current usage in the guide and skill.

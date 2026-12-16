@@ -7,7 +7,8 @@ This file tracks open project-wide work. Keep term-specific findings and decisio
 First live scheduling round
 ---------------------------
 
-*   **Complete the [handover](doc/deployment.md#integration-handover).** Archive the seed, verify backups, provision separate administrator logins and mark the transition to durable edits.
+Shared development began [December 15, 2026](doc/deployment.md#integration-handover). Preserve live edits through migrations and document every API change in the [client changelog](deploy/changes.md).
+
 *   **Connect the UI.** Follow the [live guide](https://marmot.russross.com/llm/index.md) and [skill](https://marmot.russross.com/llm/marmot/SKILL.md). Test two editors, permissions, stale reviews, saving a placement and reviewing solver candidates on isolated data. Keep unsupported team rosters readable. Collect precise examples for same-day and simultaneous-course constraints.
 
 

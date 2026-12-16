@@ -6,7 +6,7 @@ The scheduling server owns one live SQLite database for one term. Start a fresh 
 Deployment and persistence
 --------------------------
 
-One shared deployment serves the UI integration and later faculty use. Keep disposable tests separate. At the explicit integration handover, archive the seed and treat the live database as the ongoing authority. Preserve edits across breaking changes with ordered migrations. Record operator and client steps separately in the [operations guide](../doc/deployment.md) and [client changes](../deploy/changes.md).
+One shared deployment serves the UI integration and later faculty use. Keep disposable tests separate. Since the December 15, 2026 handover the live database is authoritative. Never rerun the archived seed against it. Version and document every API change, including client migration steps or an explicit indication that none are needed. Preserve edits across breaking changes with ordered migrations. Record operator and client steps separately in the [operations guide](../doc/deployment.md) and [client changes](../deploy/changes.md).
 
 SQLite `user_version` identifies the last completed storage migration. Opening an empty store installs the current schema. Opening a recognized older store applies missing upgrades, checks foreign keys and installs the current schema in one immediate transaction. Reject unsupported versions and roll back failed schema changes. The offline `migrate` command opens an existing database and exercises service startup without a listener. Rehearse against a private backup first. An application release identifies compatible server, JS, WASM, declarations and documentation independently of schema version and term snapshot root.
 
@@ -29,7 +29,7 @@ Build and lifecycle
     data/seed-server --apply http://HOST:PORT
     marmot-solve https://HOST WORKER MAX_SECONDS MAX_MEMORY_MIB
 
-Local bootstrap creates the term and first administrator atomically. Seeding submits the input graph as one authenticated client draft. The optional seed placement is reviewed and committed through the same client draft path as an interactive placement. See [the import notes](../data/README.md). Keep the term identity stable. Publish initial inputs even when no placement exists. A solver can produce the first placement, including a partial one. Subsequent saves edit that same placement. Reporting tools use `marmot-report` to read verified snapshots. See [the worker protocol](solver.md).
+Use bootstrap and the seed importer only with new, isolated databases. Local bootstrap creates the term and first administrator atomically. Seeding submits the input graph as one authenticated client draft. The optional seed placement is reviewed and committed through the same client draft path as an interactive placement. See [the import notes](../data/README.md). Keep the term identity stable. Publish initial inputs even when no placement exists. A solver can produce the first placement, including a partial one. Subsequent saves edit that same placement. Reporting tools use `marmot-report` to read verified snapshots. See [the worker protocol](solver.md).
 
 Internal services
 -----------------

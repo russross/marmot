@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+umask 077
+export LC_ALL=C
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+db="$root/db/timetable.db"
+backup="$root/backup"
+test -s "$db"
+mkdir -p "$backup/daily" "$backup/weekly" "$backup/monthly" "$backup/yearly"
+exec 9>"$root/db/backup.lock"
+flock -n 9
+work=$(mktemp -d "$backup/.snapshot.XXXXXX")
+trap 'rm -f "$work/copy.db" "$work/copy.db.xz" "$work/copy.db-wal" "$work/copy.db-shm"; rmdir "$work"' EXIT
+today=$(date +%Y-%m-%d)
+name="marmot_$today.db.xz"
+sqlite3 -bail -readonly -cmd '.timeout 30000' "$db" ".backup '$work/copy.db'"
+test "$(sqlite3 -bail -list -noheader "$work/copy.db" 'PRAGMA integrity_check; PRAGMA foreign_key_check; SELECT count(*) FROM term_calendar;')" = "$(printf 'ok\n1')"
+xz "$work/copy.db"
+
+rotate() {
+    dir=$1
+    limit=$2
+    ln -f "$work/copy.db.xz" "$backup/$dir/$name"
+    set -- "$backup/$dir"/marmot_????-??-??.db.xz
+    while [ "$#" -gt "$limit" ]; do
+        rm "$1"
+        shift
+    done
+}
+
+rotate daily 10
+if [ "$(date -d "$today" +%w)" = 1 ]; then rotate weekly 10; fi
+case "$today" in
+    *-01) rotate monthly 12 ;;
+esac
+case "$today" in
+    *-12-24|*-05-11|*-08-07) ln -f "$work/copy.db.xz" "$backup/yearly/$name" ;;
+esac
+
+. /etc/conf.d/litestream
+export RCLONE_GCS_SERVICE_ACCOUNT_FILE="$GOOGLE_APPLICATION_CREDENTIALS"
+rclone sync "$backup" :gcs:codegrinder.russross.com/marmot/snapshots \
+    --include '/{daily,weekly,monthly,yearly}/marmot_????-??-??.db.xz' \
+    --gcs-bucket-policy-only --quiet

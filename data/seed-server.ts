@@ -16,6 +16,9 @@ const [option, endpoint, ...extra] = process.argv.slice(2);
 if (extra.length || (option !== "--dry-run" && option !== "--apply") || (option === "--apply") !== Boolean(endpoint)) {
     throw new Error("Usage: data/seed-server --dry-run | --apply SERVER_URL");
 }
+if (endpoint && new URL(endpoint).hostname.replace(/\.$/, "") === "marmot.russross.com") {
+    throw new Error("The shared database is authoritative. Seed only an isolated test instance.");
+}
 const child = Bun.spawnSync(["python3", fileURLToPath(new URL("term-plan.py", import.meta.url))], { stderr: "inherit" });
 if (child.exitCode !== 0) process.exit(child.exitCode);
 const plan = JSON.parse(child.stdout.toString()) as Plan;

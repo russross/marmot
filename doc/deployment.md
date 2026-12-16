@@ -8,7 +8,7 @@ Install Rust's `x86_64-unknown-linux-musl` and `wasm32-unknown-unknown` targets,
 
 The service runs as `russ` on `127.0.0.1:50051`. Install `deploy/marmot` as `/etc/init.d/marmot` and register it in the default runlevel. Import `deploy/Caddyfile` into the host's Caddy configuration. The site serves `/static/*` and `/llm/*` and proxies the gRPC service paths over h2c. The Caddy mappings follow the [reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) and [prefix stripping](https://caddyserver.com/docs/caddyfile/directives/handle_path) directives.
 
-For routine testing, run `bun run client/repl.ts https://marmot.russross.com` from a checkout with generated WASM bindings. Use `make -C client check` for isolated write tests.
+For read-only inspection, run `bun run client/repl.ts https://marmot.russross.com` from a checkout with generated WASM bindings. Use `make -C client check` for isolated write tests.
 
 Worker operation
 ----------------
@@ -28,29 +28,55 @@ Database
 
 The live database is `/home/russ/marmot/db/timetable.db` on the server. To diagnose a running deployment, run SQLite's `.backup` command on the server and copy the completed snapshot over SSHFS for local analysis. For example, run `sqlite3 ~/marmot/db/timetable.db '.backup /home/russ/marmot/db/diagnostic.db'` on the host. Open the copied snapshot locally.
 
-For a fresh isolated test term or the final independent development rebuild, stop the service and run `~/marmot/bin/marmot-server bootstrap ~/marmot/db/timetable.db TERM START END ADMIN [HOLIDAY...]` on the host as `russ`. Supply the initial password on standard input. Restart the service and use the repository's `data/seed-server` importer against the HTTPS endpoint for Fall 2027. Before handover only, for a development reset, stop the service before replacing the database and its WAL and SHM sidecars, then bootstrap again.
+The shared database is authoritative. Never run bootstrap or seed imports against it. For disposable instances follow the [isolated import instructions](../data/README.md#run). Keep test databases and credentials separate from the shared deployment.
+
+
+Backups and recovery
+--------------------
+
+The operator runs `deploy/backup-marmot-database` as `/home/russ/marmot/bin/backup-marmot-database` on ocean. Install with mode 0750 under the existing account. This is a separate installation from `make deploy`. The user's crontab runs it at 05:16 server local time, ten minutes after CodeGrinder.
+
+    16 5 * * * /home/russ/marmot/bin/backup-marmot-database
+
+The job takes a [SQLite online backup](https://www.sqlite.org/backup.html), checks integrity, foreign keys and the term, then compresses with xz. Hard links under `~/marmot/backup/` retain 10 daily, 10 Monday and 12 first-of-month copies. The yearly directory keeps May 11, August 7 and December 24 indefinitely. A retry replaces that day's snapshot. The filtered [rclone sync](https://rclone.org/commands/rclone_sync/) mirrors those rotations to `gs://codegrinder.russross.com/marmot/snapshots` using the GCS credential configured by `/etc/conf.d/litestream`. Keep the destination separate from CodeGrinder's snapshots and from both streaming replicas.
+
+The existing OpenRC service reads `/home/russ/litestream.yml`. Its second database is `/home/russ/marmot/db/timetable.db`. It uses the same GCS bucket and credentials with path `marmot/litestream`, 10-second sync, 24-hour snapshots and 48-hour retention. **Keep Litestream out of all startup runlevels.** After a reboot or VM restore check both databases against remote generations before manually starting the shared service. Coordinate maintenance with CodeGrinder. Never restore over a running service or allow a stale VM to sync over newer backups.
+
+For a private restore check on ocean as russ, use an empty directory and a distinct output name. The installed Litestream is v0.3.13.
+
+    umask 077
+    cd ~/marmot
+    work=$(mktemp -d db/restore.XXXXXX)
+    . /etc/conf.d/litestream
+    litestream generations -config ~/litestream.yml "$PWD/db/timetable.db"
+    litestream restore -config ~/litestream.yml -o "$work/stream.db" "$PWD/db/timetable.db"
+    sqlite3 "$work/stream.db" 'PRAGMA integrity_check; PRAGMA foreign_key_check;'
+    bin/marmot-server migrate "$work/stream.db"
+
+For a nightly restore, download the selected dated object with `rclone copyto` using `RCLONE_GCS_SERVICE_ACCOUNT_FILE=$GOOGLE_APPLICATION_CREDENTIALS`. Decompress into another new file with `xz -dc` and repeat the same checks. Compare the root and expected accounts and assignments. Keep recovered credentials and sessions private. Before an actual replacement, stop writes, preserve the current database, WAL and SHM, and coordinate stopping the shared replication service. Keep the old Litestream shadow directory with the old database. Verify recovered data before resuming replication for both applications.
 
 
 Integration handover
 --------------------
 
-Status is **independent development**. Publishing the integration library and documentation does not end this phase. Use the existing HTTPS endpoint throughout. David develops against the API and needs no operator access. Faculty access expands on this same deployment as roles and workflows become ready.
+**Shared development began December 15, 2026.** The live Fall 2027 database on ocean is the source of truth. Preserve all edits through migrations. The shared endpoint serves David through the API and will gradually open to faculty. Keep tests that write data on isolated instances.
 
-1.  Agree on the final dataset before accepting shared edits. The current development seed includes historical enrollment. Use the [seed instructions](../data/README.md) only for any remaining pre-handover rebuilds. Verify 585 registrations, 475 physical meetings, 453 placements and 22 unplaced against the original baseline. Document any intentional differences.
-2.  Archive the seed sources, overrides, importer revision, generated plan, issue list, release and baseline root privately. Take a consistent database backup and verify a restore on an isolated instance. Keep credentials and database copies outside public paths and version control.
-3.  From the operator's [REPL](../client/README.md#administration), sign in as the bootstrap administrator acting as `college-admin`. Verify that the two short account names are unused. Review and commit `policy admin russ on create -- admin david on create`. Stage `password set russ PRIVATE_FILE` and `password set david OTHER_PRIVATE_FILE` separately, reviewing and committing each. Use distinct private files. Keep regular faculty accounts separate. Verify both logins and the explicit administrator role before removing bootstrap authority and clearing its password. Verify ordinary faculty logins have no implicit administrator role.
-4.  Rehearse two concurrent editors, stale review and recovery, a denied write, a controlled placement and a solver candidate on isolated data. Check the public [guide](https://marmot.russross.com/llm/index.md) from a client origin without repository access.
-5.  Record the handover date, release, database version, verified root and backup location in the private operations record. Update this status, [working instructions](../AGENTS.md#development-deployment) and [roadmap](../TODO.md) together. Retire the development reset permission. From this point the live database owns all edits. Never rebuild it from the archived seed or rerun the importer against it.
-6.  Provide David the endpoint, [live skill](https://marmot.russross.com/llm/marmot/SKILL.md), guide, release and account name. Deliver his password privately, separate from agent instructions. Keep destructive tests on isolated instances.
+The handover baseline is release `2026-12-15.2`, storage version 1 and authorization schema 7. It contains 585 registrations with historical enrollment, 475 meetings, 453 assignments and 22 unplaced meetings. Only `russ` and `david` held the administrator role at handover. Both logins passed independent API checks. The bootstrap account lost its role, password and sessions. When restoring an older backup verify that retired access stays disabled before reopening the service.
+
+The private `~/marmot/archive/` directory on ocean and the matching GCS prefix `marmot/archive/` hold the original seed package `fall2027-0acb939.tar.xz` and the separate `handover-2026-12-15/` directory with a verified database snapshot, root, release information and checksums. Nightly and Litestream restores independently matched the handover root. Use the latest appropriate recovery point for subsequent edits. The seed is historical evidence only.
 
 
 Release and migration procedure
 -------------------------------
 
-*   Assign a release in `client/release.json`. Update the API reference, skill, guide and [client change log](../deploy/changes.md) together. For each breaking change give affected calls, replacements, conversion steps and a verification example. Record database steps below with the source and destination versions. Include changes that need no SQL.
+*   Assign a release in `client/release.json`. Update the API reference, skill, guide and [client change log](../deploy/changes.md) together. For every API change add a dated release entry covering affected interfaces, compatibility impact and migration steps, including an explicit statement when no action is required. For breaking changes give replacements and a verification example. Record database steps below with the source and destination versions. Include changes that need no SQL.
 *   Add ordered upgrades in `src/store/migrations/` and register them in `src/store/migrations.rs`. Keep fresh schema creation equivalent. Test preservation, failure and reopening. Run `make server-alpine` and rehearse the new binary with `marmot-server migrate COPY.db` against a private SQLite backup. This modifies the copy. Compare integrity, foreign keys, accounts, grants, history, placements and the expected published root.
 *   Coordinate a write pause before incompatible changes. Drain active work and stop the service. Keep a final SQLite backup and copies of the previous binary, static assets and documentation together. Publish with `make deploy`, migrate the stopped database with the deployed binary, then start the service. Startup also applies pending upgrades. Keep clients paused until verification succeeds.
 *   Compare `marmot-server --version`, `/llm/release.json` and the browser export `release`. Check `PRAGMA user_version`, `integrity_check`, `foreign_key_check`, expected data changes and the public browser example. Reload clients and resume edits. Before accepting writes, a failed upgrade can be reverted by restoring the entire saved set with the service stopped and sidecars kept separate. Once new writes exist, preserve them and repair forward.
+
+### 2026-12-15.2 · authoritative baseline
+
+The final pre-handover rebuild included historical enrollment, student groups and room allocation. The transition itself changed account access only. Future storage and authorization changes must upgrade this baseline without recreating the term.
 
 ### 2026-12-15.1 · schema 0 to 1
 

@@ -86,7 +86,7 @@ Run
     make -C client wasm
     data/seed-server --apply http://127.0.0.1:50051
 
-The dry run emits editable records, eligible seed placement candidates, and grouped review issues without opening a server connection. Bootstrap the destination as `Fall 2027`. Set `MARMOT_ACCOUNT` and `MARMOT_PASSWORD_FILE` for apply. The importer stages all input records through the client and commits one authenticated input batch. The server prepares that batch once. The importer then reviews and commits the seed placement against the published inputs. Repeating the same import reuses existing records. During development, rebuild when changing inputs in a way that removes old keys or placements. After the final rebuild, make corrections through the UI and stop running the importer against that database.
+The dry run emits editable records, eligible seed placement candidates, and grouped review issues without opening a server connection. Bootstrap the destination as `Fall 2027`. Set `MARMOT_ACCOUNT` and `MARMOT_PASSWORD_FILE` for apply. The importer stages all input records through the client and commits one authenticated input batch. The server prepares that batch once. The importer then reviews and commits the seed placement against the published inputs. Use only disposable instances. Since December 15, 2026 the archived seed is historical and the shared term is authoritative. The importer rejects the shared hostname. Never point it at a proxy to the shared term. Make live corrections through reviewed API edits or documented data migrations.
 
 `data/audit` reads the verified server snapshot for further review.
 
