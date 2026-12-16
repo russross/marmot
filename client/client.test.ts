@@ -1,8 +1,9 @@
+import { connect as startClient, from } from "./index";
 import { spyOn, afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connect, addSection, shareMeeting, concurrentTeaching, supplementalInstruction, type Inspection, type ObservedChange, type SessionEvent } from "./index";
+import { connect, addSection, shareMeeting, concurrentTeaching, supplementalInstruction, type Inspection, type ObservedChange, type SessionEvent } from "./engine";
 
 import { decode_session, encode_login } from "./generated/marmot_browser.js";
 import { Transport } from "./transport";
@@ -942,4 +943,172 @@ test("REPL solve options preserve explicit scope and engine limits", () => {
         .toMatchObject({personal:true,settings:{dfsDepth:3,improve:true}});
     expect(() => solveRequest(["work","live","search","10","128","--"])).toThrow();
     expect(() => solveRequest(["work","draft","sat","10","128","typo"])).toThrow();
+});
+
+test("published API traverses both directions, isolates draft and verifies reviews", async () => {
+    const session = await startClient(endpoint, { credentials });
+    try {
+        const name = "Graph department";
+        const query = from("department", name).via("programs").select("name").include("owner", "name");
+        const counts: number[] = [];
+        const stop = session.live.watch(query, (event) => {
+            if (event.status === "ready") counts.push(event.snapshot.rows.length);
+        });
+        const department = { kind: "department", key: name } as const;
+        const program = { kind: "program", key: "Graph program" } as const;
+        await session.draft.stage([
+            { action: "add", ref: department, fields: {} },
+            { action: "add", ref: program, fields: { department: name } },
+        ]);
+        expect(session.draft.query(query).rows[0].owner[0].ref).toEqual(department);
+        expect(counts).toEqual([0]);
+        const review = session.draft.review();
+        expect(review.decision?.status).toBe("accepted");
+        await expect(session.draft.commit(structuredClone(review))).rejects.toThrow();
+        await session.draft.commit(review);
+        expect(counts).toEqual([0, 1]);
+        stop();
+        expect(session.live.query(JSON.parse(JSON.stringify(query))).rows).toEqual(session.live.query(query).rows);
+        expect(session.live.explain(program, "owner", department).present).toBe(true);
+        expect(() => session.live.query({ from: program, steps: [{ via: "missing" }] })).toThrow();
+    } finally {
+        session.close();
+    }
+});
+
+test("dynamic program authority follows selectors and separates roster from soft priority", async () => {
+    const admin = await startClient(endpoint, { credentials });
+    const department = "Graph CS",
+        program = "Graph MS",
+        faculty = "Graph Jeff",
+        other = "Graph colleague";
+    const group = { kind: "conflict_group", key: "Core", department, program } as const;
+    const section = { kind: "section", key: "SD 6100-01" } as const;
+    const scope = { kind: "program", name: program, withinDepartment: department } as const;
+    try {
+        await admin.draft.stage([
+            { action: "add", ref: { kind: "department", key: department }, fields: {} },
+            { action: "add", ref: { kind: "department", key: "Graph Math" }, fields: {} },
+            { action: "add", ref: { kind: "program", key: program }, fields: { department } },
+            { action: "add", ref: { kind: "faculty", key: faculty }, fields: { department } },
+            { action: "add", ref: { kind: "faculty", key: other }, fields: { department: "Graph Math" } },
+            ...["SD 6100", "CS 6100"].flatMap((code) => [
+                {
+                    action: "add" as const,
+                    ref: { kind: "course" as const, key: code },
+                    fields: { department, title: code },
+                },
+                {
+                    action: "add" as const,
+                    ref: { kind: "section" as const, key: code + "-01" },
+                    fields: { course: code, department, unscheduled: true },
+                },
+            ]),
+            { action: "add", ref: group, fields: { courses: ["SD 6100", "CS 6100"], priority: 4 } },
+        ]);
+        const review = admin.draft.review();
+        expect(review.decision).toMatchObject({ status: "accepted" });
+        await admin.draft.commit(review);
+        await admin.setPassword(faculty, "example");
+        await admin.policy.commit(
+            await admin.policy.review([
+                {
+                    kind: "issueGrant",
+                    grantee: faculty,
+                    action: "SectionRoster",
+                    name: "SD roster",
+                    scope: { ...scope, subject: "SD" },
+                },
+                { kind: "issueGrant", grantee: faculty, action: "ConflictPriority", name: "MS priority", scope },
+            ]),
+        );
+        const s = await startClient(endpoint, { credentials: { account: faculty, password: "example" } });
+        try {
+            const selected = from("section").exists("programs", from("program", program));
+            expect(s.live.query(selected.count()).rows).toEqual([2]);
+            const query = selected.select("code");
+            const page = s.live.page(query, 1);
+            expect(s.live.page(query, 1, page.next!).rows[0].ref).toEqual(section);
+            expect(s.live.batch({ all: query, sd: selected.prefix("code", "SD ").select() }).rows[0].sd).toHaveLength(
+                1,
+            );
+            expect(s.live.explain(section, "programs", { kind: "program", key: program }).sources).toEqual([group]);
+            expect(
+                s
+                    .check([
+                        { action: "SectionRoster", ref: section },
+                        { action: "SectionRoster", ref: { kind: "section", key: "CS 6100-01" } },
+                        { action: "FacultyProfile", ref: { kind: "faculty", key: other } },
+                        { action: "ConflictPriority", ref: group },
+                        { action: "ProgramRequirements", ref: group },
+                    ])
+                    .map((x) => x.allowed),
+            ).toEqual([true, false, false, true, false]);
+            await s.draft.stage([
+                { action: "link", ref: section, via: "instructors", to: { kind: "faculty", key: other } },
+                { action: "edit", ref: group, fields: { priority: 3 } },
+            ]);
+            const ready = s.draft.review();
+            expect(ready.decision).toMatchObject({ status: "accepted" });
+            await s.draft.commit(ready);
+            expect(() => s.live.page(query, 1, page.next!)).toThrow("Stale");
+            await s.draft.stage([{ action: "edit", ref: group, fields: { courses: [] } }]);
+            expect(s.draft.review().decision?.status).toBe("denied");
+            s.draft.discard();
+            await admin.draft.stage([{ action: "edit", ref: group, fields: { courses: ["CS 6100"] } }]);
+            await admin.draft.refresh();
+            await admin.draft.commit(admin.draft.review());
+        } finally {
+            s.close();
+        }
+        const fresh = await startClient(endpoint, { credentials: { account: faculty, password: "example" } });
+        try {
+            expect(fresh.check([{ action: "SectionRoster", ref: section }])[0].allowed).toBe(false);
+        } finally {
+            fresh.close();
+        }
+    } finally {
+        admin.close();
+    }
+});
+
+test("MCP stdio negotiates discovery, queries and pulls watch updates", async () => {
+    const query = { from: { kind: "term" }, steps: [], select: ["name"] };
+    const messages = [
+        {
+            id: 1,
+            method: "initialize",
+            params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+        },
+        { method: "notifications/initialized" },
+        { id: 2, method: "tools/list" },
+        { id: 3, method: "tools/call", params: { name: "query", arguments: { query } } },
+        { id: 4, method: "tools/call", params: { name: "watch", arguments: { query } } },
+        {
+            id: 5,
+            method: "tools/call",
+            params: { name: "query", arguments: { query: { ...query, steps: [{ via: "bad" }] } } },
+        },
+    ];
+    const child = Bun.spawn(["bun", "run", new URL("./repl.ts", import.meta.url).pathname, "--mcp", endpoint], {
+        stdin: Buffer.from(messages.map((m) => JSON.stringify({ ...m, jsonrpc: "2.0" })).join("\n") + "\n"),
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    const [out, err, exit] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+    ]);
+    expect(err).toBe("");
+    expect(exit).toBe(0);
+    const replies = out
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    expect(replies.map((r) => r.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(replies[0].result.protocolVersion).toBe("2025-11-25");
+    expect(replies[1].result.tools).toContainEqual(expect.objectContaining({ name: "solve" }));
+    expect(JSON.parse(replies[2].result.content[0].text).rows[0].fields.name).toBe("Test Term");
+    expect(replies[4].result.isError).toBe(true);
 });

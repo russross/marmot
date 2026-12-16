@@ -9,7 +9,7 @@ Build and run
 3.  Start a scheduling server and seed a fresh term if needed. See [Term server](../spec/server.md).
 4.  Run `bun run client/repl.ts https://marmot.russross.com`. Run `make -C client check` to type-check and exercise synchronization against a disposable server.
 
-The terminal and browser use the same entry point and WebAssembly module. Bun reads the generated module locally. For browser deployment, run `make -C client browser` and publish `client/generated/browser/marmot.js` and `marmot_browser_bg.wasm` together. Serve the WASM with `Content-Type: application/wasm`. Use a same-origin URL that forwards gRPC-Web POSTs to the server and streams response bodies without buffering. A cross-origin deployment needs its own CORS configuration. The server URL may include a proxy prefix, which must be stripped before the request reaches the gRPC service.
+The JSON terminal and browser use the same public entry point. The interactive command interpreter uses the internal session engine. Bun reads the generated module locally. For browser deployment, run `make -C client browser` and publish `client/generated/browser/marmot.js` and `marmot_browser_bg.wasm` together. Serve the WASM with `Content-Type: application/wasm`. Use a same-origin URL that forwards gRPC-Web POSTs to the server and streams response bodies without buffering. A cross-origin deployment needs its own CORS configuration. The server URL may include a proxy prefix, which must be stripped before the request reaches the gRPC service.
 
 
 Terminal workflow
@@ -112,3 +112,23 @@ Use `password set ACCOUNT FILE` to stage a password read from a private file, or
 See the [client session API](../spec/api.md) for inspection, editing and draft semantics.
 
 See [deployment and UI integration](../deploy/README.md) for the shared development server and published TypeScript declarations.
+
+
+JSON adapter
+------------
+
+Run `bun run client/repl.ts --json SERVER_URL`. Keep stdin open across requests. Each line is one JSON object with a unique string id. Replies carry id and result or error. Watch updates carry watch (the creating request id) and event. The initial event precedes the acknowledgment.
+
+    {"id":"1","op":"describe"}
+    {"id":"2","op":"watch","query":{"from":{"kind":"section"},"steps":[{"prefix":{"field":"code","value":"SD "}}],"select":["code"]}}
+    {"id":"3","op":"unwatch","handle":"2"}
+
+Use query, watch or explain with optional draft true. Check accepts requests. Stage accepts changes. Review returns a handle and the current draft evaluation. Commit and discard require that handle. Refresh acknowledges new before-values. Policy takes a separate batch of changes and returns its own review handle. Use state and score for inspection. Closing stdin never commits. An unresolved transaction produces a nonzero exit.
+
+
+MCP over stdio
+--------------
+
+Use `bun run client/repl.ts --mcp SERVER_URL` with the same credential environment. The server advertises its tools through tools/list. Each tool accepts the JSON adapter fields without id or op. Use watch or watchBatch then poll with the returned handle. Poll returns the latest event or an unchanged marker. Use unwatch to release it. Standard output carries JSON-RPC only.
+
+Both adapters support batch and page, destinations, placement and adopt, workers, solve, status and cancel. Use placement with explicit edits and optional initialize, then adopt using the returned handle. Review and commit are separate. Solve accepts a request object. Use status and cancel with the run identifier.

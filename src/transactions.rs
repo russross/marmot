@@ -3,6 +3,7 @@ use crate::authorization::{Action, GrantBook, record_key};
 use crate::input::{Input, SectionBlock};
 use crate::prepared_input::SolverSnapshot;
 use crate::published::Published;
+use crate::relationships::ListingSelectors;
 use crate::solver::{Schedule, move_section};
 use crate::wire::record::Value;
 use crate::wire::{
@@ -205,7 +206,7 @@ pub fn preview_commit_with_score_guard(
     if college_admin && !state.college_administrators.iter().any(|administrator| administrator == actor) {
         return Err(CommitError::Forbidden);
     }
-    let book = GrantBook::from_wire(request.term.clone(), state).map_err(invalid)?;
+    let book = GrantBook::from_wire(request.term.clone(), state).map_err(invalid)?.with_records(&base)?;
     let authority = CommitAuthority { book: &book, actor, college_admin, term: &request.term };
     let transaction = SchedulingTransaction::parse(request)?;
     let mut records = apply_changes(&base, &transaction.changes)?;
@@ -1836,8 +1837,7 @@ fn collect_conflicts<'a>(
     let mut hard_groups = BTreeMap::<_, Vec<_>>::new();
     let mut per_program = BTreeMap::<_, (Option<u32>, u32)>::new();
     for group in groups.values().copied().chain(&projected) {
-        let mut courses = BTreeSet::new();
-        let mut explicit = BTreeSet::new();
+        let mut selectors = ListingSelectors::default();
         let mut visited = BTreeSet::new();
         let mut pending = vec![group];
 
@@ -1847,8 +1847,8 @@ fn collect_conflicts<'a>(
             if !visited.insert(member.name.as_str()) {
                 continue;
             }
-            courses.extend(member.courses.iter().map(String::as_str));
-            explicit.extend(member.sections.iter().map(String::as_str));
+            selectors.courses.extend(member.courses.iter().map(String::as_str));
+            selectors.explicit.extend(member.sections.iter().map(String::as_str));
             for name in &member.includes {
                 pending.push(
                     *groups
@@ -1857,13 +1857,12 @@ fn collect_conflicts<'a>(
                 );
             }
         }
-        if explicit.iter().any(|section| !meetings.all.contains_key(section)) {
+        if selectors.explicit.iter().any(|section| !meetings.all.contains_key(section)) {
             return Err(invalid(format!("unknown section in conflict group {}", group.name)));
         }
-        let members: Vec<_> = sections
-            .values()
-            .filter(|section| explicit.contains(section.code.as_str()) || courses.contains(section.course.as_str()))
-            .collect();
+        let members: Vec<_> =
+            sections.values().filter(|section| selectors.selects(&section.code, &section.course)).collect();
+        let explicit = selectors.explicit;
         for (i, first) in members.iter().enumerate() {
             for second in &members[i + 1..] {
                 // Course-only membership does not create a conflict

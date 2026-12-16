@@ -135,3 +135,15 @@ Room allocation
 A room grants equal access to a set of departments. Empty means open to all. Resolve department from the physical meeting's owning registration. This is an additional check when introducing options. A nonadministrator needs ordinary section authority and `SpecifyRoom` on the concrete room. Outside the room's allocation, also require the delegable `OverrideRoomAllocation` on that room. Check the final department and allocation, including direct options, tag expansion and effective room domains transferred between departments. Renames preserve references and previous permissions. Existing choices survive allocation changes.
 
 Use `AllocateRoom` to change a room's department list, including creating or removing a room with a nonempty allocation. Room identity, capacity and building edits use `Room`. Neither allocation nor override grants `PlaceInRoom`, displaces another meeting or changes solver scoring. College administrators can introduce options across departments.
+
+
+Relationship scopes
+-------------------
+
+Authorization schema 8 admits a program name with optional conjunctive owning department and subject conditions. Storage binds the program record and any department with cascading foreign keys. An absent program predicate denotes a conventional term, department or exact resource target. An empty stored program subject means all subjects in a program scope. A nonempty subject must be one token.
+
+Use [structural membership](relationships.md) from the committed graph. Derive subject from the original course code token before the first space. Check numbered membership and assignment selectors against their listing and physical meetings against their owner. Project curriculum groups under their program without a subject. Present Program and Subject as typed Cedar facts. Neither curriculum interest nor instruction is hierarchy containment. A changed curriculum affects subsequent requests at publication. A batch cannot create its own grant by adding a selector. Retain independent source and destination owner checks and all shared effects.
+
+Children may add conditions. For a concrete child recheck every ancestor on that actual resource. An existing CurriculumRule grant covers both ProgramRequirements and ConflictPriority and its restrictions apply to both. Check the narrower action for each changed facet. Student requirements, selected courses, selected listings and group includes require ProgramRequirements. Soft priority changes require ConflictPriority. Other group fields, creation, removal and anti-conflicts retain CurriculumRule. Require all applicable actions on mixed replacements. Preserve transitive hard protection in both graphs.
+
+SectionScheduling expands to SectionRoster, SectionDelivery, SectionRoomOptions and SectionTimeOptions. ProgramAdvising expands to ProgramRequirements and ConflictPriority. Persist the expanded individual grants. Cross-department teaching changes computed workload without conferring personnel authority. Ordinary room specification, exceptional meetings, placement, program definition and delegation remain separate decisions.

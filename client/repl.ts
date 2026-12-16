@@ -1,5 +1,6 @@
+import { agent } from "./agent";
 import { clearLine, createInterface, cursorTo } from "node:readline";
-import { connect, inputLabel, kinds, scopeLabel, type Inspection, type Lint, type Kind, type Scope, type Session, type Summary } from "./index";
+import { connect, inputLabel, kinds, scopeLabel, type Inspection, type Lint, type Kind, type Scope, type Session, type Summary } from "./engine";
 
 import { Administration, adminHelp } from "./repl-admin";
 import { schedule, schedulingHelp } from "./repl-scheduling";
@@ -217,12 +218,14 @@ export class Terminal {
 
 async function main(): Promise<void> {
     if (process.argv[2] === "-h" || process.argv[2] === "--help") {
-        console.log("Usage: bun run client/repl.ts [SERVER_URL]");
+        console.log("Usage: bun run client/repl.ts [--json|--mcp] [SERVER_URL]");
         printHelp();
         return;
     }
-    const endpoint = process.argv[2] ?? "http://127.0.0.1:50051";
-    if (process.argv.length > 3) throw new Error("Usage: bun run repl.ts [SERVER_URL]");
+    const mcp = process.argv[2] === "--mcp";
+    const json = mcp || process.argv[2] === "--json";
+    const endpoint = process.argv[json ? 3 : 2] ?? "http://127.0.0.1:50051";
+    if (process.argv.length > (json ? 4 : 3)) throw new Error("Usage: bun run repl.ts [--json|--mcp] [SERVER_URL]");
     const account = process.env.MARMOT_ACCOUNT;
     const passwordFile = process.env.MARMOT_PASSWORD_FILE;
     if (Boolean(account) !== Boolean(passwordFile)) throw new Error("Set both MARMOT_ACCOUNT and MARMOT_PASSWORD_FILE.");
@@ -231,6 +234,7 @@ async function main(): Promise<void> {
         password: (await Bun.file(passwordFile).text()).replace(/[\r\n]+$/, ""),
         actingRole: process.env.MARMOT_ACTING_ROLE === "college-admin" ? "college-admin" as const : undefined,
     } : undefined;
+    if (json) return agent(endpoint, credentials,mcp);
     const session = await connect(endpoint, { credentials });
     const repl = new Terminal(session);
     const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);

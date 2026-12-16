@@ -13,6 +13,10 @@ pub mod preparation;
 #[cfg(any(feature = "authorization", feature = "worker", feature = "reports"))]
 mod prepared_input;
 pub mod print;
+#[cfg(feature = "authorization")]
+pub mod queries;
+#[cfg(feature = "authorization")]
+pub mod relationships;
 #[cfg(any(feature = "authorization", feature = "worker", feature = "reports"))]
 mod remote_preferences;
 #[cfg(feature = "sat")]

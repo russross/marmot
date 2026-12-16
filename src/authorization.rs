@@ -12,7 +12,7 @@ mod resources;
 pub use facets::changed_facets;
 pub use resources::{RecordResource, authorize_record_change, record_key, record_resource, scope_resource};
 
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 macro_rules! actions {
     ($($action:ident),+ $(,)?) => {
@@ -34,6 +34,8 @@ actions!(
     Department,
     ProgramProfile,
     CurriculumRule,
+    ProgramRequirements,
+    ConflictPriority,
     Building,
     Room,
     Slot,
@@ -74,6 +76,11 @@ actions!(
 );
 
 impl Action {
+    pub(crate) fn covers(self, action: Self) -> bool {
+        self == action
+            || self == Self::CurriculumRule && matches!(action, Self::ConflictPriority | Self::ProgramRequirements)
+    }
+
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|action| action.name() == name)
     }
@@ -85,6 +92,7 @@ impl Action {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Scope<'a> {
+    Program { name: &'a str, department: Option<&'a str>, subject: Option<&'a str>, term: &'a str },
     Term(&'a str),
     Department(&'a str),
     Resource(&'a str),
@@ -94,6 +102,7 @@ pub enum Scope<'a> {
 impl Scope<'_> {
     fn uid(self) -> EntityUid {
         match self {
+            Self::Program { term, .. } => uid("Term", term),
             Self::Term(key) => uid("Term", key),
             Self::Department(key) => uid("Department", key),
             Self::Resource(key) | Self::DepartmentResource { resource: key, .. } => uid("Resource", key),
@@ -108,6 +117,8 @@ pub struct Resource<'a> {
     pub department: Option<&'a str>,
     pub faculty_owner: Option<&'a str>,
     pub instructors: &'a [String],
+    pub programs: &'a [String],
+    pub subject: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,7 +138,7 @@ pub struct Binding<'a> {
 
 static SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     let mut source = String::from(
-        "entity User; entity Term; entity Department in Term; entity Resource in [Term, Department] { facultyOwner?: User, instructors?: Set<User> };",
+        "entity Program; entity Subject; entity User; entity Term; entity Department in Term; entity Resource in [Term, Department] { facultyOwner?: User, instructors?: Set<User>, programs?: Set<Program>, subject?: Subject };",
     );
     for action in Action::ALL {
         source.push_str(&format!(
@@ -214,7 +225,18 @@ impl Authorization {
                 Effect::Forbid => ("forbid", " unless {context.collegeAdmin}"),
             };
             let mut template_name = format!("builtin:{effect}:{}", binding.action.name());
-            let within_department = if let Scope::DepartmentResource { department, .. } = binding.scope {
+            let within_department = if let Scope::Program { name, department, subject, .. } = binding.scope {
+                let program = uid("Program", name);
+                let mut test = format!("resource has programs && resource.programs.contains({program})");
+                if let Some(d) = department {
+                    test.push_str(&format!(" && resource in {}", uid("Department", d)));
+                }
+                if let Some(s) = subject {
+                    test.push_str(&format!(" && resource has subject && resource.subject == {}", uid("Subject", s)));
+                }
+                template_name.push_str(&test);
+                format!(" when {{ {test} }}")
+            } else if let Scope::DepartmentResource { department, .. } = binding.scope {
                 let department = uid("Department", department);
                 template_name.push_str(&format!(":{department}"));
                 format!(" when {{resource in {department}}}")
@@ -223,7 +245,10 @@ impl Authorization {
             };
             let template_id = PolicyId::new(template_name);
             if policies.template(&template_id).is_none() {
-                let action_constraint = if binding.effect == Effect::Forbid && binding.action == Action::Placement {
+                let action_constraint = if binding.action == Action::CurriculumRule {
+                    r#"action in [Action::"CurriculumRule", Action::"ProgramRequirements", Action::"ConflictPriority"]"#
+                        .to_owned()
+                } else if binding.effect == Effect::Forbid && binding.action == Action::Placement {
                     "action in [Action::\"Placement\", Action::\"PersonalPlacement\"]".to_owned()
                 } else {
                     format!("action == Action::\"{}\"", binding.action.name())
@@ -296,6 +321,17 @@ impl Authorization {
         }
         entities.push(Entity::new_no_attrs(term, Default::default()));
         let mut relations = Vec::new();
+        if !resource.programs.is_empty() {
+            relations.push((
+                "programs".into(),
+                RestrictedExpression::new_set(
+                    resource.programs.iter().map(|name| RestrictedExpression::new_entity_uid(uid("Program", name))),
+                ),
+            ));
+        }
+        if let Some(s) = resource.subject {
+            relations.push(("subject".into(), RestrictedExpression::new_entity_uid(uid("Subject", s))));
+        }
         if let Some(owner) = resource.faculty_owner {
             relations.push(("facultyOwner".into(), RestrictedExpression::new_entity_uid(uid("User", owner))));
         }
@@ -365,6 +401,7 @@ mod tests {
             department: Some("Computing"),
             faculty_owner: Some("Alice"),
             instructors: &instructors,
+            ..Default::default()
         };
         assert!(policy.allows("Alice", false, Action::FacultyPreferences, resource).unwrap());
         assert!(!policy.allows("Bob", false, Action::FacultyPreferences, resource).unwrap());

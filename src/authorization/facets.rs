@@ -148,6 +148,32 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
                 actions.push(CourseOfferingPlan);
             }
         }
+        (Some(Value::ConflictGroup(a)), Some(Value::ConflictGroup(b))) => {
+            if a.priority != b.priority {
+                actions.push(ConflictPriority);
+            }
+            if (&a.courses, &a.sections, &a.includes) != (&b.courses, &b.sections, &b.includes) {
+                actions.push(ProgramRequirements);
+            }
+            if (&a.name, &a.department, &a.program, &a.description, a.reduction)
+                != (&b.name, &b.department, &b.program, &b.description, b.reduction)
+            {
+                actions.push(CurriculumRule);
+            }
+        }
+        (Some(Value::StudentGroup(a)), Some(Value::StudentGroup(b))) => {
+            if a.priority != b.priority {
+                actions.push(ConflictPriority);
+            }
+            if a.requirements != b.requirements {
+                actions.push(ProgramRequirements);
+            }
+            if (&a.name, &a.department, &a.program, &a.description, a.enabled, a.headcount)
+                != (&b.name, &b.department, &b.program, &b.description, b.enabled, b.headcount)
+            {
+                actions.push(CurriculumRule);
+            }
+        }
         (before, after) => {
             actions.extend(before.into_iter().flat_map(facets).copied());
             for action in after.into_iter().flat_map(facets).copied() {

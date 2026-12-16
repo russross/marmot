@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS scheduling_grant (
     resource TEXT,
     delegable INTEGER NOT NULL CHECK(delegable IN (0, 1)),
     within_department TEXT,
+    program_subject TEXT CHECK(program_subject IS NULL OR scope='record'),
     requires_membership INTEGER NOT NULL DEFAULT 0 CHECK(requires_membership IN (0, 1)),
     department_kind TEXT NOT NULL DEFAULT 'department' CHECK(department_kind = 'department'),
     root_issuer TEXT GENERATED ALWAYS AS (CASE WHEN parent IS NULL THEN issuer END) VIRTUAL
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS scheduling_restriction (
     scope TEXT NOT NULL CHECK(scope IN ('term', 'department', 'record')),
     resource TEXT,
     within_department TEXT,
+    program_subject TEXT CHECK(program_subject IS NULL OR scope='record'),
     department_kind TEXT NOT NULL DEFAULT 'department' CHECK(department_kind = 'department'),
     CHECK(within_department IS NULL OR scope = 'record'),
     FOREIGN KEY(department_kind, within_department) REFERENCES authorization_resource(kind, name) ON UPDATE CASCADE ON DELETE CASCADE,
@@ -142,7 +144,7 @@ pub fn load(db: &Connection, term: &str) -> Result<GrantBook, CommitError> {
     let password_self_service = string_set(db, "SELECT account FROM password_self_service")?;
     let mut grants = Vec::new();
     let mut statement = db.prepare(
-        "SELECT name, grantee, issuer, parent, action, scope, resource, delegable, within_department FROM scheduling_grant ORDER BY name",
+        "SELECT name, grantee, issuer, parent, action, scope, resource, delegable, within_department, program_subject FROM scheduling_grant ORDER BY name",
     )?;
     while statement.next()? == State::Row {
         grants.push(Grant {
@@ -157,7 +159,7 @@ pub fn load(db: &Connection, term: &str) -> Result<GrantBook, CommitError> {
     }
     let mut restrictions = Vec::new();
     let mut statement = db.prepare(
-        "SELECT name, actor, action, scope, resource, within_department FROM scheduling_restriction ORDER BY name",
+        "SELECT name, actor, action, scope, resource, within_department, program_subject FROM scheduling_restriction ORDER BY name",
     )?;
     while statement.next()? == State::Row {
         restrictions.push(Restriction {
@@ -183,7 +185,7 @@ pub fn load(db: &Connection, term: &str) -> Result<GrantBook, CommitError> {
 
 pub fn insert_grant(db: &Connection, grant: &Grant) -> Result<(), CommitError> {
     let (scope, resource) = scope_fields(&grant.scope);
-    let mut statement = db.prepare("INSERT INTO scheduling_grant (name, grantee, issuer, parent, action, scope, resource, delegable, within_department) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
+    let mut statement = db.prepare("INSERT INTO scheduling_grant (name, grantee, issuer, parent, action, scope, resource, delegable, within_department,program_subject) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")?;
     statement.bind((1, grant.name.as_str()))?;
     statement.bind((2, grant.grantee.as_str()))?;
     statement.bind((3, grant.issuer.as_str()))?;
@@ -193,6 +195,7 @@ pub fn insert_grant(db: &Connection, grant: &Grant) -> Result<(), CommitError> {
     statement.bind((7, resource.as_deref()))?;
     statement.bind((8, i64::from(grant.delegable)))?;
     statement.bind((9, scope_department(&grant.scope).as_deref()))?;
+    statement.bind((10, subject(&grant.scope)))?;
     statement.next()?;
     Ok(())
 }
@@ -236,8 +239,8 @@ pub fn revoke_grant(db: &Connection, name: &str) -> Result<(), CommitError> {
 pub fn insert_restriction(db: &Connection, restriction: &Restriction) -> Result<(), CommitError> {
     let (scope, resource) = scope_fields(&restriction.scope);
     let mut statement = db.prepare(
-        "INSERT INTO scheduling_restriction (name, actor, action, scope, resource, within_department)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO scheduling_restriction (name, actor, action, scope, resource, within_department,program_subject)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
     statement.bind((1, restriction.name.as_str()))?;
     statement.bind((2, restriction.actor.as_str()))?;
@@ -245,6 +248,7 @@ pub fn insert_restriction(db: &Connection, restriction: &Restriction) -> Result<
     statement.bind((4, scope))?;
     statement.bind((5, resource.as_deref()))?;
     statement.bind((6, scope_department(&restriction.scope).as_deref()))?;
+    statement.bind((7, subject(&restriction.scope)))?;
     statement.next()?;
     Ok(())
 }
@@ -346,6 +350,18 @@ fn read_action(row: &Statement<'_>, index: usize) -> Result<Action, CommitError>
 fn read_scope(row: &Statement<'_>, index: usize, department_index: usize) -> Result<GrantScope, CommitError> {
     let kind: String = row.read(index)?;
     let department = row.read::<Option<String>, _>(department_index)?;
+    if let Some(subject) = row.read::<Option<String>, _>(department_index + 1)? {
+        let key = read_key(row, index + 1)?;
+        let name = key
+            .strip_prefix("program/")
+            .ok_or_else(|| CommitError::Invalid("invalid program target".into()))?
+            .to_owned();
+        return Ok(GrantScope::Program {
+            name,
+            department: department.map(|d| decode_key(&d)),
+            subject: (!subject.is_empty()).then_some(subject),
+        });
+    }
     match (kind.as_str(), department) {
         ("term", None) => Ok(GrantScope::Term),
         ("department", None) => Ok(GrantScope::Department(read_key(row, index + 1)?)),
@@ -358,8 +374,16 @@ fn read_scope(row: &Statement<'_>, index: usize, department_index: usize) -> Res
     }
 }
 
+fn subject(scope: &GrantScope) -> Option<&str> {
+    match scope {
+        GrantScope::Program { subject, .. } => Some(subject.as_deref().unwrap_or("")),
+        _ => None,
+    }
+}
+
 fn scope_department(scope: &GrantScope) -> Option<String> {
     match scope {
+        GrantScope::Program { department, .. } => department.as_deref().map(sql_key),
         GrantScope::DepartmentResource { department, .. } => Some(sql_key(department)),
         _ => None,
     }
@@ -367,6 +391,7 @@ fn scope_department(scope: &GrantScope) -> Option<String> {
 
 fn scope_fields(scope: &GrantScope) -> (&'static str, Option<String>) {
     match scope {
+        GrantScope::Program { name, .. } => ("record", Some(sql_key(&format!("program/{name}")))),
         GrantScope::Term => ("term", None),
         GrantScope::Department(department) => ("department", Some(sql_key(department))),
         GrantScope::Resource(resource) | GrantScope::DepartmentResource { resource, .. } => {

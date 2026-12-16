@@ -58,7 +58,7 @@ Native gRPC and gRPC-Web reach the same service. The server serializes validatio
 Shared library boundaries
 -------------------------
 
-Core Rust owns scheduling types, criteria, domains, score evaluation, move/undo and preference balancing. Server preparation turns authoritative input into natural-key facts and diagnostics. Shared conversion translates a verified snapshot into compact solver input. SAT and search consume one immutable problem for a run. A solver converts results back to natural keys. Rust clients share Merkle verification. Browser WASM verifies the tree and encodes commits. The JS/TS session owns transport, subscriptions, input drafts and presentation projections. The UI renders session results and submits user intent.
+Core Rust owns scheduling types, criteria, domains, score evaluation, move/undo and preference balancing. Server preparation turns authoritative input into natural-key facts and diagnostics. Shared conversion translates a verified snapshot into compact solver input. SAT and search consume one immutable problem for a run. A solver converts results back to natural keys. Rust clients share Merkle verification. Browser WASM verifies the tree and encodes commits. The JS/TS session owns transport, graph indexing, local query evaluation, subscriptions and input drafts. Rust and WASM share curriculum listing selection. Adapters own presentation and submit user intent.
 
 The Rust core also owns Cedar evaluation and the move preview used by client and server. The server binds identity and decides against current committed state. Changes needing preparation of new inputs require a prepared prospective problem. A client must identify whether it is showing committed, staged or server-prepared values.
 

@@ -30,43 +30,41 @@ if (option === "--dry-run") {
 const account = process.env.MARMOT_ACCOUNT;
 const passwordFile = process.env.MARMOT_PASSWORD_FILE;
 if (!account || !passwordFile || !endpoint) throw new Error("Set MARMOT_ACCOUNT and MARMOT_PASSWORD_FILE.");
-const { connect } = await import("../client");
+const { connect, from } = await import("../client");
 const session = await connect(endpoint, { credentials: {
     account, password: (await Bun.file(passwordFile).text()).replace(/[\r\n]+$/, ""), actingRole: "college-admin",
 } });
 
-async function write<K extends InputKind>(kind: K, row: Records[K]): Promise<void> {
+const writes: InputWrite[] = [];
+function write<K extends InputKind>(kind: K, row: Records[K]): void {
     const ref: InputRef = refOf<InputKind>(kind, row);
     const identity = kind === "course" || kind === "section" || kind === "meeting" || kind === "section_meeting" ? ["code"]
         : kind === "preferences" || kind === "availability" ? ["faculty"]
         : kind === "anti_conflict" ? ["section"]
         : kind === "conflict_group" || kind === "student_group" ? ["department", "program", "name"] : ["name"];
     const fields = Object.fromEntries(Object.entries(row).filter(([key]) => !identity.includes(key)));
-    const action = session.readInput(ref) ? "edit" : "add";
-    try {
-        await session.editInput({ action, ref, fields } as InputWrite);
-    } catch (error) {
-        throw new Error(`${kind} ${ref.key}: ${String(error)}`, { cause: error });
-    }
+    const action = session.live.query({from:ref,steps:[],select:[]}).rows.length ? "edit" : "add";
+    writes.push({ action, ref, fields } as InputWrite);
 }
 
 try {
-    if (session.summary().term !== "Fall 2027") throw new Error("The destination term must be Fall 2027.");
-    session.begin();
+    if (session.live.query(from("term").select("name")).rows[0]?.fields.name !== "Fall 2027") throw new Error("The destination term must be Fall 2027.");
+
     for (const kind of inputKinds) {
-        for (const row of plan.records[kind] ?? []) await write(kind, row);
+        for (const row of plan.records[kind] ?? []) write(kind, row);
     }
-    await session.commit();
+    await session.draft.stage(writes);
+    await session.draft.commit(session.draft.review());
 
     if (plan.assignments.length) {
-        const placement = session.reviewPlacement(plan.assignments, session.summary().placement === "absent");
+        const placement = session.draft.reviewPlacement(plan.assignments, !session.live.query(from("placement").select()).rows.length);
         if (placement.decision.status !== "accepted") {
             throw new Error(`Placement review: ${JSON.stringify(placement.decision)}`);
         }
-        session.stagePlacement(placement);
-        await session.commit();
+        session.draft.stagePlacement(placement);
+        await session.draft.commit(session.draft.review());
     }
-    console.log(JSON.stringify({ root: session.summary().root, issues: plan.issues }, null, 2));
+    console.log(JSON.stringify({ root: session.live.query(from("term").select()).root, issues: plan.issues }, null, 2));
 } finally {
     session.close();
 }

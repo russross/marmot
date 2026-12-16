@@ -211,11 +211,13 @@ service PolicyAdministration {
   rpc Apply(PolicyChangeRequest) returns (Root);
 }
 
+message ProgramScope { string name = 1; optional string subject = 2; }
 message PolicyScope {
   oneof target {
     Empty term = 1;
     string department = 2;
     string record = 3;
+    ProgramScope program = 5;
   }
   optional string within_department = 4;
 }

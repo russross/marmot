@@ -1,4 +1,4 @@
-import type { PolicyChange, PolicyReview, PolicyScope, Session } from "./index";
+import type { PolicyChange, PolicyReview, PolicyScope, Session } from "./engine";
 import { groups, integer, requireEnd } from "./repl-edits";
 
 export const adminHelp = {

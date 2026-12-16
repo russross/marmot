@@ -1,6 +1,6 @@
 // Command grammar is local to the terminal. Parsed actions call the same
 // typed methods a browser form uses, including grouped-record edits.
-import { addMeeting, addSection, concurrentTeaching, containedMeeting, shareMeeting, supplementalInstruction, inputKinds, inputLabel, type CommitPreview, type DraftEntry, type InputKind, type InputRef, type InputWrite, type Session } from "./index";
+import { addMeeting, addSection, concurrentTeaching, containedMeeting, shareMeeting, supplementalInstruction, inputKinds, inputLabel, type CommitPreview, type DraftEntry, type InputKind, type InputRef, type InputWrite, type Session } from "./engine";
 import type { Records } from "./records";
 
 type Parse = (values: string[]) => unknown;

@@ -184,7 +184,7 @@ impl SchedulingService {
                         if college_admin && !account.college_administrator {
                             return Err(CommitError::Forbidden);
                         }
-                        let book = policies::load(db, &request.term)?;
+                        let book = policies::load(db, &request.term)?.with_records(base)?;
                         let authority =
                             CommitAuthority { book: &book, actor: &account.name, college_admin, term: &request.term };
                         let evaluated =

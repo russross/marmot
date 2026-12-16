@@ -81,3 +81,13 @@ The final pre-handover rebuild included historical enrollment, student groups an
 ### 2026-12-15.1 · schema 0 to 1
 
 Upgrade the preceding workload-aware database with `001-planning.sql` and current schema creation. The new optional fields start unknown. The faculty pool and department event tables begin empty. Earlier closures retain their status without invented events. No expected change to the published root. Historical enrollment is a separate pre-handover import. This release ran against a backup first and preserved the live root on upgrade.
+
+
+### 2026-12-16.1 · graph client
+
+Storage remains version 1 and Cedar schema remains 7. No SQL change. Rehearsal against a private online backup preserved the published root, 453 assignments and 22 unplaced meetings.
+
+
+### 2026-12-16.2 · program delegation and native queries
+
+Storage 1 → 2 runs `002-program.sql` before policy validation. It adds nullable program subject markers to the grant and restriction tables and advances authorization schema 7 → 8. Existing bindings retain null markers. The schema version changes the synchronized root. Rehearsal on an online backup and a second open produced the same new root. Compare all original application columns except the expected version change, including account, submission, assignment and grant rows. Keep the pre-cutover binary, static files, documentation and final database backup together in the private archive on ocean.

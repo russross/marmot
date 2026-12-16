@@ -44,6 +44,7 @@ fn main() {
         "SchedulingGrant",
         "SchedulingRestriction",
         "PolicyScope",
+        "ProgramScope",
         "PolicyChange",
         "DepartmentAccess",
         "SchedulingClosure",

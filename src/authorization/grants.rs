@@ -1,11 +1,17 @@
 //! Delegation provenance and Cedar decisions for committed scheduling grants.
 use super::{Action, Authorization, Binding, Effect, RecordResource, Resource, SCHEMA_VERSION, Scope};
-use crate::wire::{AuthorizationState, Empty, PolicyScope, SchedulingGrant, SchedulingRestriction, policy_scope};
+use crate::relationships::Programs;
+use crate::transactions::{CommitError, Records, decode};
+use crate::wire::record::Value;
+use crate::wire::{
+    AuthorizationState, Empty, PolicyScope, ProgramScope, SchedulingGrant, SchedulingRestriction, policy_scope,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GrantScope {
+    Program { name: String, department: Option<String>, subject: Option<String> },
     Term,
     Department(String),
     Resource(String),
@@ -20,6 +26,11 @@ impl GrantScope {
             return true;
         }
         match (self, child) {
+            (Self::Department(d), Self::Program { department: Some(other), .. }) => d == other,
+            (Self::Program { name, department, subject }, Self::Program { name: n, department: d, subject: s }) => {
+                name == n && (department.is_none() || department == d) && (subject.is_none() || subject == s)
+            }
+            (Self::Program { .. }, Self::Resource(_) | Self::DepartmentResource { .. }) => true,
             (Self::Term, _) | (Self::Department(_), Self::Resource(_)) => true,
             (Self::Department(parent), Self::DepartmentResource { department, .. }) => parent == department,
             (Self::Resource(parent), Self::DepartmentResource { resource, .. }) => parent == resource,
@@ -29,6 +40,9 @@ impl GrantScope {
 
     fn cedar<'a>(&'a self, term: &'a str) -> Scope<'a> {
         match self {
+            Self::Program { name, department, subject } => {
+                Scope::Program { name, department: department.as_deref(), subject: subject.as_deref(), term }
+            }
             Self::Term => Scope::Term(term),
             Self::Department(department) => Scope::Department(department),
             Self::Resource(resource) => Scope::Resource(resource),
@@ -57,6 +71,7 @@ pub struct Restriction {
 }
 
 pub struct GrantBook {
+    programs: Programs,
     term: String,
     administrators: BTreeSet<String>,
     password_self_service: BTreeSet<String>,
@@ -71,6 +86,31 @@ pub struct GrantBook {
 }
 
 impl GrantBook {
+    pub fn with_values<'a>(mut self, values: impl Iterator<Item = &'a Value>) -> Self {
+        self.programs = Programs::build(values);
+        self
+    }
+
+    pub(crate) fn with_records(self, records: &Records) -> Result<Self, CommitError> {
+        if !self
+            .grants
+            .values()
+            .map(|g| &g.scope)
+            .chain(self.restrictions.iter().map(|g| &g.scope))
+            .any(|s| matches!(s, GrantScope::Program { .. }))
+        {
+            return Ok(self);
+        }
+        let values = records
+            .iter()
+            .filter(|(k, _)| {
+                k.starts_with(b"section/") || k.starts_with(b"conflict_group/") || k.starts_with(b"student_group/")
+            })
+            .map(|(_, v)| decode(v))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.with_values(values.iter()))
+    }
+
     pub fn new(
         term: String,
         administrators: BTreeSet<String>,
@@ -119,6 +159,7 @@ impl GrantBook {
             }),
         )?;
         Ok(Self {
+            programs: Programs::default(),
             term,
             administrators,
             password_self_service: BTreeSet::new(),
@@ -150,8 +191,8 @@ impl GrantBook {
                 Ok(false)
             };
         }
-        for grant in self.grants.values().filter(|grant| grant.grantee == actor && grant.action == action) {
-            if self.valid_chain(&grant.name, resource)? {
+        for grant in self.grants.values().filter(|grant| grant.grantee == actor && grant.action.covers(action)) {
+            if self.chain_action(&grant.name, resource, action)? {
                 return Ok(true);
             }
         }
@@ -209,8 +250,8 @@ impl GrantBook {
         action: Action,
         resource: Resource<'_>,
     ) -> Result<Option<BTreeSet<String>>, String> {
-        for grant in self.grants.values().filter(|grant| grant.grantee == actor && grant.action == action) {
-            if self.valid_chain(&grant.name, resource)? {
+        for grant in self.grants.values().filter(|grant| grant.grantee == actor && grant.action.covers(action)) {
+            if self.chain_action(&grant.name, resource, action)? {
                 let mut issuers = BTreeSet::new();
                 let mut link = grant;
                 loop {
@@ -230,6 +271,15 @@ impl GrantBook {
     /// on the same concrete request, so subsequent ownership changes cannot
     /// extend the authority of an existing child.
     pub fn valid_chain(&self, name: &str, resource: Resource<'_>) -> Result<bool, String> {
+        let Some(grant) = self.grants.get(name) else { return Ok(false) };
+        self.chain_action(name, resource, grant.action)
+    }
+
+    pub(crate) fn chain_action(&self, name: &str, resource: Resource<'_>, action: Action) -> Result<bool, String> {
+        let (programs, subject) = self.programs.for_resource(resource.key);
+        let programs = if resource.programs.is_empty() { programs } else { resource.programs };
+        let subject = resource.subject.or(subject);
+        let resource = Resource { programs, subject, ..resource };
         if self.term != resource.term {
             return Ok(false);
         }
@@ -241,13 +291,8 @@ impl GrantBook {
         loop {
             let closed = target_closed
                 || matches!(&grant.scope, GrantScope::Department(department) if self.closed_departments.contains(department));
-            let allowed = self.policies[&grant.name].allows_with_closure(
-                &grant.grantee,
-                false,
-                grant.action,
-                resource,
-                closed,
-            )?;
+            let allowed =
+                self.policies[&grant.name].allows_with_closure(&grant.grantee, false, action, resource, closed)?;
             #[cfg(feature = "server")]
             if *crate::server::logging::DEBUG {
                 crate::server::logging::authorization(format_args!(
@@ -407,6 +452,16 @@ impl GrantScope {
     fn from_wire(value: Option<PolicyScope>) -> Result<Self, String> {
         let value = value.ok_or("missing policy scope")?;
         match (value.target.ok_or("missing policy target")?, value.within_department) {
+            (policy_scope::Target::Program(p), department) => {
+                if p.name.is_empty()
+                    || p.subject
+                        .as_ref()
+                        .is_some_and(|s| s.is_empty() || s.contains(char::is_whitespace) || s.contains('\0'))
+                {
+                    return Err("invalid program predicate".into());
+                }
+                Ok(Self::Program { name: p.name, department, subject: p.subject })
+            }
             (policy_scope::Target::Term(_), None) => Ok(Self::Term),
             (policy_scope::Target::Department(name), None) => Ok(Self::Department(name)),
             (policy_scope::Target::Record(name), None) => Ok(Self::Resource(name)),
@@ -420,6 +475,9 @@ impl GrantScope {
     fn to_wire(&self) -> PolicyScope {
         PolicyScope {
             target: Some(match self {
+                Self::Program { name, subject, .. } => {
+                    policy_scope::Target::Program(ProgramScope { name: name.clone(), subject: subject.clone() })
+                }
                 Self::Term => policy_scope::Target::Term(Empty {}),
                 Self::Department(name) => policy_scope::Target::Department(name.clone()),
                 Self::Resource(name) | Self::DepartmentResource { resource: name, .. } => {
@@ -427,6 +485,7 @@ impl GrantScope {
                 }
             }),
             within_department: match self {
+                Self::Program { department, .. } => department.clone(),
                 Self::DepartmentResource { department, .. } => Some(department.clone()),
                 _ => None,
             },
@@ -452,7 +511,7 @@ fn validate_provenance(grants: &BTreeMap<String, Grant>, administrators: &BTreeS
             let parent = grants.get(parent).ok_or("missing parent grant")?;
             if parent.grantee != grant.issuer
                 || !parent.delegable
-                || parent.action != grant.action
+                || !parent.action.covers(grant.action)
                 || !parent.scope.contains(&grant.scope)
             {
                 return Err("parent grant does not confer delegation authority".into());

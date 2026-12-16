@@ -106,8 +106,9 @@ impl SchedulingService {
         }
         let (records, auth) = snapshot_records(&base)?;
         let authorization = auth.ok_or_else(|| invalid("missing authorization"))?;
-        let book =
-            crate::authorization::GrantBook::from_wire(draft.term.clone(), authorization.clone()).map_err(invalid)?;
+        let book = crate::authorization::GrantBook::from_wire(draft.term.clone(), authorization.clone())
+            .map_err(invalid)?
+            .with_records(&records)?;
         if admin && !authorization.college_administrators.iter().any(|actor| actor == owner) {
             return Err(CommitError::Forbidden);
         }
@@ -387,7 +388,8 @@ fn review_candidate(review: &Review, proposal: &mut SolvePreview, owner: &str, a
     let score = if review.personal {
         let book =
             crate::authorization::GrantBook::from_wire(draft.term.clone(), review.authorization.as_ref().clone())
-                .map_err(invalid)?;
+                .map_err(invalid)?
+                .with_records(&base)?;
         let authority = CommitAuthority { book: &book, actor: owner, college_admin: admin, term: &draft.term };
         let transaction = SchedulingTransaction::parse(&draft)?;
         let mut records = apply_changes(&base, &transaction.changes)?;

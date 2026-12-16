@@ -2,7 +2,7 @@
 use super::CommitError;
 use sqlite::{Connection, State};
 
-const UPGRADES: &[&str] = &[include_str!("migrations/001-planning.sql")];
+const UPGRADES: &[&str] = &[include_str!("migrations/001-planning.sql"), include_str!("migrations/002-program.sql")];
 
 pub(super) fn apply(db: &Connection) -> Result<(), CommitError> {
     let version = {
@@ -44,7 +44,7 @@ mod tests {
     fn planning_upgrade_preserves_values_and_rejects_newer_versions() {
         let db = Connection::open(":memory:").unwrap();
         db.execute(
-            "CREATE TABLE workload_release (faculty TEXT);
+            "CREATE TABLE scheduling_grant(scope TEXT); CREATE TABLE scheduling_restriction(scope TEXT); CREATE TABLE authorization_schema(version INTEGER); INSERT INTO authorization_schema VALUES(7); CREATE TABLE workload_release (faculty TEXT);
           CREATE TABLE building(name TEXT); CREATE TABLE course(code TEXT);
           CREATE TABLE conflict_group(name TEXT); CREATE TABLE faculty(name TEXT);
           CREATE TABLE section(code TEXT); INSERT INTO section VALUES ('CS 1000-01')",

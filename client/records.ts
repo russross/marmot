@@ -1,3 +1,4 @@
+import type { FacultyWorkload, Lint } from "./lints";
 // Internal projections of the typed v1 records decoded in WASM. Fields used
 // exclusively by the protocol stay private to the session implementation.
 import type { PolicyState, SubmissionEvent } from "./policy";
@@ -11,6 +12,12 @@ type Preference = {
 };
 
 export interface Records {
+    workload: FacultyWorkload;
+    lint: Lint;
+    violation: {priority:number; message:string; meetings:readonly string[]};
+    effective_assignment: Records["assignment"];
+    effective_preferences: Records["preferences"];
+    effective_anti_conflict: Records["anti_conflict"];
     term: Named & { start_date: string; end_date: string; holidays: string[] };
     authorization: PolicyState;
     submission_history: { events: SubmissionEvent[] };

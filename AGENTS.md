@@ -23,7 +23,10 @@ Preserve the semantics below across implementations. Change the applicable speci
 | [Transactions](spec/transactions.md)     | Atomic writes, reviewed effects and retry |
 | [Entropy](spec/entropy.md)               | Anti-entropy dataset, byte encoding and reconciliation |
 | [Server](spec/server.md)                 | Persistence, RPCs, publication and library boundaries |
-| [API](spec/api.md)                       | UI-facing session, inspection, drafts and placement operations |
+| [Relationships](spec/relationships.md) | Edge definitions, inverse navigation and evidence |
+| [Queries](spec/queries.md)             | Typed selections, projections and subscriptions |
+| [Workflows](spec/workflows.md)         | Scheduling tasks composed from queries and transactions |
+| [API](spec/api.md)                       | Agent-facing session, inspection, drafts and placement operations |
 | [Solver](spec/solver.md)                | Worker registration, job preparation, execution and results |
 | [Search](spec/search.md)                | Random walk, incremental moves and bounded DFS |
 | [SAT](spec/sat.md)                      | CNF encodings, priority budgets and proofs |

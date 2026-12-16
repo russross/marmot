@@ -2,6 +2,7 @@
 use marmot::authorization::{Action, GrantBook, GrantScope, record_key, scope_resource};
 use marmot::input::Input;
 use marmot::merkle::{Hash, NodeView, Tree};
+use marmot::queries::Graph;
 use marmot::score::{Penalty, ScoreLevel};
 use marmot::solver::{PlacementLogEntry, Schedule, move_section, revert_move};
 use marmot::transactions::{
@@ -147,7 +148,8 @@ impl Cache {
             }
         }
         let term = term.ok_or("missing term")?;
-        let book = GrantBook::from_wire(term.clone(), state.ok_or("missing authorization state")?)?;
+        let book = GrantBook::from_wire(term.clone(), state.ok_or("missing authorization state")?)?
+            .with_values(values.values());
         if action.password() {
             let account = key.strip_prefix("account/").ok_or("expected an account resource key")?;
             return book.allows_account_action(actor, college_admin, action, account);
@@ -648,4 +650,33 @@ pub fn decode_solve_status(bytes: &[u8]) -> Result<String> {
 pub fn decode_root(bytes: &[u8]) -> Result<String> {
     let root = Root::decode(bytes).map_err(display)?;
     Ok(root_hash(&root)?.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[wasm_bindgen]
+pub fn action_names() -> Vec<String> {
+    Action::ALL.iter().map(|a| a.name().to_owned()).collect()
+}
+
+#[wasm_bindgen]
+pub struct QueryGraph(Graph);
+
+#[wasm_bindgen]
+impl QueryGraph {
+    #[wasm_bindgen(constructor)]
+    pub fn new(fields: &str, links: &str, rows: &str) -> Result<QueryGraph> {
+        Ok(Self(Graph::new(
+            serde_json::from_str(fields).map_err(display)?,
+            serde_json::from_str(links).map_err(display)?,
+            serde_json::from_str(rows).map_err(display)?,
+        )))
+    }
+    pub fn query(&self, q: &str) -> Result<String> {
+        Ok(self.0.query(&serde_json::from_str(q).map_err(display)?)?.to_string())
+    }
+    pub fn explain(&self, a: &str, e: &str, b: &str) -> Result<String> {
+        Ok(self
+            .0
+            .explain(&serde_json::from_str(a).map_err(display)?, e, &serde_json::from_str(b).map_err(display)?)?
+            .to_string())
+    }
 }

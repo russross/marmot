@@ -136,7 +136,7 @@ fn evaluate(
     {
         return Err(invalid("term does not match the database"));
     }
-    let book = policies::load(db, &request.term)?;
+    let book = policies::load(db, &request.term)?.with_records(base)?;
     if Sha256::digest(book.to_wire().encode_to_vec()).as_slice() != request.expected_policy_hash {
         return Err(CommitError::Conflict(vec![b"authorization".to_vec()]));
     }
@@ -286,11 +286,16 @@ fn issue_grant(
     match &grant.parent {
         Some(name) => {
             let parent = book.grants().find(|grant| &grant.name == name).ok_or(CommitError::Forbidden)?;
+            let mut target = resource.in_term(term);
+            if let GrantScope::Program { name, subject, .. } = &grant.scope {
+                target.programs = std::slice::from_ref(name);
+                target.subject = subject.as_deref();
+            }
             if parent.grantee != grant.issuer
                 || !parent.delegable
-                || parent.action != grant.action
+                || !parent.action.covers(grant.action)
                 || !parent.scope.contains(&grant.scope)
-                || !book.valid_chain(&parent.name, resource.in_term(term)).map_err(invalid)?
+                || !book.chain_action(&parent.name, target, grant.action).map_err(invalid)?
             {
                 return Err(CommitError::Forbidden);
             }

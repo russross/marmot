@@ -166,7 +166,11 @@ impl CommitAuthority<'_> {
             if actions.is_empty() {
                 continue;
             }
-            if !self.college_admin && actions.contains(&Action::CurriculumRule) {
+            if !self.college_admin
+                && actions.iter().any(|a| {
+                    matches!(a, Action::CurriculumRule | Action::ConflictPriority | Action::ProgramRequirements)
+                })
+            {
                 for (records, rule) in [(base, before.as_ref()), (next, after.as_ref())] {
                     if let Some(rule) = rule
                         && hard_curriculum_rule(records, rule)?

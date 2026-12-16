@@ -8,5 +8,5 @@
         "skipLibCheck": true,
         "types": ["bun"]
     },
-    "include": ["*.ts", "../data/seed-server.ts"]
+    "include": ["*.ts", "../data/seed-server.ts", "../doc/query-example.ts"]
 }

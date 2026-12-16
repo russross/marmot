@@ -1,4 +1,4 @@
-import type { PlacementEdit, PlacementReview, Session, SolveRequest } from "./index";
+import type { PlacementEdit, PlacementReview, Session, SolveRequest } from "./engine";
 import { groups, integer, requireEnd } from "./repl-edits";
 
 export const schedulingHelp = {

@@ -57,6 +57,7 @@ impl RecordResource {
             department: self.department.as_deref(),
             faculty_owner: self.faculty_owner.as_deref(),
             instructors: &self.instructors,
+            ..Default::default()
         }
     }
 }
@@ -114,6 +115,18 @@ pub fn record_resource(value: &Value, lookup: impl Fn(&str) -> Option<Value>) ->
 /// Resolve a policy target from a verified scheduling graph.
 pub fn scope_resource(scope: &GrantScope, lookup: impl Fn(&str) -> Option<Value>) -> Result<RecordResource, String> {
     match scope {
+        GrantScope::Program { name, department, .. } => {
+            let key = format!("program/{name}");
+            if !matches!(lookup(&key), Some(Value::Program(_))) {
+                return Err("unknown program".into());
+            }
+            if let Some(d) = department
+                && !matches!(lookup(&format!("department/{d}")), Some(Value::Department(_)))
+            {
+                return Err("unknown department".into());
+            }
+            Ok(RecordResource { key, department: department.clone(), ..Default::default() })
+        }
         GrantScope::Term => Ok(RecordResource { key: "term".into(), ..Default::default() }),
         GrantScope::Department(department) => {
             let key = format!("department/{department}");

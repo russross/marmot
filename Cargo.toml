@@ -31,7 +31,7 @@ prost-build = { version = "0.14", optional = true }
 tonic-prost-build = { version = "0.14", optional = true }
 
 [features]
-authorization = ["dep:cedar-policy", "protocol"]
+authorization = ["dep:cedar-policy", "protocol", "dep:serde_json"]
 protocol = ["dep:prost", "dep:prost-build"]
 grpc = ["protocol", "dep:tokio", "dep:tokio-stream", "dep:tonic", "dep:tonic-prost", "dep:tonic-prost-build"]
 server = ["dep:prost-reflect", "dep:argon2", "dep:getrandom", "authorization", "grpc", "sqlite", "dep:tonic-web"]
