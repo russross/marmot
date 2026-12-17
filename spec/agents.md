@@ -9,6 +9,16 @@ Support three consumers of the same semantic client API. The browser UI and loca
 The UI supports anonymous observation and authenticated editing. A browser test page is only a development aid. Use the full public client directly in Bun.
 
 
+Public entry points
+-------------------
+
+Use `/llm/` as the shared handout URL. Serve the same short routing instructions at `/llms.txt` and redirect `/llm` to `/llm/`. Default to hosted MCP for ordinary scheduling, UI help and an unspecified goal. A bare handout URL prompts one question about the schedule. Reserve Bun and UI integration for explicit local API and interface development requests or their dedicated skill URLs. Missing MCP access calls for connection help and continued coaching. Never present a technical routing menu to ordinary users. Keep setup and technical details in the three individually usable skills and the [guide](https://marmot.russross.com/llm/index.md). A single URL must let an agent discover the current instructions, select a route from the user's goal, verify access and start useful work. Fetch live documents on each start even without an API release change. Use direct browser imports or temporary matching Bun assets. Link to the applicable specifications from the same deployment. Generate public references from the authoritative specifications, excluding repository-only links and private operational materials.
+
+Share coaching across routes. Start from an observed problem, identify the criterion and its scope, distinguish hard limits from ranked wishes, compare feasible alternatives and explain the effects before saving. Preserve flexibility where the user permits it. Help users describe unsupported cases to administrators and developers. UI guidance should distinguish presentation choices from data semantics and surface consequential exceptions.
+
+Start agents anonymously and prefer [browser review](workflows.md#receiving-proposals). For authorized direct scheduling changes, guide users through issuing and revoking a time-limited child restricted to existing named grants. Never require an agent to handle the parent credential. Inspect draft effects and monitor publication separately from delivery.
+
+
 Local agent
 -----------
 

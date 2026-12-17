@@ -1,32 +1,80 @@
 #!/usr/bin/env python3
-"""Check links as served and parse the browser quick start after the client build."""
+"""Check the public documentation and optionally publish the checked files."""
+import argparse
 import json
-import posixpath
 import re
 import subprocess
 from pathlib import Path
+from urllib.parse import urljoin
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--publish", action="store_true")
+args = parser.parse_args()
 
 docs = {
+    "llm/llms.txt": Path("deploy/llms.txt").read_text(),
     "llm/index.md": Path("deploy/README.md").read_text(),
     "llm/changes.md": Path("deploy/changes.md").read_text(),
-    "llm/api.md": Path("spec/api.md").read_text().replace("../client/index.ts", "../static/marmot.d.ts"),
+    "llm/api.md": Path("spec/api.md").read_text().replace("[index.ts](../client/index.ts)", "[marmot.d.ts](../static/marmot.d.ts)"),
     "llm/release.json": Path("client/release.json").read_text(),
 }
 for path in Path("deploy/skills").rglob("*.md"):
-    docs["llm/" + str(path.relative_to("deploy/skills"))] = path.read_text()
+    body = path.read_text()
+    if path.name == "SKILL.md" and not re.match(rf"---\nname: {path.parent.name}\ndescription: .+\n---\n", body):
+        raise SystemExit(f"Invalid skill header in {path}")
+    docs["llm/" + str(path.relative_to("deploy/skills"))] = body
+
+# Keep internal source, import data and operational notes off the public site.
+for spec in (
+    "input", "meetings", "time-slots", "processed", "scoring", "authorization",
+    "transactions", "entropy", "relationships", "queries", "workflows", "solver", "search", "sat",
+):
+    body = Path(f"spec/{spec}.md").read_text()
+    docs[f"llm/{spec}.md"] = re.sub(r"\[([^\]\n]+)\]\(\.\./(?:src|doc|data|proto)/[^)]+\)", r"\1", body)
+
 assets = {"static/" + p.name for p in Path("client/generated/browser").glob("*") if p.is_file()}
+site = "https://marmot.russross.com/"
+
+
+def public_link(source: str, link: str) -> str:
+    url = urljoin(site + source, link)
+    if url.startswith("https://docs.cedarpolicy.com/"):
+        return url
+    dest, _, anchor = url.removeprefix(site).partition("#")
+    if dest not in docs and dest not in assets:
+        raise SystemExit(f"{source} has missing target {link}")
+    if anchor:
+        headings = re.findall(r"^(.+)\n[-=]+$", docs[dest], re.MULTILINE)
+        if anchor not in {h.lower().replace(" ", "-") for h in headings}:
+            raise SystemExit(f"{source} has missing heading {link}")
+    return url
+
+
+# Chat clients may have only the raw text and no base URL for resolving links.
 for name, body in docs.items():
-    for link in re.findall(r"\]\(([^)]+)\)", body):
-        relative, _, anchor = link.partition("#")
-        dest = posixpath.normpath(posixpath.join(posixpath.dirname(name), relative)) if relative else name
-        if dest not in docs and dest not in assets:
-            raise SystemExit(f"{name} has missing target {link}")
-        if anchor and anchor.replace("-", " ") not in docs[dest].lower():
-            raise SystemExit(f"{name} has missing heading {link}")
+    docs[name] = re.sub(r"\]\(([^)]+)\)", lambda m: "](" + public_link(name, m[1]) + ")", body)
+
+for name in docs:
+    if name.endswith("/SKILL.md") and f"]({site}{name})" not in docs["llm/llms.txt"]:
+        raise SystemExit(f"Missing route to {name} in llms.txt")
 
 release = json.loads(docs["llm/release.json"])["release"]
 if release not in docs["llm/changes.md"].splitlines():
     raise SystemExit(f"Missing client change entry for {release}")
-example = docs["llm/index.md"].split('<script type="module">')[1].split("</script>")[0]
-subprocess.run(["bun", "-e", "new Bun.Transpiler({loader:'js'}).transformSync(await Bun.stdin.text())"],
-               input=example, text=True, check=True)
+
+for name in ("llm/index.md", "llm/marmot-local/SKILL.md", "llm/marmot/references/token.md"):
+    example = re.search(r"^    import .*(?:\n    (?!</script>).*)*", docs[name], re.MULTILINE)
+    if not example:
+        raise SystemExit(f"Missing startup example in {name}")
+    subprocess.run(["bun", "-e", "new Bun.Transpiler({loader:'js'}).transformSync(await Bun.stdin.text())"],
+                   input=example.group(), text=True, check=True)
+
+if args.publish:
+    # Publish references before the entry points that link to them.
+    for name in sorted(docs, key=lambda name: (name == "llm/llms.txt", name == "llm/index.md", name.endswith("/SKILL.md"))):
+        dest = Path("mnt") / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        temp = dest.with_suffix(dest.suffix + ".new")
+        temp.write_text(docs[name])
+        temp.chmod(0o644)
+        temp.replace(dest)

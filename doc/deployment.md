@@ -14,6 +14,9 @@ On ocean, install the site fragment at `/etc/caddy/marmot.caddy` when it changes
 
 For read-only inspection use the [Bun preload](../deploy/skills/marmot-local/SKILL.md). Use `make -C client check` for isolated write tests.
 
+For documentation alone, verify the deployed release matches `client/release.json` and run `make deploy-docs`. This checks the router, guide, skills and selected specifications and publishes them together without replacing binaries. The public specification list in `deploy/check-docs` excludes private operational documents. Publication expands links to absolute live URLs and renders repository-only references as plain text. Caddy serves the published `llm/llms.txt` as both the [shared entry point](https://marmot.russross.com/llm/) and [discovery file](https://marmot.russross.com/llms.txt). Verify both URLs and follow the three skill links after publishing.
+
+
 Worker operation
 ----------------
 
@@ -73,7 +76,7 @@ The private `~/marmot/archive/` directory on ocean and the matching GCS prefix `
 Release and migration procedure
 -------------------------------
 
-*   Assign a release in `client/release.json`. Update the API reference, skill, guide and [client change log](../deploy/changes.md) together. Until UI integration begins, publish only the current client baseline. No client migration guide or compatibility layer is required. Verify the Fall 2027 seed and the administrator roles of `russ` and `david`. After integration begins, document compatibility impact and client steps for every API change, including when no action is required. Record database steps below with the source and destination versions. Include changes that need no SQL.
+*   Assign a release in `client/release.json`. Update the API reference, skill, guide and [client change log](../deploy/changes.md) together. Verify the Fall 2027 seed and the administrator roles of `russ` and `david`. UI integration starts December 17, 2026 from `2026-12-16.3`. Document compatibility impact and client steps for every subsequent API change, including when no action is required. Record database steps below with the source and destination versions. Include changes that need no SQL.
 *   Add ordered upgrades in `src/store/migrations/` and register them in `src/store/migrations.rs`. Keep fresh schema creation equivalent. Test preservation, failure and reopening. Run `make server-alpine` and rehearse the new binary with `marmot-server migrate COPY.db` against a private SQLite backup. This modifies the copy. Compare integrity, foreign keys, accounts, grants, history, placements and the expected published root.
 *   Coordinate a write pause before incompatible changes. Drain active work and stop the service. Keep a final SQLite backup and copies of the previous binary, static assets and documentation together. Publish with `make deploy`, migrate the stopped database with the deployed binary, then start the service. Startup also applies pending upgrades. Keep clients paused until verification succeeds.
 *   Compare `marmot-server --version`, `/llm/release.json` and the browser export `release`. Check `PRAGMA user_version`, `integrity_check`, `foreign_key_check`, expected data changes and the public browser example. Reload clients and resume edits. Before accepting writes, a failed upgrade can be reverted by restoring the entire saved set with the service stopped and sidecars kept separate. Once new writes exist, preserve them and repair forward.
@@ -102,3 +105,8 @@ Storage 1 → 2 runs `002-program.sql` before policy validation. It adds nullabl
 Storage 2 → 3 adds private child sessions and grant bindings through `003-dependent.sql`. Schema 8 and the public root stay unchanged. Preserve the parent login tables. Check the two administrator accounts and compare the published root before and after migration.
 
 Build the anonymous MCP executable with the same Bun release used for the browser. The Alpine executable needs libstdc++. On ocean the matching Alpine package library is under `~/marmot/bin/lib/libstdc++.so.6`. Install the [service](../deploy/marmot-mcp) in /etc/init.d, register with OpenRC and install the [proxy configuration](../deploy/Caddyfile) before enabling the new release. The service runs as nobody, loads the public bundle from disk, connects to localhost and listens on 127.0.0.1:50052. Stop marmot-mcp before stopping marmot and start it after the server. Validate and reload Caddy. Verify initialize, tools/list and a published read at /mcp. Keep write tests on disposable services.
+
+
+### 2026-12-17.1 · conflict traversal
+
+Storage 3 and authorization schema 8 remain unchanged. No SQL migration. The new binary opened a private online backup without changing its checksum or published root. Both administrators, 453 assignments and 22 unplaced meetings were preserved. Refresh the browser and Bun bundles and restart the hosted MCP service with the server. Verify both directions of the conflict relationship against the prepared pairs.

@@ -1,0 +1,12 @@
+Marmot scheduling help
+======================
+
+Give your AI assistant https://marmot.russross.com/llm/ and tell it what you’d like help with.
+
+**For the assistant** — Start with the live [scheduling skill](marmot-mcp/SKILL.md) by default. Follow it for questions about the timetable, help using Marmot, and proposed changes. If the person has already described a goal, get started. If they shared only this link, ask “What would you like help with — a class, your teaching week, or courses students need together?”
+
+Handle the technical setup. Start without credentials. Help the person connect their chat to Marmot through MCP if needed. If the connection is unavailable, keep helping with their scheduling question. Don’t ask them to choose a tool or install programming software.
+
+Only switch paths for an explicit technical request. Use the [Bun skill](marmot-local/SKILL.md) to run the API locally or the [UI integration skill](marmot/SKILL.md) to develop the Marmot interface. Using a screen or suggesting an improvement stays with scheduling help.
+
+Fetch the selected skill afresh each session. If you cannot open it, ask for the current page text.

@@ -1,25 +1,60 @@
-Marmot scheduling API
-=====================
+Start with Marmot
+=================
 
-Use the [session reference](api.md), [typed declarations](../static/marmot.d.ts), [UI integration skill](marmot/SKILL.md) and [release identifier](release.json). The endpoint https://marmot.russross.com serves the shared Fall 2027 term. Use an isolated instance for test writes.
+Marmot schedules one university term. This site serves the shared **Fall 2027** timetable. Changes affect other people. Use disposable instances for test writes.
 
-Use [direct local access](marmot-local/SKILL.md) for an agent running Bun. For hosted chats, connect to `https://marmot.russross.com/mcp` and follow the [assisted scheduling skill](marmot-mcp/SKILL.md). A hosted agent can send proposals to a listening browser. Only the receiving user can approve them in that workflow.
+**Start with the [scheduling skill](marmot-mcp/SKILL.md) by default.** Use it for chairs, faculty and advisors, including help with the interface. If the user supplied only a link, ask what they’d like to work on in the schedule. Otherwise start with their request. Handle setup and lookups, ask for one decision at a time and explain as much as the user wants. A chat assistant can explore changes and send a proposal to a listening Marmot client for the user to review and save.
+
+Share https://marmot.russross.com/llm/ as the starting point for everyone. Bookmark that URL or a specific skill. At each new session fetch the live skill, this guide and the [release](release.json) afresh, even if the release number looks familiar. Documentation can change independently. Read the [change log](changes.md) when the release changes. Never vendor these files, bundle a frozen client or use an old installed skill as the authority. If an agent cannot open a link, try a direct HTTPS fetch if available. Otherwise have the user open the current skill in their browser and share its text for this session. Say what could not be verified.
+
+
+From a request to a decision
+----------------------------
+
+“Move the lab to Tuesday” might mean a broken room, a preference, or a required course that overlaps. Find out which before changing the timetable. The [coaching guide](marmot/references/coaching.md) works across all three paths. It covers trade-offs, exceptions and how to describe an unmet need to administrators and developers.
+
+Marmot keeps what people **ask for** separate from what the schedule **currently does**. A chair assigns instructors and offers possible rooms and times. Marmot works out which choices remain usable. A solver or a person can propose placements. Changing the choices can invalidate a placement. Moving a class alone leaves future runs free to move it back. Inspect both effects before saving.
+
+
+Specialized development tasks
+-----------------------------
+
+Use these paths only when the user asks for technical work. Stay with scheduling help if they are trying to use a screen, reporting a problem, or need help connecting their chat.
+
+*   For direct local API work use the [Bun skill](marmot-local/SKILL.md). Start anonymously. Prefer browser review. For direct saves, arrange limited access.
+*   For developing the Marmot interface use the [integration skill](marmot/SKILL.md) and [mockup walkthrough](marmot/references/ui.md).
+
+
+First browser read
+------------------
+
+Run this module on a served page. It opens one anonymous session. Use the live module URL as an external import so its companion WASM loads beside it. Revalidate both on reload. Keep the session for the lifetime of the view and release subscriptions on teardown. In the UI, [prompt for a reload](marmot/references/ui.md#prompt-for-a-reload) on a release mismatch at startup or during use.
 
     <script type="module">
-    import { connect, from } from "https://marmot.russross.com/static/marmot.js"
-    const session = await connect("https://marmot.russross.com")
-    const query = from("section").eq("department", "Computing")
-        .select("code").include("instructors", "name")
-    const stop = session.live.watch(query, event => console.log(event))
+    import { connect, from, release } from "https://marmot.russross.com/static/marmot.js"
+    const site = "https://marmot.russross.com"
+    const response = await fetch(site + "/llm/release.json", {cache: "no-store"})
+    if (!response.ok) throw Error("Could not check the Marmot release")
+    if ((await response.json()).release !== release)
+        throw Error("Reload the current Marmot client")
+    const session = await connect(site)
+    const stop = session.live.watch(from("term").select("name"), event => {
+        if (event.status === "ready") console.log(event.snapshot.rows[0]?.fields.name)
+        else console.warn(event.reason)
+    })
     addEventListener("pagehide", () => { stop(); session.close() }, {once:true})
     </script>
 
-Use session.describe() to discover traversals. Query and watch accept the same JSON that the typed builder emits. Keep the session alive across operations and retain reviewed objects locally until confirmation.
+Use `session.describe()` for available actions, fields, links and workflows. For a class detail view, follow [meeting conflicts](marmot/references/workflows.md#check-all-conflict-pairs) to explain the rules even when the class is unplaced. See the [query recipes](marmot/references/workflows.md) and [session API](api.md). The [module declarations](../static/marmot.d.ts) refer to adjacent files including [records](../static/records.d.ts), [queries](../static/query.d.ts), [input changes](../static/inputs.d.ts), [drafts](../static/draft.d.ts), [policy](../static/policy.d.ts) and [session types](../static/engine.d.ts). Import runtime functions only from [marmot.js](../static/marmot.js).
 
 
-Query recipes
--------------
+Look up a rule
+--------------
 
-Import workflows, timetable and grantGroup from the same module. Inspect session.describe() for the supported actions, workflow expressions and edges. Use timetable(workflows.program(name)) with session.live.watchBatch for a reactive program schedule. Query effective_assignment for displayed placements. Keep raw assignment records available for repair.
+Read just the relevant specification. These describe design and semantics. Check the live API and catalog for exposed operations. Repository filenames, import procedures and internal wire records in specifications are background for maintainers. If behavior differs, document the example and ask the team to reconcile it.
 
-For a fresh UI integration, start with one anonymous session and a live query. Load the JavaScript and adjacent WASM from the same release. Keep one session per signed-in user. Use the declarations for exact signatures and the runtime catalog for valid relationships. Stage changes in the draft, show the complete review and require explicit approval before saving.
+*   For registrations, teaching loads, alternatives and planning fields see [input data](input.md). For split sections, shared labs, instructor participation or exceptional room use see [meetings](meetings.md).
+*   For bell patterns and tag choices see [time slots](time-slots.md). For filtering, inactive requests, curriculum discounts and unplaced classes see [preparation](processed.md).
+*   For counting penalties and balancing faculty requests see [scoring](scoring.md). For fixed meetings, partial solutions and proofs see [solver results](solver.md), [search](search.md) and [SAT](sat.md).
+*   For screen scope and explaining membership see [workflows](workflows.md), [relationships](relationships.md) and [queries and receipts](queries.md).
+*   For submission, delegation and limited logins see [authorization](authorization.md). For review, conflicts, protected scores and proposal transfer see [transactions](transactions.md).

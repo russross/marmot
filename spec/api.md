@@ -1,7 +1,7 @@
 Scheduling client
 =================
 
-The public entry point is [index.ts](../client/index.ts). Use the same module for browser and local adapters. The session holds the verified term and a single local draft. Each query describes its own scope. The caller owns display text, presentation, selection and confirmation.
+Start at the [live guide](https://marmot.russross.com/llm/index.md) for the current skills, release and examples. The public entry point is [index.ts](../client/index.ts). Use the same module for browser and local adapters. The session holds the verified term and a single local draft. Each query describes its own scope. The caller owns display text, presentation, selection and confirmation.
 
 
 Session
@@ -56,7 +56,7 @@ Use `session.check([{action:"SectionRoster",ref}])` for individual published per
 
 Stage accepts arrays of add or edit with ref and fields, rename with ref and to, delete with ref, and instructor link or unlink with section ref and faculty to. Stage is local. A patch replaces each named field including complete lists. Repeated edits fold into the same whole record with its original before-value. Use original draft keys through renames. Use `d.state` for current entries, before-values, desired values and stale status. An invalid intermediate graph can prevent draft queries while leaving entries available.
 
-Review returns changes and a decision, null for an empty draft. Handle denied, invalid, conflict, personal-score and protected-score separately. Retain the exact accepted review object for commit. Review again after editing or synchronizing. An adapter can retain the object behind a local handle. Unknown transport outcomes freeze the batch. Retry the original review to reuse its operation ID and bytes. A definite rejection preserves the draft for correction. Use `await d.refresh(ref?)` to accept new before-values while keeping the complete desired values. Use `d.discard(ref?)` to withdraw one input or the entire batch.
+Review returns an object with changes and a decision. The decision is null for an empty draft. Handle denied, invalid, conflict, personal-score and protected-score separately. Retain the exact accepted review object for commit. Review again after editing or synchronizing. An adapter can retain the object behind a local handle. Unknown transport outcomes freeze the batch. Retry the original review to reuse its operation ID and bytes. A definite rejection preserves the draft for correction. Use `await d.refresh(ref?)` to accept new before-values while keeping the complete desired values. Use `d.discard(ref?)` to withdraw one input or the entire batch.
 
 Use `session.policy.review(changes)` and `session.policy.commit(review)` with await for independent policy batches. Inspect `from("authorization").selectAll()` and `from("submission_history").selectAll()`. Grant scopes are term, department, exact resource and program. Exact resources and programs can be constrained to a department. Inspection queries never confer write authority.
 
@@ -111,9 +111,30 @@ Use `compare(field, op, value)` for numeric or string lt, le, gt and ge. Use `ex
 
 Use first.next as the optional third argument until null. Restart on a stale cursor. Limit pages to 1–1000 rows. Batches accept named queries and evaluate them together. Discover workflows with describe. Replace the $name placeholder with a natural key. Use department, faculty, program and teachingNeighborhood for common selections.
 
-Compare assignment with effective_assignment for stored versus projected destinations. Query workload, lint, violation, effective_preferences and effective_anti_conflict with ordinary projections and watches. Use meeting.violations and meeting.conflicts to find affected criteria. Use availability.blockedSlots for exclusions and prepared_meeting.preferenceFaculty for preference participation.
+Compare assignment with effective_assignment for stored versus projected destinations. Query workload, lint, violation, effective_preferences and effective_anti_conflict with ordinary projections and watches. Use meeting.violations for current penalties. Follow meeting.conflicts to all prepared section_conflict records involving that physical meeting, including direct pairs and grouped conflicts. Follow section_conflict.meetings for all distinct participants, including the starting meeting. See [preparation](processed.md#preferences-and-rpc-results). Use availability.blockedSlots for exclusions and prepared_meeting.preferenceFaculty for preference participation.
 
 For a solver pass selection instead of sections to evaluate a physical meeting query on its specified source. Empty or wrong-kind selections fail. For example use `sections.via("memberships").via("physical").select()`.
+
+
+Faculty preference inputs
+-------------------------
+
+Read the authored `preferences` by faculty name. Preserve request order and the complete list on replacement. Use a `days` bit mask with MTWRFSU worth 1, 2, 4, 8, 16, 32 and 64 respectively. Times use minutes from midnight. Use null for unused scalar fields and an empty array for unused targets. Preparation supplies effective priorities and meeting keys. For example, a request to avoid room switches uses the following object.
+
+    {"kind":5,"section":null,"slot":null,"other_faculty":null,"minutes":null,"targets":[],"effective_priority":null}
+
+| Kind      | Meaning in order                                    | Additional input                                        |
+|-----------|-----------------------------------------------------|---------------------------------------------------------|
+| 1, 2      | One day off, no day off                             | None                                                    |
+| 3         | Same day off                                        | other_faculty with a matching reciprocal request        |
+| 4, 5, 6   | Even spread, avoid room switches, minimize rooms    | None                                                    |
+| 7         | Avoid a slot                                        | slot names a concrete slot                              |
+| 8, 9      | Avoid rooms, avoid times for one section            | section selector and targets naming the relevant tags   |
+| 10        | Match time patterns                                 | targets naming unambiguous section or meeting selectors |
+| 11, 12    | Avoid gaps shorter than, longer than a bound        | minutes                                                 |
+| 13, 14    | Avoid clusters shorter than, longer than a bound    | minutes                                                 |
+
+See [input conventions](input.md#authoring-conventions-and-preference-payloads) for limits and [scoring rules](scoring.md#rules) for exact measurements. Compare `effective_preferences` and diagnostics to explain inactive requests or a change in effective priority.
 
 
 Program authority
@@ -158,6 +179,6 @@ Use `session.proposals` for all steps. No proposal call commits. Keep the origin
 Dependent logins and releases
 -----------------------------
 
-Use `await session.dependents.issue(seconds, grants?)` on the parent login. Choose 1–1800 seconds. Omit grants for inherited authority or provide a nonempty list of existing scheduling grant names held by the account. Restricted sessions operate through those grants with no administrator role, policy administration or solver access. Children cannot issue sessions or change passwords. Treat the returned string as a secret. Pass it to `connect(endpoint,{credentials:{dependent:token}})` without remember. Use `await session.dependents.list()` to inspect this login's children and `await session.dependents.revoke(id)` to revoke one. Logout ends the corresponding login and its dependents.
+Use `await session.dependents.issue(seconds, grants?)` on the parent login. Choose 1–1800 seconds. For local agents supply 1–256 distinct existing scheduling grant names held by the account. Inspect authorization.grants by grantee, action and scope. Omission inherits the parent acting context. An empty array is invalid. Restricted sessions operate through those grants with no administrator role, policy administration or solver access. Children cannot issue sessions or change passwords. Treat the returned string as a secret. Pass it to `connect(endpoint,{credentials:{dependent:token}})` without remember. Use `await session.dependents.list()` to inspect this login's children and `await session.dependents.revoke(id)` to revoke one. Logout ends the corresponding login and its dependents.
 
-The server checks the client release on each gRPC-Web request. On an upgrade-required error or connection phase refresh the browser or fetch fresh matching JS and WASM. Resolve uncertain writes before closing a session.
+The server checks the client release on each gRPC-Web request. A mismatch rejects the request with gRPC code 9 and a message starting with `Upgrade required`. Check both because other failed preconditions also use code 9. Initial `connect()` can reject before returning a session. On a mismatch in the update stream the session publishes the `upgrade-required` connection phase and stops reconnecting. Follow the [browser reload workflow](workflows.md#browser-upgrades) or fetch fresh matching JS and WASM for Bun. Resolve uncertain writes before closing a session.

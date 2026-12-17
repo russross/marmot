@@ -26,14 +26,7 @@ deploy: server-alpine target/mcp/marmot-mcp
 deploy-docs:
 	stat mnt/. >/dev/null
 	findmnt --mountpoint mnt --types fuse.sshfs --noheadings >/dev/null
-	install -m 644 deploy/README.md mnt/llm/index.md
-	sed 's|\[index.ts\](../client/index.ts)|[marmot.d.ts](../static/marmot.d.ts)|' spec/api.md > mnt/llm/api.md
-	install -d -m 755 mnt/llm/marmot/references
-	install -D -m 644 deploy/skills/marmot/SKILL.md mnt/llm/marmot/SKILL.md
-	install -D -m 644 deploy/skills/marmot-local/SKILL.md mnt/llm/marmot-local/SKILL.md
-	install -D -m 644 deploy/skills/marmot-mcp/SKILL.md mnt/llm/marmot-mcp/SKILL.md
-	install -m 644 deploy/skills/marmot/references/*.md mnt/llm/marmot/references/
-	install -m 644 deploy/changes.md client/release.json mnt/llm/
+	deploy/check-docs --publish
 
 check-docs:
 	deploy/check-docs

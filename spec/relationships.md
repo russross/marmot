@@ -18,6 +18,7 @@ Use the natural identities in [input](input.md) and [meetings](meetings.md). For
 | room.allocatedTo                      | department.allocatedRooms            | Explicit allocation, empty authored list expands to all departments           |
 | program.sections                      | section.programs                     | Original listings selected by curriculum rules as defined below               |
 | program.courses                       | course.programs                      | Named courses plus courses of explicitly selected sections                    |
+| section_conflict.meetings             | meeting.conflicts                    | All distinct physical participants in a direct or grouped conflict            |
 | conflict_group.includes               | conflict_group.includedBy            | Direct same-program links, with a separate named transitive expansion         |
 
 A course selector covers every original listing of that course, including unscheduled listings. An explicit listing contributes its course to discovery without adding sibling listings. Program discovery takes the union of all its student and conflict groups including disabled groups and reductions. Includes stay inside one program, so the union already contains their members. Report direct contributing group refs as evidence. Apply the [scoring projection](processed.md) separately, including enabled state, recursive includes and discounts. Never substitute scoring pairs for authored interest.
@@ -31,5 +32,7 @@ Effective facts
 Raw assignment rows are the optimistic repair records. An effective assignment exists only for a prepared meeting with a stored assignment and a projected placement whose unplaced list excludes that meeting. A roomless placement has a null room. There is no effective assignment without a placement.
 
 Meeting choices expose explicit options, authored tags and prepared domains separately. Availability exposes blocked slots. Prepared attendance and preference participation use separate edges. Violations and prepared pair conflicts traverse to physical meetings. Group descendants follow same-program includes once per distinct reached group and exclude the origin. A group supporting program membership appears once as evidence even when several selectors match.
+
+When both meeting arrays are empty, link the physical endpoints in `first` and `second`. For grouped conflicts, link the union of `first_meetings` and `second_meetings` and retain one conflict record. The offering identifiers in a grouped conflict do not identify meetings. Link participants regardless of priority or current placement.
 
 Read access is universal. A read identifies the typed record or the source, edge name and target of a traversal. For aggregates and projections, read access covers all contributing facts. A writable relationship maps separately to its managing resource and action.

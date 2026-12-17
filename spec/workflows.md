@@ -15,6 +15,14 @@ Named selections
 Expose department, faculty, program and teachingNeighborhood selections through the catalog. Expand timetable into a batch over listings, memberships, physical meetings, effective assignments and domains. Keep adapter handles local. Resolve bulk write targets before review and never reselect during commit.
 
 
+Browser upgrades
+----------------
+
+On a confirmed [client release mismatch](api.md#dependent-logins-and-releases), prompt the user to reload at startup or during use. Stop automatic retries, mark displayed data stale and suspend new writes. Preserve unsaved work for inspection until the user confirms its loss. A transient connection failure alone does not require a reload.
+
+Keep the session open while a save is pending. For an unknown outcome retain the original review and follow [exact retry rules](transactions.md#public-client-drafts). If a release mismatch prevents retry, ask an administrator to verify the original outcome before reloading. Never recreate the write in a fresh session as a recovery step.
+
+
 Receiving proposals
 -------------------
 

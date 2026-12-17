@@ -69,7 +69,7 @@ Authoring conventions and preference payloads
 
 The seeder uses COURSE-SECTION identifiers such as `CS 2450-01`. A slot name such as `TR1030+75` encodes day letters MTWRFSU, four-digit start time, and duration in minutes. Its decoded fields are the wire representation. Seed helpers create a namesake tag for each room or slot. A mixed section tag list resolves room tags first, then slot tags, then a parseable concrete time. A tag selects allowed options. Section-specific avoidance requests affect only options already allowed. Fixed credits can be inferred from the catalog. Keep variable-credit values and workload overrides on the original listing.
 
-The representative day mask belongs to the ordered list. Position zero gives stated priority 10. The list may contain up to 90 requests. Reference the [wire enum](../proto/sync.proto) for the precise discriminants.
+The representative day mask belongs to the ordered list. Position zero gives stated priority 10. The list may contain up to 90 requests. See [client preference inputs](api.md#faculty-preference-inputs) for numeric request kinds and the [wire enum](../proto/sync.proto) for their definitions.
 
 | Request family | Payload |
 |----------------|---------|

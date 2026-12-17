@@ -173,8 +173,14 @@ fn index(rows: &[Json]) -> Vec<Edges> {
                 }
             }
             "section_conflict" => {
-                for field in ["first_meetings", "second_meetings"] {
-                    for meeting in strings(&v[field]) {
+                let mut meetings = strings(&v["first_meetings"]).chain(strings(&v["second_meetings"])).peekable();
+                if meetings.peek().is_none() {
+                    // Only a direct pair stores physical keys in the two endpoints.
+                    for meeting in [field("first"), field("second")] {
+                        link(i, "meetings", get("meeting", meeting), "conflicts", None);
+                    }
+                } else {
+                    for meeting in meetings {
                         link(i, "meetings", get("meeting", meeting), "conflicts", None);
                     }
                 }
@@ -428,6 +434,35 @@ mod tests {
         let digest = |rows: Json| checksum("marmot-read-v1", json!(["Fall",{"op":"query"},rows]));
         assert_eq!(digest(json!([row("a")])), digest(json!([row("b")])));
         assert_ne!(digest(json!([row("a")])), digest(json!([row("a"), row("b")])));
+    }
+
+    #[test]
+    fn conflict_traversal_links_physical_and_grouped_pairs_in_both_directions() {
+        let graph = Graph::new(
+            json!({"meeting":{}, "section_conflict":{}}),
+            json!({"meeting":{"conflicts":"section_conflict"}, "section_conflict":{"meetings":"meeting"}}),
+            vec![
+                json!({"ref":{"kind":"meeting","key":"A.1"},"value":{}}),
+                json!({"ref":{"kind":"meeting","key":"A.2"},"value":{}}),
+                json!({"ref":{"kind":"meeting","key":"B.1"},"value":{}}),
+                json!({"ref":{"kind":"section_conflict","key":"pair"},"value":{
+                    "first":"A.1","second":"A.2","first_meetings":[],"second_meetings":[],"priority":0
+                }}),
+                json!({"ref":{"kind":"section_conflict","key":"group"},"value":{
+                    "first":"A","second":"B","first_meetings":["A.1","A.2"],"second_meetings":["B.1"],"priority":3
+                }}),
+            ],
+        );
+        let targets = |kind: &str, key: &str, via: &str| {
+            let q = json!({"from":{"kind":kind,"key":key},"steps":[{"via":via}],"select":[]});
+            let rows = graph.query(&q).unwrap();
+            rows.as_array().unwrap().iter().map(|row| row["ref"]["key"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(targets("section_conflict", "pair", "meetings"), ["A.1", "A.2"]);
+        assert_eq!(targets("section_conflict", "group", "meetings"), ["A.1", "A.2", "B.1"]);
+        assert_eq!(targets("meeting", "A.1", "conflicts"), ["group", "pair"]);
+        assert_eq!(targets("meeting", "A.2", "conflicts"), ["group", "pair"]);
+        assert_eq!(targets("meeting", "B.1", "conflicts"), ["group"]);
     }
 
     #[test]

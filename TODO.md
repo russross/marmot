@@ -7,10 +7,10 @@ This file tracks open project-wide work. Keep term-specific findings and decisio
 First live scheduling round
 ---------------------------
 
-Shared development began [December 15, 2026](doc/deployment.md#integration-handover). Preserve the live database and both administrators. UI integration has not begun. Publish a current API baseline without client migration instructions.
+Shared development began [December 15, 2026](doc/deployment.md#integration-handover). Preserve the live database and both administrators. UI integration starts December 17, 2026 against release `2026-12-16.3`. Document compatibility and migration steps for subsequent API changes.
 
-*   **Hosted acceptance (deferred until local access).** Verify the [MCP service](spec/agents.md#hosted-mcp) from a connected hosted chat account through browser approval on disposable data.
-*   **Connect the UI.** Follow the [live guide](https://marmot.russross.com/llm/index.md) and [skill](https://marmot.russross.com/llm/marmot/SKILL.md). Test two editors, permissions, stale reviews, saving a placement and reviewing solver candidates on isolated data. Keep unsupported team rosters readable. Collect precise examples for same-day and simultaneous-course constraints.
+*   **Hosted acceptance.** Start a fresh hosted chat with only the [skill URL](https://marmot.russross.com/llm/marmot-mcp/SKILL.md). Check document access, [MCP connection](spec/agents.md#hosted-mcp) and browser approval on disposable data. Direct HTTP reads alone do not exercise chat client access.
+*   **Connect the UI.** Follow the [live guide](https://marmot.russross.com/llm/index.md) and [skill](https://marmot.russross.com/llm/marmot/SKILL.md). Test two editors, permissions, stale reviews, proposal reception, limited token issuance and revocation, saving a placement and reviewing solver candidates on isolated data. Keep unsupported team rosters readable. Collect precise examples for same-day and simultaneous-course constraints.
 
 
 Fall 2027 seed preparation complete

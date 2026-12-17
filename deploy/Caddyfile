@@ -21,10 +21,17 @@ marmot.russross.com {
 		}
 	}
 
+	redir /llm /llm/ 308
+	rewrite /llms.txt /llm/llms.txt
 	handle_path /llm/* {
 		root * /home/russ/marmot/llm
-		header Access-Control-Allow-Origin "*"
-		file_server
+		header {
+			Access-Control-Allow-Origin "*"
+			Cache-Control "no-cache"
+		}
+		file_server {
+			index llms.txt
+		}
 	}
 
 	handle /marmot.sync.v1.* {

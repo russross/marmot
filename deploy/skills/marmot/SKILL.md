@@ -1,18 +1,26 @@
 ---
 name: marmot
-description: Integrate a browser UI with Marmot scheduling queries, subscriptions, draft review and proposal reception.
+description: Develop the Marmot browser interface from a mockup, integrate live timetable data and implement review of edits and agent proposals.
 ---
 
-Marmot
-======
+Marmot UI development
+=====================
 
-Use the [guide](../index.md), [API](../api.md) and [declarations](../../static/marmot.d.ts). Check the [release](../release.json) for the current session. Connect to https://marmot.russross.com for shared work. Run test writes only on disposable instances.
+Start each session from https://marmot.russross.com/llm/marmot/SKILL.md and fetch the live [guide](../index.md) and [release](../release.json). Keep URLs instead of local copies. Use this skill for developing the interface. If given this developer link alone, ask what screen the person is working on. For scheduling or help using a screen follow the [chat skill](../marmot-mcp/SKILL.md). For direct local API scripting follow the [Bun skill](../marmot-local/SKILL.md).
 
-1.  Discover kinds, edges and actions with session.describe(). Select keys and relevant fields. Preserve returned refs. Use live for published data and draft for proposals.
-2.  Traverse named relationships. Keep affiliation, instruction, attendance, placement and curriculum interest distinct. Use explain for curriculum membership. Subscribe to the query for concurrent updates.
-3.  Check individual permissions, stage a concrete batch, and inspect the complete review. Show affected identities, conflicts and score effects. Commit only authorized changes using the retained review. Keep passwords out of reports.
-4.  For placement or policy workflows use the dedicated operations in the API. Keep solver coverage visible. Never infer permission from read access. Retry an uncertain commit with its original handle.
 
-Read the [workflow examples](references/workflows.md) for common selections.
+Work with the designer
+----------------------
 
-For assisted editing, expose an opt-in proposal listener and a dismiss action. Use the [proposal API](../api.md#proposals) to validate, adopt and review. Automatically reject failed exploration checks and ask the user to have their agent recheck and reformulate the proposal. Leave saving to the user.
+Ask for one screen or user decision if none was supplied. Inspect the mockup or existing UI and read the [screen walkthrough](references/ui.md) and [coaching guide](references/coaching.md). Explain in the designer's terms what can stay, which real case breaks the design, and the smallest change that handles it. Sketch the resulting interaction in everyday language. Handle the code and verification yourself.
+
+For example, keep a single class card for a simple section. If a lab belongs to two sections, show both names on one movable lab. Before a drag takes effect show who else moves. Ask about a UX trade-off only when the choice affects the user's decision. Keep unsupported values readable and bring missing capabilities to the team with a concrete example.
+
+
+Connect one complete workflow
+-----------------------------
+
+1.  Run the [first browser read](../index.md#first-browser-read). Import the live module directly. Check the [declarations](../../static/marmot.d.ts), [API](../api.md), `session.describe()` and [query recipes](references/workflows.md). Check [changes](../changes.md) on upgrades. [Prompt for a reload](references/ui.md#prompt-for-a-reload) on a release mismatch, including during initial connection. Protect unsaved work and unresolved saves. The shared Fall 2027 site is for real use. Test writes on disposable instances.
+2.  Show one live selection with its loading, empty, unavailable and reconnecting states. Keep returned refs. Watch the same selection as the user edits. Distinguish published facts from the single local draft. Use current permissions to explain controls.
+3.  Preview the whole change including effects outside the screen. Handle concurrent edits, cancellation and explicit Save. Walk through the [proposal receiver](references/ui.md#review-an-incoming-proposal) early so both chat and local agents can hand off to a person. Keep delegated access separate.
+4.  Check the result with a second session. Report what the designer can now try, any unsupported control and the next decision in their terms. Never treat a mockup value as permission, a business rule or live data.
