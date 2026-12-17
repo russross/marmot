@@ -1,7 +1,7 @@
 Start with Marmot
 =================
 
-Marmot schedules one university term. This site serves the shared **Fall 2027** timetable. Changes affect other people. Use disposable instances for test writes.
+Marmot schedules one university term. This site serves the shared **Fall 2027** timetable. Use local drafts to preview changes against the live timetable. Save only scheduling changes the user has authorized for publication.
 
 **Start with the [scheduling skill](marmot-mcp/SKILL.md) by default.** Use it for chairs, faculty and advisors, including help with the interface. If the user supplied only a link, ask what they’d like to work on in the schedule. Otherwise start with their request. Handle setup and lookups, ask for one decision at a time and explain as much as the user wants. A chat assistant can explore changes and send a proposal to a listening Marmot client for the user to review and save.
 
@@ -27,6 +27,8 @@ Use these paths only when the user asks for technical work. Stay with scheduling
 
 First browser read
 ------------------
+
+Every open browser view must automatically reflect committed changes that affect the data it displays, including saves from other sessions. Keep a `session.live.watch` or `session.live.watchBatch` subscription active for the displayed data. The client reconciles and verifies published state through anti-entropy, then delivers a replacement when the watched result changes. During reconnect, keep the last verified result visible and show a reconnecting indicator. Verify this behavior with the [two-session check](marmot/references/ui.md#verify-live-updates).
 
 Run this module on a served page. It opens one anonymous session. Use the live module URL as an external import so its companion WASM loads beside it. Revalidate both on reload. Keep the session for the lifetime of the view and release subscriptions on teardown. In the UI, [prompt for a reload](marmot/references/ui.md#prompt-for-a-reload) on a release mismatch at startup or during use.
 

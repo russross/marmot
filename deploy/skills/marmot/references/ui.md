@@ -58,7 +58,15 @@ Try a move and save
 1.  Use effective assignments to draw the grid. For “Need a time,” check placement presence, unplaced keys and diagnostics. Keep stored assignments for repair. Use `draft.destinations(key)` for trials. Empty-looking cells can be blocked by constraints outside the view.
 2.  For a room-only move preserve the slot. Use `draft.reviewMove(edit)` and inspect its expanded edits, including displaced meetings. For several explicit assignments use `reviewPlacement`. Show conflicts, broken matches and the first changed score priority with affected people. Stage only the exact accepted placement review with `stagePlacement`. Keep previews keyboard accessible without dragging.
 3.  For solver suggestions show source, movable meetings and fixed absences before starting. Keep an empty selection empty. Show stopping reason, coverage and proof status separately. A returned candidate requires explicit placement review and staging. See [solver results](../../solver.md).
-4.  Compare live and draft, including input changes that unplace meetings. Show the whole `draft.review()` and gate Save on acceptance and user confirmation. Re-review after a change. For an uncertain outcome keep the session and retry only the original review. For stale values show the competing edits before refreshing. Check publication from a second session on isolated data.
+4.  Compare live and draft, including input changes that unplace meetings. Show the whole `draft.review()` and gate Save on acceptance and user confirmation. Re-review after a change. For an uncertain outcome keep the session and retry only the original review. For stale values show the competing edits before refreshing.
+
+
+Verify live updates
+-------------------
+
+1.  Open two independent sessions on the live site. Use real scheduling changes already authorized for publication. If no such change is ready, verify the read and reconnect behavior and defer the publication check until the next authorized save. In session B, leave a view open that displays the value scheduled to change in session A.
+2.  Save a change to that value in session A. Verify that session B shows the committed value automatically without a reload.
+3.  Disconnect session B while leaving its view open. Verify that it shows the last verified data and a reconnecting indicator. While B is offline, save another authorized scheduling change in A that affects the open view. Restore B’s connection and verify that it shows the latest committed value and clears the indicator without a reload.
 
 
 Review an incoming proposal

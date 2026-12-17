@@ -8,7 +8,7 @@ Marmot on a local machine
 
 At each start fetch https://marmot.russross.com/llm/marmot-local/SKILL.md, the [guide](../index.md), [release](../release.json) and [coaching guide](../marmot/references/coaching.md) afresh. Bookmark URLs only. Ask what the user wants to find out or change if given only this link. Do the setup and analysis yourself where possible. For ordinary scheduling and help using the interface use the [MCP skill](../marmot-mcp/SKILL.md). Only use the [browser skill](../marmot/SKILL.md) for developing the interface.
 
-Start anonymously. You can read the timetable, simulate as a proposed recipient and send a proposal to their browser without credentials. Prefer this even for power users. The shared Fall 2027 server contains real data. Keep test writes on isolated instances.
+Start anonymously. You can read the timetable, simulate as a proposed recipient and send a proposal to their browser without credentials. Prefer this even for power users. Use simulation or a local draft to try changes against the live Fall 2027 timetable. Save only scheduling changes the user has authorized for publication.
 
 
 Open a session
