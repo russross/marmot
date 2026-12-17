@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+destination=$1
+shift
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+staging=$(mktemp -d "$destination/.publish.XXXXXX")
+trap 'rm -rf "$work" "$staging"' EXIT
+trap 'exit 1' HUP INT TERM
+
+for source do
+    name=${source##*/}
+    install -m 644 "$source" "$staging/$name"
+    if [ "$(wc -c < "$source")" -ge 65536 ]; then
+        brotli --best --stdout -- "$source" > "$work/$name.br"
+        if [ "$(wc -c < "$work/$name.br")" -lt "$(wc -c < "$source")" ]; then
+            install -m 644 "$work/$name.br" "$staging/$name.br"
+        fi
+    fi
+done
+
+for source do
+    name=${source##*/}
+    rm -f "$destination/$name.br"
+    mv -f "$staging/$name" "$destination/$name"
+    if [ -f "$staging/$name.br" ]; then
+        mv -f "$staging/$name.br" "$destination/$name.br"
+    fi
+done

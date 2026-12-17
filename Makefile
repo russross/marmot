@@ -16,10 +16,9 @@ deploy: server-alpine target/mcp/marmot-mcp
 	findmnt --mountpoint mnt --types fuse.sshfs --noheadings >/dev/null
 	$(MAKE) -C client browser
 	$(MAKE) check-docs
+	deploy/publish-static mnt/static $(BROWSER)/*.d.ts $(BROWSER)/marmot_browser_bg.wasm $(BROWSER)/marmot.js
 	install -m 755 $(SERVER) mnt/bin/.marmot-server.new
 	mv -f mnt/bin/.marmot-server.new mnt/bin/marmot-server
-	install -m 644 $(BROWSER)/*.d.ts $(BROWSER)/marmot_browser_bg.wasm mnt/static/
-	install -m 644 $(BROWSER)/marmot.js mnt/static/
 	install -m 755 target/mcp/marmot-mcp mnt/bin/.marmot-mcp.new
 	mv -f mnt/bin/.marmot-mcp.new mnt/bin/marmot-mcp
 	$(MAKE) deploy-docs

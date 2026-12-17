@@ -4,9 +4,13 @@ Marmot operations
 Build and publish
 -----------------
 
-Install Rust's `x86_64-unknown-linux-musl` and `wasm32-unknown-unknown` targets, Zig, cargo-zigbuild, protoc, Bun and the wasm-bindgen CLI version used by `client/wasm/Cargo.toml`. Run `bun install --cwd client --frozen-lockfile` and `make deploy` with the SSHFS mount active. On the host, restart OpenRC with `doas rc-service marmot restart` after publishing the binary.
+Install Rust's `x86_64-unknown-linux-musl` and `wasm32-unknown-unknown` targets, Zig, cargo-zigbuild, protoc, Bun, the Brotli CLI and the wasm-bindgen CLI version used by `client/wasm/Cargo.toml`. Run `bun install --cwd client --frozen-lockfile` and `make deploy` with the SSHFS mount active. On the host, restart OpenRC with `doas rc-service marmot restart` after publishing the binary.
 
 The service runs as `russ` on `127.0.0.1:50051`. Install `deploy/marmot` as `/etc/init.d/marmot` and register it in the default runlevel. Import `deploy/Caddyfile` into the host's Caddy configuration. The site serves `/static/*` and `/llm/*` and proxies the gRPC service paths over h2c. The Caddy mappings follow the [reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) and [prefix stripping](https://caddyserver.com/docs/caddyfile/directives/handle_path) directives.
+
+During `make deploy`, `deploy/publish-static` precompresses browser assets of at least 64 KiB with Brotli quality 11. It publishes a smaller `.br` sidecar alongside each original. It removes each previous sidecar before replacing its original, then installs the new sidecar. Run deployments sequentially. Caddy's `precompressed br` setting negotiates these sidecars for `/static/*` and serves the original when the client does not accept Brotli. [Caddy file server](https://caddyserver.com/docs/caddyfile/directives/file_server)
+
+On ocean, install the site fragment at `/etc/caddy/marmot.caddy` when it changes. Validate the full imported configuration with `doas caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile`, then reload with `doas rc-service caddy reload`. After publishing static assets, check the WASM and JavaScript URLs with `curl -fsSI -H 'Accept-Encoding: br' URL` and expect `Content-Encoding: br`. Repeat with `Accept-Encoding: identity` and expect the original content type and no content encoding. Static compression requires no client changes.
 
 For read-only inspection use the [Bun preload](../deploy/skills/marmot-local/SKILL.md). Use `make -C client check` for isolated write tests.
 

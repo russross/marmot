@@ -16,7 +16,9 @@ marmot.russross.com {
 			Access-Control-Allow-Origin "*"
 			Cache-Control "no-cache"
 		}
-		file_server
+		file_server {
+			precompressed br
+		}
 	}
 
 	handle_path /llm/* {
