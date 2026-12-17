@@ -1,6 +1,6 @@
 import { sectionDetails, meetingOwner } from "./section";
 import type { Records } from "./records";
-import { buildInput, identity, inputLabel, sameInput, type InputRef, type InputValue, type InputWrite } from "./inputs";
+import { fieldsFor, buildInput, identity, inputLabel, sameInput, type InputRef, type InputValue, type InputWrite } from "./inputs";
 
 export interface DraftEntry {
     readonly ref: InputRef;
@@ -42,6 +42,12 @@ export interface DraftPreview {
 
 export type WriteResult = { readonly status: "staged" | "unchanged" } |
     { readonly status: "saved"; readonly root: string };
+
+export interface DraftChanges {
+    entries: readonly Entry[];
+    placements: readonly Omit<PlacementDraftEntry, "current" | "stale">[];
+    initializesPlacement: boolean;
+}
 
 interface Entry {
     ref: InputRef;
@@ -215,6 +221,33 @@ export class Draft {
         else if (!this.entries.delete(identity(ref))) throw new Error(`No edit for ${inputLabel(ref)}.`);
         this.scoreReview = undefined;
         this.solveMetadata = undefined;
+    }
+
+    resolved(): DraftChanges {
+        this.requireOpen();
+        return structuredClone({entries:[...this.entries.values()], placements:[...this.placements.values()],
+            initializesPlacement:this.initializesPlacement});
+    }
+
+    static restore(term: string, changes: DraftChanges, lookup: Lookup, assignment: AssignmentLookup): Draft {
+        const draft = new Draft("batch", term);
+        for (const {ref, before, after, destination} of changes.entries) {
+            if (!sameInput(before, lookup(ref))) throw Error("Changed input: " + inputLabel(ref));
+            if (destination) draft.stage({action:"rename", ref, to:destination.key}, lookup);
+            if (!after) {
+                draft.stage({action:"delete", ref}, lookup);
+                continue;
+            }
+            const keys = fieldsFor(ref);
+            const fields = Object.fromEntries(Object.entries(after.value).filter(([k]) =>
+                !Object.hasOwn(keys,k) && k !== "room_penalties" && k !== "listings"));
+            draft.stage({action:before ? "edit" : "add", ref, fields} as InputWrite, lookup);
+        }
+        const edits = changes.placements.map(({section,before,after}) => {
+            if (!sameAssignment(before, assignment(section))) throw Error("Changed assignment: " + section);
+            return {section,slot:after?.slot ?? null,room:after?.room ?? null};
+        });
+        return draft.withPlacement(edits, assignment, changes.initializesPlacement);
     }
 
     changes(): string {

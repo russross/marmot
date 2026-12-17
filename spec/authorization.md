@@ -147,3 +147,16 @@ Use [structural membership](relationships.md) from the committed graph. Derive s
 Children may add conditions. For a concrete child recheck every ancestor on that actual resource. An existing CurriculumRule grant covers both ProgramRequirements and ConflictPriority and its restrictions apply to both. Check the narrower action for each changed facet. Student requirements, selected courses, selected listings and group includes require ProgramRequirements. Soft priority changes require ConflictPriority. Other group fields, creation, removal and anti-conflicts retain CurriculumRule. Require all applicable actions on mixed replacements. Preserve transitive hard protection in both graphs.
 
 SectionScheduling expands to SectionRoster, SectionDelivery, SectionRoomOptions and SectionTimeOptions. ProgramAdvising expands to ProgramRequirements and ConflictPriority. Persist the expanded individual grants. Cross-department teaching changes computed workload without conferring personnel authority. Ordinary room specification, exceptional meetings, placement, program definition and delegation remain separate decisions.
+
+
+Dependent sessions
+------------------
+
+A local agent can authenticate with a short-lived opaque reference to a server-side dependent session. Bind it to one parent login and its acting context, expiry and optional delegated limits. The reference contains no grant or frozen permission set. Keep it private like any session credential. It creates no independently provisioned account.
+
+Check the live parent session and current delegation on every protected operation, including at commit. The child may exercise the parent's current authority or a narrower subset. Reuse existing actions, resource scopes, restrictions, role checks and grant ancestry. A restricted session must satisfy both the parent decision and its current limits for every required action. Never fall back to unrestricted parent access when a referenced delegation disappears. Preserve rules excluding nondelegable operations.
+
+Parent logout, expiry or revocation ends dependent access immediately. Changes to grants, restrictions and closures take effect without reissuing credentials. Stop delivery on affected protected streams when access ends. Revoking a child leaves its parent intact. Evaluate previews against current policy with the same limits. The server always rechecks. Speculative identities cannot establish a dependent session.
+
+
+Issue a child for 1–1800 seconds. Omitting limits inherits the acting context. To narrow access, select existing named scheduling grants held by the account. Suppress administrator mode for restricted children. Keep the restriction flag even after all selected grants disappear. Cascading deletion removes bindings so reusing a grant name never restores access. Restricted children cannot administer policy or run solvers. All children exclude credential changes and child management. Store only token hashes and bind each child to its parent login with cascading deletion.

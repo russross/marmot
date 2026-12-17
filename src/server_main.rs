@@ -2,12 +2,32 @@ use marmot::server::SchedulingService;
 use marmot::sync::wire::{Term, accounts_server::AccountsServer};
 use marmot::sync::wire::{scheduling_server::SchedulingServer, snapshot_sync_server::SnapshotSyncServer};
 use marmot::wire::policy_administration_server::PolicyAdministrationServer;
+use marmot::wire::proposals_server::ProposalsServer;
 use marmot::wire::solver_runs_server::SolverRunsServer;
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::LazyLock;
 use tonic::transport::Server;
+use tonic::{Request, Status};
+
+static RELEASE: LazyLock<String> = LazyLock::new(|| {
+    let info: serde_json::Value =
+        serde_json::from_str(include_str!("../client/release.json")).expect("release manifest");
+    info["release"].as_str().expect("release identifier").to_owned()
+});
+
+fn check_release(request: Request<()>) -> Result<Request<()>, Status> {
+    let metadata = request.metadata();
+    let release = metadata.get("marmot-release");
+    if (metadata.contains_key("x-grpc-web") || release.is_some())
+        && release.and_then(|v| v.to_str().ok()) != Some(RELEASE.as_str())
+    {
+        return Err(Status::failed_precondition(format!("Upgrade required: refresh Marmot bundles to {}", *RELEASE)));
+    }
+    Ok(request)
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -84,6 +104,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let result = Server::builder()
         .accept_http1(true)
         .layer(tonic_web::GrpcWebLayer::new())
+        .layer(tonic::service::interceptor::InterceptorLayer::new(check_release))
+        .add_service(ProposalsServer::new(writes.clone()).max_decoding_message_size(530000))
         .add_service(AccountsServer::new(writes.clone()))
         .add_service(PolicyAdministrationServer::new(writes.clone()))
         .add_service(SchedulingServer::new(writes.clone()))

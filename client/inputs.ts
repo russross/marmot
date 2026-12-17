@@ -94,7 +94,7 @@ const compareBytes = (a: string, b: string): number => {
 
 const sorted = (values: string[]) => [...new Set(values)].sort(compareBytes);
 
-function fieldsFor(ref: InputRef): object {
+export function fieldsFor(ref: InputRef): object {
     return ref.kind === "conflict_group" || ref.kind === "student_group" ? { name: ref.key, department: ref.department, program: ref.program }
         : { [nameField(ref.kind)]: ref.key };
 }

@@ -1,6 +1,6 @@
 ---
 name: marmot
-description: Query, observe and edit a Marmot university timetable from browser and local agent adapters.
+description: Integrate a browser UI with Marmot scheduling queries, subscriptions, draft review and proposal reception.
 ---
 
 Marmot
@@ -15,4 +15,4 @@ Use the [guide](../index.md), [API](../api.md) and [declarations](../../static/m
 
 Read the [workflow examples](references/workflows.md) for common selections.
 
-For an MCP session, start with describe. Use batch for consistent named results and page to bound large queries. Watch and watchBatch return handles for poll and unwatch. Use placement to review a candidate, adopt to stage it and review to obtain a separate publishing handle. Keep policy and scheduling operations separate. Query the current authorization record to verify dynamic program scope and the separate roster, priority and requirements permissions.
+For assisted editing, expose an opt-in proposal listener and a dismiss action. Use the [proposal API](../api.md#proposals) to validate, adopt and review. Automatically reject failed exploration checks and ask the user to have their agent recheck and reformulate the proposal. Leave saving to the user.

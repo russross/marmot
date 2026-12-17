@@ -4,8 +4,7 @@
     "type": "module",
     "exports": "./index.ts",
     "scripts": {
-        "typecheck": "tsc --noEmit",
-        "repl": "bun run repl.ts"
+        "typecheck": "tsc --noEmit"
     },
     "devDependencies": {
         "@types/bun": "1.3.6",

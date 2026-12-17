@@ -1,15 +1,13 @@
-import { connect as startClient, from } from "./index";
-import { spyOn, afterAll, beforeAll, expect, test } from "bun:test";
+import { serve } from "./hosted";
+import { connect as startClient, from, release } from "./index";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, addSection, shareMeeting, concurrentTeaching, supplementalInstruction, type Inspection, type ObservedChange, type SessionEvent } from "./engine";
 
-import { decode_session, encode_login } from "./generated/marmot_browser.js";
+import { canonical_digest, decode_session, encode_login } from "./generated/marmot_browser.js";
 import { Transport } from "./transport";
-import { Terminal } from "./repl";
-import { solveRequest } from "./repl-scheduling";
-
 const credentials = { account: "Admin", password: "initial", actingRole: "college-admin" as const };
 const solverBinary = new URL("../target/debug/marmot-solve", import.meta.url).pathname;
 const serverBinary = new URL("../target/debug/marmot-server", import.meta.url).pathname;
@@ -56,7 +54,6 @@ beforeAll(async () => {
         "Test Term", "2027-08-23", "2027-12-10", credentials.account],
     { stdin: Buffer.from(credentials.password + "\n") });
     if (boot.exitCode) throw new Error(boot.stderr.toString());
-    await writeFile(join(directory, "admin-password"), credentials.password, { mode: 0o600 });
     await start();
 });
 afterAll(async () => {
@@ -624,7 +621,7 @@ async function exerciseEdits(): Promise<void> {
         } finally { collaborator.close(); }
 
         await exerciseUnknownCommit(room);
-        await exerciseRepl();
+
     } finally {
         editor.close();
         peer.close();
@@ -661,34 +658,6 @@ async function exerciseUnknownCommit(room: { kind: "room"; key: string }): Promi
             expect(client.readInput(room)?.value).toMatchObject({ capacity: 77 });
         } finally { client.close(); }
     } finally { await proxy.stop(true); }
-}
-
-async function exerciseRepl(): Promise<void> {
-    const commands = [
-        "edit slot -h", "help preferences", "begin",
-        'add building "New Hall"',
-        'add room "New Hall 100" building="New Hall" capacity=18',
-        'edit availability "Ross Example" windows=MWF@09:00-12:00',
-        'add preferences "Ross Example" days=MWF requests=day-off requests="avoid-slot|M0900"',
-        'rollback room "New Hall 100"', "commit preview", "commit", 'input preferences "Ross Example"', "quit",
-    ];
-    const repl = Bun.spawn(["bun", "run", new URL("./repl.ts", import.meta.url).pathname, endpoint], {
-        env: { ...Bun.env, MARMOT_ACCOUNT: credentials.account, MARMOT_PASSWORD_FILE: join(directory, "admin-password"),
-            MARMOT_ACTING_ROLE: credentials.actingRole },
-        stdin: Buffer.from(commands.join("\n") + "\n"),
-        stdout: "pipe", stderr: "pipe",
-    });
-    const [out, errors, code] = await Promise.all([
-        new Response(repl.stdout).text(), new Response(repl.stderr).text(), repl.exited,
-    ]);
-    expect(errors).toBe("");
-    expect(code).toBe(0);
-    expect(out).toContain("duration=integer");
-    expect(out).toContain("same-pattern|sections");
-    expect(out).toContain("Withdrew room New Hall 100");
-    expect(out).toContain("add preferences Ross Example");
-    expect(out).toContain("Saved.");
-    expect(out).toContain('"slot":"M0900"');
 }
 
 test("shared and supplemental meetings, faculty exceptions and reference renames survive restart", async () => {
@@ -849,107 +818,15 @@ test("browser recovery keeps the last verified snapshot until bulk fallback succ
     }
 }, 10000);
 
-test("REPL edits, placements and administrative changes wait for explicit commit", async () => {
-    const client = await connect(endpoint, { credentials });
-    const repl = new Terminal(client);
-    const run = (line: string) => repl.execute(line);
-    const log = spyOn(console, "log").mockImplementation(() => {});
-    const output = () => log.mock.calls.flat().join(" ");
-    try {
-        const original = client.summary().root;
-        await run('add department "Terminal Dept"');
-        await run('add course "TERM 1000" department="Terminal Dept" title=Example');
-        await run('add slot terminalMW days=MW start=09:00 duration=50');
-        await run('offer "TERM 1000-01" department="Terminal Dept" course="TERM 1000" -- slots=terminalMW');
-        await run('si "TERM 1000-01.2" slots=terminalMW');
-        await run("review");
-        expect(output()).toContain("add meeting TERM 1000-01.1");
-        expect(output()).toContain("Supplemental instruction");
-        expect(client.summary().root).toBe(original);
-        expect(client.preview()?.entries.length).toBe(8);
-        await expect(run("quit")).rejects.toThrow("before exiting");
-        await expect(run("policy protect 2")).rejects.toThrow("current transaction");
-        await run("rollback");
-        expect(client.readInput({kind:"department",key:"Terminal Dept"})).toBeUndefined();
-        await run("begin");
-        await run('add section "TERM 1000-01" department="Terminal Dept" course="TERM 1000"');
-        await expect(run("commit")).rejects.toThrow();
-        expect(repl.pending).toBe(true);
-        await run("rollback");
-        await run('add department "Terminal Dept"');
-        await run('add course "TERM 1000" department="Terminal Dept" title=Example');
-        await run('add slot terminalMW days=MW start=09:00 duration=50');
-        await run('offer "TERM 1000-01" department="Terminal Dept" course="TERM 1000" -- slots=terminalMW');
-        await run("commit");
-        const root = client.summary().root;
-        expect(root).not.toBe(original);
-        await expect(run('place "TERM 1000-01.1" unknown-slot')).rejects.toThrow();
-        expect(repl.pending).toBe(false);
-        await run('move "TERM 1000-01.1" terminalMW');
-        expect(client.preview()?.placements[0].after?.slot).toBe("terminalMW");
-        await run("refresh placements");
-        await run("review");
-        expect(output()).toContain("unplaced → terminalMW");
-        await run("rollback");
-        expect(client.summary().root).toBe(root);
-        await run('place "TERM 1000-01.1" terminalMW');
-        await run("review");
-        await run("commit");
-        expect(client.summary().root).not.toBe(root);
-        await run("whoami");
-        await run("allows Grant term");
-        expect(output()).toContain("Allowed.");
-        await run("watch show meetings TERM");
-        await run("watch lints TERM");
-        await run("unwatch");
-        await run("workers");
-        const placed = client.summary().root;
-        await run('policy admin "Terminal User" on create -- protect 3');
-        await run("review");
-        expect(output()).toContain("Terminal User");
-        expect(client.summary().root).toBe(placed);
-        await expect(run("add building Disallowed")).rejects.toThrow("pending policy");
-        await run("commit");
-        expect(client.allowsAction("AdministerPassword", "account/Terminal User")).toBe(true);
-        const path = join(directory, "terminal-password");
-        const password = "REPL-secret-example";
-        await writeFile(path, password, { mode: 0o600 });
-        await run('password set "Terminal User" "' + path + '"');
-        await run("review");
-        expect(output()).not.toContain(password);
-        await run("rollback");
-        const login = () => connect(endpoint, {credentials:{account:"Terminal User",password}});
-        await expect(login()).rejects.toThrow();
-        await run('password set "Terminal User" "' + path + '"');
-        await run("commit");
-        const user = await login();
-        await user.logout();
-        await run('password clear "Terminal User"');
-        await run("commit");
-        await expect(login()).rejects.toThrow();
-        expect(await run("logout")).toBe(false);
-    } finally {
-        repl.stopWatch();
-        log.mockRestore();
-        client.close();
-    }
-}, 15000);
-
-test("REPL solve options preserve explicit scope and engine limits", () => {
-    expect(solveRequest(["work", "draft", "sat", "15", "256", "stop=8", "min=4:2", "--", "TERM 1000-01.1"]))
-        .toMatchObject({worker:"work",source:"draft",sections:["TERM 1000-01.1"],
-            settings:{engine:"sat",seconds:15,memoryBytes:268435456,stopAfterPriority:8,minimumHallpasses:{"4":2}}});
-    expect(solveRequest(["work","live","dfs","10","128","personal","depth=3","improve"]))
-        .toMatchObject({personal:true,settings:{dfsDepth:3,improve:true}});
-    expect(() => solveRequest(["work","live","search","10","128","--"])).toThrow();
-    expect(() => solveRequest(["work","draft","sat","10","128","typo"])).toThrow();
-});
-
 test("published API traverses both directions, isolates draft and verifies reviews", async () => {
     const session = await startClient(endpoint, { credentials });
     try {
+        const payload = ["Fall",{query:{steps:[],from:{kind:"section"}},op:"query"},[]];
+        expect(canonical_digest("marmot-read-v1",JSON.stringify(payload))).toBe("c5ad4d065c6da86b1384516c2467f0fc64c5302464f5b38102bea6b0b2239c82");
         const name = "Graph department";
         const query = from("department", name).via("programs").select("name").include("owner", "name");
+        const initial = session.live.batch({ matching: query, unrelated: from("department", "Absent").select() });
+        expect(session.live.validate([session.draft.query(query).receipt])).toEqual([expect.objectContaining({status:"unavailable"})]);
         const counts: number[] = [];
         const stop = session.live.watch(query, (event) => {
             if (event.status === "ready") counts.push(event.snapshot.rows.length);
@@ -967,6 +844,9 @@ test("published API traverses both directions, isolates draft and verifies revie
         await expect(session.draft.commit(structuredClone(review))).rejects.toThrow();
         await session.draft.commit(review);
         expect(counts).toEqual([0, 1]);
+        const validated = session.live.validate([initial.receipts.matching, initial.receipts.unrelated]);
+        expect(validated.map(v => v.status)).toEqual(["changed","matched"]);
+        expect(validated[0]).toMatchObject({receipt:session.live.query(query).receipt});
         stop();
         expect(session.live.query(JSON.parse(JSON.stringify(query))).rows).toEqual(session.live.query(query).rows);
         expect(session.live.explain(program, "owner", department).present).toBe(true);
@@ -1028,6 +908,7 @@ test("dynamic program authority follows selectors and separates roster from soft
             expect(s.live.query(selected.count()).rows).toEqual([2]);
             const query = selected.select("code");
             const page = s.live.page(query, 1);
+            expect(s.live.page(query, 1, page.next!).receipt).toEqual(s.live.query(query).receipt);
             expect(s.live.page(query, 1, page.next!).rows[0].ref).toEqual(section);
             expect(s.live.batch({ all: query, sd: selected.prefix("code", "SD ").select() }).rows[0].sd).toHaveLength(
                 1,
@@ -1044,6 +925,12 @@ test("dynamic program authority follows selectors and separates roster from soft
                     ])
                     .map((x) => x.allowed),
             ).toEqual([true, false, false, true, false]);
+            const limited = await startClient(endpoint,{credentials:{dependent:await s.dependents.issue(300,["SD roster"])}});
+            try {
+                expect(limited.check([{action:"SectionRoster",ref:section},{action:"ConflictPriority",ref:group}]).map(d=>d.allowed)).toEqual([true,false]);
+                await limited.draft.stage([{action:"edit",ref:group,fields:{priority:3}}]);
+                expect(limited.draft.review().decision?.status).toBe("denied");
+            } finally { limited.close(); }
             await s.draft.stage([
                 { action: "link", ref: section, via: "instructors", to: { kind: "faculty", key: other } },
                 { action: "edit", ref: group, fields: { priority: 3 } },
@@ -1055,6 +942,15 @@ test("dynamic program authority follows selectors and separates roster from soft
             await s.draft.stage([{ action: "edit", ref: group, fields: { courses: [] } }]);
             expect(s.draft.review().decision?.status).toBe("denied");
             s.draft.discard();
+            const delegated = await startClient(endpoint,{credentials:{dependent:await s.dependents.issue(300,["MS priority"])}});
+            try {
+                await delegated.draft.stage([{action:"edit",ref:group,fields:{priority:4}}]);
+                expect(delegated.draft.review().decision?.status).toBe("accepted");
+                await admin.policy.commit(await admin.policy.review([{kind:"revokeGrant",name:"MS priority"}]));
+                await until(()=>!delegated.check([{action:"ConflictPriority",ref:group}])[0].allowed);
+                expect(delegated.draft.review().decision?.status).toBe("denied");
+                expect((await s.dependents.list()).some(child=>child.restricted && child.grants.length===0)).toBe(true);
+            } finally {delegated.close();}
             await admin.draft.stage([{ action: "edit", ref: group, fields: { courses: ["CS 6100"] } }]);
             await admin.draft.refresh();
             await admin.draft.commit(admin.draft.review());
@@ -1072,43 +968,145 @@ test("dynamic program authority follows selectors and separates roster from soft
     }
 });
 
-test("MCP stdio negotiates discovery, queries and pulls watch updates", async () => {
-    const query = { from: { kind: "term" }, steps: [], select: ["name"] };
-    const messages = [
-        {
-            id: 1,
-            method: "initialize",
-            params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } },
-        },
-        { method: "notifications/initialized" },
-        { id: 2, method: "tools/list" },
-        { id: 3, method: "tools/call", params: { name: "query", arguments: { query } } },
-        { id: 4, method: "tools/call", params: { name: "watch", arguments: { query } } },
-        {
-            id: 5,
-            method: "tools/call",
-            params: { name: "query", arguments: { query: { ...query, steps: [{ via: "bad" }] } } },
-        },
-    ];
-    const child = Bun.spawn(["bun", "run", new URL("./repl.ts", import.meta.url).pathname, "--mcp", endpoint], {
-        stdin: Buffer.from(messages.map((m) => JSON.stringify({ ...m, jsonrpc: "2.0" })).join("\n") + "\n"),
-        stdout: "pipe",
-        stderr: "pipe",
+test("proposal transfer checks exploration and preserves ordinary drafts", async () => {
+    const receiver = await startClient(endpoint, {credentials});
+    const sender = await startClient(endpoint);
+    try {
+        const ref = {kind:"department",key:"Proposal target"} as const;
+        const query = from("department",ref.key).select();
+        const receipt = sender.live.query(from("department").count()).receipt;
+        const result = sender.proposals.simulate({
+            principal:{account:credentials.account,actingRole:"college-admin"},
+            changes:[{action:"add",ref,fields:{}}], preconditions:[receipt],queries:{after:query},
+        });
+        expect(result.decision?.status).toBe("accepted");
+        expect(result.results?.after).toHaveLength(1);
+        const proposal = JSON.parse(JSON.stringify(result.proposal));
+        expect(sender.draft.state).toBeNull();
+        const stop = new AbortController();
+        const first = receiver.proposals.subscribe(stop.signal);
+        const second = receiver.proposals.subscribe(stop.signal);
+        expect((await first.next()).value).toEqual({type:"listening"});
+        expect((await second.next()).value).toEqual({type:"listening"});
+        expect(await sender.proposals.send("absent",proposal)).toBe(false);
+        expect(await sender.proposals.send(credentials.account,proposal)).toBe(true);
+        expect((await first.next()).value).toEqual({type:"proposal",proposal});
+        expect((await second.next()).value).toEqual({type:"proposal",proposal});
+        stop.abort();
+        await first.return(undefined);
+        await second.return(undefined);
+        expect(sender.proposals.adopt(proposal).staged).toBe(false);
+        expect(receiver.proposals.inspect(proposal).effectsChanged).toBe(false);
+        expect(receiver.draft.state).toBeNull();
+        expect(() => receiver.proposals.adopt({...proposal,description:"tamper"})).toThrow();
+        await receiver.draft.stage([{action:"add",ref:{...ref,key:"Concurrent change"},fields:{}}]);
+        expect(() => receiver.proposals.adopt(proposal)).toThrow();
+        await receiver.draft.commit(receiver.draft.review());
+        expect(receiver.proposals.adopt(proposal).staged).toBe(false);
+        expect(receiver.draft.state).toBeNull();
+        expect(receiver.proposals.adopt(proposal,{overridePreconditions:true}).staged).toBe(true);
+        expect(receiver.draft.query(query).rows).toHaveLength(1);
+        expect(receiver.live.query(query).rows).toHaveLength(0);
+        const exported = receiver.proposals.export().proposal!;
+        await receiver.draft.commit(receiver.draft.review());
+        expect(() => receiver.proposals.adopt(exported,{overridePreconditions:true})).toThrow();
+    } finally {
+        receiver.close();
+        sender.close();
+    }
+});
+
+test("hosted MCP isolates calls and never grants publishing access", async () => {
+    const client = await startClient(endpoint);
+    const server = serve(client,0,endpoint,release);
+    const rpc = (method:string,params:object={},origin=endpoint) => fetch(new URL("/mcp",server.url),{
+        method:"POST",headers:{"Content-Type":"application/json",origin},
+        body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})
     });
-    const [out, err, exit] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-    ]);
-    expect(err).toBe("");
-    expect(exit).toBe(0);
-    const replies = out
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-    expect(replies.map((r) => r.id)).toEqual([1, 2, 3, 4, 5]);
-    expect(replies[0].result.protocolVersion).toBe("2025-11-25");
-    expect(replies[1].result.tools).toContainEqual(expect.objectContaining({ name: "solve" }));
-    expect(JSON.parse(replies[2].result.content[0].text).rows[0].fields.name).toBe("Test Term");
-    expect(replies[4].result.isError).toBe(true);
+    try {
+        expect((await rpc("initialize",{},"https://unrelated.invalid")).status).toBe(403);
+        expect((await (await rpc("initialize")).json()).result.serverInfo.version).toBe(release);
+        const names = (await (await rpc("tools/list")).json()).result.tools.map((tool:{name:string})=>tool.name);
+        expect(names).not.toContain("commit");
+        const call = async (name: string, args: object) => {
+            const response = await rpc("tools/call", {name, arguments: args});
+            const {result} = await response.json();
+            expect(result.isError).not.toBe(true);
+            return JSON.parse(result.content[0].text);
+        };
+        const ref = {kind: "department", key: "Temporary"} as const;
+        const query = from("department", ref.key).select();
+        const queries = {test: query.expression};
+        const {receipts} = await call("batch", {queries});
+        const simulation = await call("simulate", {
+            principal: {account: credentials.account, actingRole: "college-admin"},
+            changes: [{action: "add", ref, fields: {}}],
+            preconditions: [receipts.test],
+            queries,
+        });
+        expect(simulation.decision.status).toBe("accepted");
+        expect(simulation.results.test).toHaveLength(1);
+        expect((await call("batch", {queries})).rows[0].test).toEqual([]);
+        expect(client.draft.state).toBeNull();
+        expect(client.account).toBeNull();
+
+        const receiver = await startClient(endpoint, {credentials});
+        const stop = new AbortController();
+        const stream = receiver.proposals.subscribe(stop.signal);
+        try {
+            expect((await stream.next()).value).toEqual({type: "listening"});
+            const handoff = {recipient: credentials.account, proposal: simulation.proposal};
+            expect(await call("send", handoff)).toEqual({delivered: true});
+            const event = (await stream.next()).value;
+            if (event?.type !== "proposal") throw Error("Expected a proposal");
+            expect(receiver.draft.state).toBeNull();
+            expect(receiver.proposals.adopt(event.proposal).staged).toBe(true);
+            expect(receiver.live.query(query).rows).toHaveLength(0);
+            await receiver.draft.commit(receiver.draft.review());
+            await until(() => client.live.query(query).rows.length === 1);
+            const retry = await call("send", handoff);
+            expect(retry.delivered).toBe(false);
+            expect(retry.validations[0].status).toBe("changed");
+        } finally {
+            stop.abort();
+            await stream.return(undefined);
+            receiver.close();
+        }
+    } finally {
+        await server.stop(true);
+        client.close();
+    }
+});
+
+test("dependent logins follow the parent and can be independently revoked", async () => {
+    const parent = await startClient(endpoint,{credentials});
+    const login = (dependent:string) => startClient(endpoint,{credentials:{dependent}});
+    const first = await parent.dependents.issue(300);
+    const child = await login(first);
+    try {
+        expect(child.actingRole).toBe("college-admin");
+        await expect(child.dependents.issue(60)).rejects.toThrow();
+        await expect(child.setPassword("Admin","forbidden")).rejects.toThrow();
+        const ref = {kind:"department",key:"Child draft"} as const;
+        await child.draft.stage([{action:"add",ref,fields:{}}]);
+        await child.draft.commit(child.draft.review());
+        const [info] = await parent.dependents.list();
+        await parent.dependents.revoke(info.id);
+        await expect(login(first)).rejects.toThrow();
+        expect(await parent.dependents.list()).toEqual([]);
+        const second = await parent.dependents.issue(300);
+        await (await login(second)).logout();
+        await expect(login(second)).rejects.toThrow();
+        const third = await parent.dependents.issue(300);
+        await parent.logout();
+        await expect(login(third)).rejects.toThrow();
+    } finally {child.close();parent.close();}
+});
+
+test("obsolete web release is rejected before bulk load",async()=>{
+    const response=await fetch(endpoint+"/marmot.sync.v1.SnapshotSync/BulkLoad",{method:"POST",headers:{
+        "content-type":"application/grpc-web+proto","x-grpc-web":"1","marmot-release":"stale"
+    },body:new Uint8Array(5)});
+    const body = await response.text();
+    expect((response.headers.get("grpc-message")??"")+body).toContain("Upgrade");
 });

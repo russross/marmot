@@ -1,11 +1,46 @@
 //! Snapshot-local adjacency and selection over the public record projection.
 use crate::relationships::ListingSelectors;
 use serde_json::{Value as Json, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Set = BTreeSet<usize>;
 type Edges = BTreeMap<&'static str, BTreeMap<usize, Set>>;
 type Result<T> = std::result::Result<T, String>;
+
+fn projected_multiset(rows: &mut [Json]) {
+    for row in rows.iter_mut() {
+        if let Some(map) = row.as_object_mut() {
+            for value in map.values_mut() {
+                if let Some(included) = value.as_array_mut() {
+                    projected_multiset(included);
+                }
+            }
+        }
+    }
+    if rows.first().is_some_and(|r| matches!(r["ref"]["kind"].as_str(), Some("violation"))) {
+        for row in rows.iter_mut() {
+            row["ref"]["key"] = Json::Null;
+        }
+        rows.sort_by_cached_key(Json::to_string);
+    }
+}
+
+/// A JSON array frames the components. Preserve array order and sort object keys recursively.
+pub fn checksum(domain: &str, mut payload: Json) -> String {
+    payload.sort_all_objects();
+    if domain == "marmot-read-v1"
+        && payload[1]["op"] == "query"
+        && let Some(rows) = payload[2].as_array_mut()
+    {
+        projected_multiset(rows);
+    }
+    let mut hash = Sha256::new();
+    hash.update((domain.len() as u64).to_be_bytes());
+    hash.update(domain.as_bytes());
+    hash.update(payload.to_string().as_bytes());
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
 
 pub struct Graph {
     fields: Json,
@@ -203,6 +238,15 @@ fn index(rows: &[Json]) -> Vec<Edges> {
 }
 impl Graph {
     pub fn new(fields: Json, links: Json, mut rows: Vec<Json>) -> Self {
+        let mut occurrences = BTreeMap::new();
+        for row in &mut rows {
+            if row["ref"]["kind"] == "violation" {
+                let id = checksum("marmot-derived-v1", json!([row["ref"]["kind"], row["value"]]));
+                let n = occurrences.entry(id.clone()).or_insert(0usize);
+                row["ref"]["key"] = json!(format!("{id}/{n}"));
+                *n += 1;
+            }
+        }
         rows.sort_by_cached_key(|r| key(&r["ref"]));
         let by_key = rows.iter().enumerate().map(|(i, r)| (key(&r["ref"]), i)).collect();
         let edges = index(&rows);
@@ -369,6 +413,23 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn portable_receipt_vector() {
+        let payload = json!(["Fall", {"query":{"steps":[],"from":{"kind":"section"}},"op":"query"}, []]);
+        assert_eq!(
+            checksum("marmot-read-v1", payload),
+            "c5ad4d065c6da86b1384516c2467f0fc64c5302464f5b38102bea6b0b2239c82"
+        );
+    }
+
+    #[test]
+    fn receipt_equality() {
+        let row = |key: &str| json!({"ref":{"kind":"violation","key":key},"fields":{"priority":3}});
+        let digest = |rows: Json| checksum("marmot-read-v1", json!(["Fall",{"op":"query"},rows]));
+        assert_eq!(digest(json!([row("a")])), digest(json!([row("b")])));
+        assert_ne!(digest(json!([row("a")])), digest(json!([row("a"), row("b")])));
+    }
+
     #[test]
     fn existential_filter_and_source_evidence() {
         let graph = Graph::new(

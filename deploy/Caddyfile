@@ -1,4 +1,15 @@
 marmot.russross.com {
+	log {
+		output file /var/log/caddy/marmot-access.log {
+			mode 0640
+			roll_at 03:00
+			roll_keep 10
+		}
+		format console
+	}
+	handle /mcp {
+		reverse_proxy 127.0.0.1:50052
+	}
 	handle_path /static/* {
 		root * /home/russ/marmot/static
 		header {
@@ -23,7 +34,7 @@ marmot.russross.com {
 		handle @preflight {
 			header {
 				Access-Control-Allow-Methods "POST, OPTIONS"
-				Access-Control-Allow-Headers "content-type, x-grpc-web, marmot-session-bin, marmot-acting-role"
+				Access-Control-Allow-Headers "content-type, x-grpc-web, marmot-release, marmot-session-bin, marmot-acting-role"
 			}
 			respond 204
 		}

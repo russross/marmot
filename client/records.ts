@@ -107,6 +107,15 @@ export class Dataset {
         }
     }
 
+    *keyed<K extends "section_conflict" | "diagnostic" | "anti_conflict">(kind: K, prepared: boolean) {
+        for (const {path,value} of this.entries.values()) {
+            const row = value[kind];
+            if (path[0].startsWith("prepared_") === prepared && row !== undefined) {
+                yield {key: JSON.stringify(path[1].split("\0")), value:row};
+            }
+        }
+    }
+
     values<K extends keyof Records>(kind: K, prepared = false): Records[K][] {
         const result: Records[K][] = [];
         for (const { path, value } of this.entries.values()) {

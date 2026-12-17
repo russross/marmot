@@ -170,9 +170,13 @@ export class Graph {
         for (const k of Object.keys(fields) as Kind[]) {
             if (["lint", "violation", "workload", "effective_preferences", "effective_anti_conflict"].includes(k))
                 continue;
+            if (k === "section_conflict" || k === "diagnostic") {
+                for (const {key,value} of data.keyed(k,k === "section_conflict")) rows.push({ref:{kind:k,key},value});
+                continue;
+            }
             const items = data.values(k);
             if (!items.length && k !== "preferences" && k !== "anti_conflict") items.push(...data.values(k, true));
-            items.forEach((value, i) => {
+            items.forEach((value) => {
                 const ref: Ref = (inputKinds as readonly string[]).includes(k)
                     ? refOf<InputKind>(k as InputKind, value as Records[InputKind])
                     : ({
@@ -182,7 +186,7 @@ export class Graph {
                                   ? value.code
                                   : k === "assignment" && "section" in value
                                     ? value.section
-                                    : String(i),
+                                    : "0",
                       } as Ref);
                 rows.push({ ref, value });
             });
@@ -199,10 +203,9 @@ export class Graph {
         for (const value of collectLints(data, workloads)) rows.push({ ref: { kind: "lint", key: value.key }, value });
         for (const value of data.values("preferences", true))
             rows.push({ ref: { kind: "effective_preferences", key: value.faculty }, value });
-        data.values("anti_conflict", true).forEach((value, i) =>
-            rows.push({ ref: { kind: "effective_anti_conflict", key: String(i) }, value }),
-        );
-        violations.forEach((value, i) => rows.push({ ref: { kind: "violation", key: String(i) }, value }));
+        for (const {key,value} of data.keyed("anti_conflict",true))
+            rows.push({ref:{kind:"effective_anti_conflict",key},value});
+        for (const value of violations) rows.push({ref:{kind:"violation",key:""},value});
         this.graph = new QueryGraph(JSON.stringify(fields), JSON.stringify(links), JSON.stringify(rows));
     }
     run(q: Expression): unknown[] {

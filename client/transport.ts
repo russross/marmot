@@ -1,3 +1,4 @@
+import version from "./release.json";
 // Keep Fetch and gRPC-Web framing behind the session API. Both Bun and modern
 // browsers can consume binary server streams through the Fetch response body.
 const empty = new Uint8Array();
@@ -16,8 +17,8 @@ function status(code: string | null, message: string | null): void {
     throw new RpcError(code === null ? 2 : Number(code), description);
 }
 
-type Unary = "BulkLoad" | "GetRoot" | "GetNodes" | "ReportReconciliation" | "Commit" | "Login" | "Logout" | "WhoAmI" | "Apply" | "Preview" | "SetPassword" | "Start" | "Cancel";
-type Method = Unary | "WatchRoot" | "Workers" | "Watch";
+type Unary = "IssueDependent" | "Dependents" | "RevokeDependent" | "Send" | "BulkLoad" | "GetRoot" | "GetNodes" | "ReportReconciliation" | "Commit" | "Login" | "Logout" | "WhoAmI" | "Apply" | "Preview" | "SetPassword" | "Start" | "Cancel";
+type Method = Unary | "Subscribe" | "WatchRoot" | "Workers" | "Watch";
 export type LoginStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export class Transport {
@@ -88,19 +89,25 @@ export class Transport {
         return this.frames(method, bytes, AbortSignal.any([signal, this.signal]));
     }
 
+    proposals(signal: AbortSignal) {
+        return this.frames("Subscribe",empty,AbortSignal.any([signal,this.signal]));
+    }
+
     private async *frames(method: Method, bytes: Uint8Array, signal: AbortSignal): AsyncGenerator<Uint8Array> {
         const request = new Uint8Array(5 + bytes.length);
         new DataView(request.buffer).setUint32(1, bytes.length);
         request.set(bytes, 5);
+        const dependent = method === "IssueDependent" || method === "Dependents" || method === "RevokeDependent";
         const solving = method === "Workers" || method === "Watch" || method === "Start" || method === "Cancel";
-        const service = solving ? "SolverRuns" : (method === "Commit") ? "Scheduling" : (method === "Login" || method === "Logout" || method === "SetPassword" || method === "WhoAmI") ? "Accounts"
+        const service = dependent ? "Accounts" : method === "Send" || method === "Subscribe" ? "Proposals" : solving ? "SolverRuns" : (method === "Commit") ? "Scheduling" : (method === "Login" || method === "Logout" || method === "SetPassword" || method === "WhoAmI") ? "Accounts"
             : (method === "Apply" || method === "Preview") ? "PolicyAdministration" : "SnapshotSync";
         const headers = new Headers({
             "content-type": "application/grpc-web+proto",
             accept: "application/grpc-web+proto",
             "x-grpc-web": "1",
+            "marmot-release": version.release,
         });
-        if ((solving || method === "Commit" || method === "Apply" || method === "Preview" || method === "WhoAmI" || method === "Logout") && this.session) {
+        if ((dependent || method === "Subscribe" || solving || method === "Commit" || method === "Apply" || method === "Preview" || method === "WhoAmI" || method === "Logout") && this.session) {
             headers.set("marmot-session-bin", this.session.encoded);
             if (this.session.actingRole) headers.set("marmot-acting-role", this.session.actingRole);
         }

@@ -15,9 +15,11 @@ Named selections
 Expose department, faculty, program and teachingNeighborhood selections through the catalog. Expand timetable into a batch over listings, memberships, physical meetings, effective assignments and domains. Keep adapter handles local. Resolve bulk write targets before review and never reselect during commit.
 
 
-Local agent protocol
---------------------
+Receiving proposals
+-------------------
 
-The [JSON line adapter](../client/README.md#json-adapter) uses one public session per process. Correlate replies by request id and notifications by watch id. Preserve opaque review handles locally. Stage and refresh invalidate a previous scheduling review. Keep policy review separate from the scheduling draft. Require the retained handle to submit or withdraw a reviewed batch. An unknown scheduling outcome allows only retry of the matching handle. Closing input never submits a batch. Exit unsuccessfully with unresolved changes.
+Offer an opt-in switch to listen for proposals addressed to the signed-in account. Indicate when listening and when a proposal arrives. Allow dismissal and stopping delivery. Treat sender descriptions and assumed identities as unverified. Show the actual proposed edits and their effects. Never replace an existing draft silently.
 
-The stdio MCP adapter exposes the same operations through tools/list and tools/call. Keep stdout for JSON-RPC messages. Deliver the latest watch state by handle through poll. Coalesce changes between polls. Solver observation and cancellation are independent. A placement proposal has a separate handle for adoption into the local draft. Only an accepted whole-draft review can publish.
+Follow [proposal validation](transactions.md#proposal-transfer). The recommended UI automatically rejects proposals with failed or unavailable exploration checks and asks the user to have their agent recheck the current data and revise the proposal. The agent has the context for interpreting its original assumptions. Avoid asking the recipient to interpret unfamiliar checks or override them during a conflict.
+
+Successful validation leaves the changes in an ordinary editable draft. Require the user's explicit approval to save. All other sessions observe publication through normal synchronization.

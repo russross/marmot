@@ -71,6 +71,7 @@ pub struct Restriction {
 }
 
 pub struct GrantBook {
+    selected: Option<BTreeSet<String>>,
     programs: Programs,
     term: String,
     administrators: BTreeSet<String>,
@@ -159,6 +160,7 @@ impl GrantBook {
             }),
         )?;
         Ok(Self {
+            selected: None,
             programs: Programs::default(),
             term,
             administrators,
@@ -174,6 +176,11 @@ impl GrantBook {
         })
     }
 
+    pub fn select_grants(mut self, names: Option<&[String]>) -> Self {
+        self.selected = names.map(|ns| ns.iter().cloned().collect());
+        self
+    }
+
     pub fn allows(
         &self,
         actor: &str,
@@ -185,13 +192,17 @@ impl GrantBook {
             return Ok(false);
         }
         if college_admin {
-            return if self.administrators.contains(actor) {
+            return if self.selected.is_none() && self.administrators.contains(actor) {
                 self.administrator_policy.allows(actor, true, action, resource)
             } else {
                 Ok(false)
             };
         }
-        for grant in self.grants.values().filter(|grant| grant.grantee == actor && grant.action.covers(action)) {
+        for grant in self.grants.values().filter(|grant| {
+            grant.grantee == actor
+                && grant.action.covers(action)
+                && self.selected.as_ref().is_none_or(|s| s.contains(&grant.name))
+        }) {
             if self.chain_action(&grant.name, resource, action)? {
                 return Ok(true);
             }
@@ -250,7 +261,11 @@ impl GrantBook {
         action: Action,
         resource: Resource<'_>,
     ) -> Result<Option<BTreeSet<String>>, String> {
-        for grant in self.grants.values().filter(|grant| grant.grantee == actor && grant.action.covers(action)) {
+        for grant in self.grants.values().filter(|grant| {
+            grant.grantee == actor
+                && grant.action.covers(action)
+                && self.selected.as_ref().is_none_or(|s| s.contains(&grant.name))
+        }) {
             if self.chain_action(&grant.name, resource, action)? {
                 let mut issuers = BTreeSet::new();
                 let mut link = grant;

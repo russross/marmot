@@ -12,7 +12,7 @@ docs = {
     "llm/api.md": Path("spec/api.md").read_text().replace("../client/index.ts", "../static/marmot.d.ts"),
     "llm/release.json": Path("client/release.json").read_text(),
 }
-for path in Path("deploy/skills/marmot").rglob("*.md"):
+for path in Path("deploy/skills").rglob("*.md"):
     docs["llm/" + str(path.relative_to("deploy/skills"))] = path.read_text()
 assets = {"static/" + p.name for p in Path("client/generated/browser").glob("*") if p.is_file()}
 for name, body in docs.items():

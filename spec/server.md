@@ -6,7 +6,7 @@ The scheduling server owns one live SQLite database for one term. Start a fresh 
 Deployment and persistence
 --------------------------
 
-One shared deployment serves the UI integration and later faculty use. Keep disposable tests separate. Since the December 15, 2026 handover the live database is authoritative. Never rerun the archived seed against it. Version and document every API change, including client migration steps or an explicit indication that none are needed. Preserve edits across breaking changes with ordered migrations. Record operator and client steps separately in the [operations guide](../doc/deployment.md) and [client changes](../deploy/changes.md).
+One shared deployment serves the UI integration and later faculty use. Keep disposable tests separate. Since the December 15, 2026 handover the live database is authoritative. Never rerun the archived seed against it. Preserve stored data and authorization through ordered migrations. Follow the [release procedure](../doc/deployment.md#release-and-migration-procedure) for the UI baseline and subsequent releases.
 
 SQLite `user_version` identifies the last completed storage migration. Opening an empty store installs the current schema. Opening a recognized older store applies missing upgrades, checks foreign keys and installs the current schema in one immediate transaction. Reject unsupported versions and roll back failed schema changes. The offline `migrate` command opens an existing database and exercises service startup without a listener. Rehearse against a private backup first. An application release identifies compatible server, JS, WASM, declarations and documentation independently of schema version and term snapshot root.
 
@@ -79,3 +79,17 @@ The Alpine deployment uses a static x86-64 musl binary and bundled SQLite. The O
 Snapshot RPC logs report the peer IP. For loopback connections they prefer a single valid IP in `X-Forwarded-For`, which the deployment's Caddy instance sets from its incoming connection. Other connections and missing or invalid forwarded addresses use the transport peer.
 
 On Russ's workstation, `/etc/fstab` generates a systemd automount for `/home/russ/marmot/mnt` with a 30-minute idle timeout. The SSHFS transport wrapper at `/usr/local/libexec/marmot-sshfs-ssh` runs SSH as `russ` in batch mode and uses that account's `ocean` host alias and multiplexing settings. Deployment accesses the path to trigger the mount, then verifies the SSHFS filesystem before publishing.
+
+
+Client release check
+--------------------
+
+Use the existing application release from client/release.json for the server, hosted MCP and client bundles. Check exact agreement before initial synchronization and on reconnect. Detect stale clients on subsequent client RPCs. Return a distinct upgrade-required result with the expected release. Stop automatic retries on mismatch. Direct the operator to refresh the browser, reload the local bundles or restart the matching hosted process. Preserve unresolved commit recovery. Release, schema version, receipt semantics and term root are independent.
+
+
+Proposal routing
+----------------
+
+Provide authenticated server-streaming Subscribe and anonymous unary Send for [proposal transfer](transactions.md#proposal-transfer). Derive the receiving account from the live session. Register only active listeners. Route an opaque, bounded payload addressed by account name to all current listeners for that account. Remove listeners on unsubscribe, disconnect or loss of authorization. Bound queues and submission rates. No persistent inbox, history or offline delivery.
+
+Report whether a live stream accepted delivery. This acknowledges routing only. The recipient validates the payload. Routing confers no identity, permission, or ability to submit scheduling writes. Keep delivery outside SQLite, the synchronized dataset and scheduling commits.

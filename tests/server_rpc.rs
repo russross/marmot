@@ -1427,6 +1427,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
             "Chair",
             false,
             false,
+            None,
         )
         .is_ok()
     );

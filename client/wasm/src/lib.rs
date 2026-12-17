@@ -2,7 +2,7 @@
 use marmot::authorization::{Action, GrantBook, GrantScope, record_key, scope_resource};
 use marmot::input::Input;
 use marmot::merkle::{Hash, NodeView, Tree};
-use marmot::queries::Graph;
+use marmot::queries::{Graph, checksum};
 use marmot::score::{Penalty, ScoreLevel};
 use marmot::solver::{PlacementLogEntry, Schedule, move_section, revert_move};
 use marmot::transactions::{
@@ -124,7 +124,14 @@ impl Cache {
     }
 
     /// Evaluate a single action on a resource at the last verified root.
-    pub fn allows_action(&self, actor: &str, college_admin: bool, action: &str, key: &str) -> Result<bool> {
+    pub fn allows_action(
+        &self,
+        actor: &str,
+        college_admin: bool,
+        action: &str,
+        key: &str,
+        limits: Option<Vec<String>>,
+    ) -> Result<bool> {
         let action = Action::from_name(action).ok_or("unknown authorization action")?;
         let mut values = BTreeMap::new();
         let mut state = None;
@@ -149,7 +156,8 @@ impl Cache {
         }
         let term = term.ok_or("missing term")?;
         let book = GrantBook::from_wire(term.clone(), state.ok_or("missing authorization state")?)?
-            .with_values(values.values());
+            .with_values(values.values())
+            .select_grants(limits.as_deref());
         if action.password() {
             let account = key.strip_prefix("account/").ok_or("expected an account resource key")?;
             return book.allows_account_action(actor, college_admin, action, account);
@@ -176,10 +184,18 @@ impl Cache {
         college_admin: bool,
         bytes: &[u8],
         defer_score: bool,
+        limits: Option<Vec<String>>,
     ) -> Result<String> {
         let request = SharedCommitRequest::decode(bytes).map_err(display)?;
         let snapshot = self.snapshot();
-        let preview = match preview_commit_with_score_guard(&snapshot, &request, actor, college_admin, !defer_score) {
+        let preview = match preview_commit_with_score_guard(
+            &snapshot,
+            &request,
+            actor,
+            college_admin,
+            !defer_score,
+            limits.as_deref(),
+        ) {
             Ok(review) => {
                 let (score_delta, eligibility_digest) =
                     review.map_or((None, None), |review| (Some(review.expected_delta), review.eligibility_digest));
@@ -679,4 +695,39 @@ impl QueryGraph {
             .explain(&serde_json::from_str(a).map_err(display)?, e, &serde_json::from_str(b).map_err(display)?)?
             .to_string())
     }
+}
+
+#[wasm_bindgen]
+pub fn canonical_digest(domain: &str, payload: &str) -> Result<String> {
+    Ok(checksum(domain, serde_json::from_str(payload).map_err(display)?))
+}
+
+#[wasm_bindgen]
+pub fn encode_proposal(recipient: String, payload: Vec<u8>) -> Vec<u8> {
+    wire::DirectedProposal { recipient, payload }.encode_to_vec()
+}
+#[wasm_bindgen]
+pub fn decode_delivery(bytes: &[u8]) -> Result<bool> {
+    Ok(wire::Delivery::decode(bytes).map_err(display)?.delivered)
+}
+#[wasm_bindgen]
+pub fn decode_proposal(bytes: &[u8]) -> Result<Vec<u8>> {
+    Ok(wire::ProposalEnvelope::decode(bytes).map_err(display)?.payload)
+}
+
+#[wasm_bindgen]
+pub fn encode_dependent(seconds: u32, grants: Vec<String>) -> Vec<u8> {
+    wire::DependentRequest { seconds, grants }.encode_to_vec()
+}
+#[wasm_bindgen]
+pub fn encode_revoke(id: String) -> Vec<u8> {
+    wire::DependentId { id }.encode_to_vec()
+}
+#[wasm_bindgen]
+pub fn decode_dependents(bytes: &[u8]) -> Result<String> {
+    serde_json::to_string(&wire::DependentList::decode(bytes).map_err(display)?.sessions).map_err(display)
+}
+#[wasm_bindgen]
+pub fn decode_dependent(bytes: &[u8]) -> Result<String> {
+    serde_json::to_string(&wire::SessionIdentity::decode(bytes).map_err(display)?.dependent).map_err(display)
 }

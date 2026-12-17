@@ -10,14 +10,6 @@ Serialize writers through SQLite BEGIN IMMEDIATE. Resolve an authenticated exact
 
 Prepare and hash before writing. Commit the full record delta and operation receipt atomically. Publish only after durability under the same writer lock. A failed group changes nothing. Projection of an obsolete assignment leaves its stored before-value available for repair. After a lost reply, retry the identical request with the same ID. A conflict requires a new review before changing before-values.
 
-Terminal transactions
----------------------
-
-The [terminal](../client/README.md) opens one transaction on `begin` or the first edit. Group scheduling writes, including meeting presets, placements and staged solver candidates, in one session draft. Keep inspections on the verified snapshot. Show staged values through input reads and show the full change set, stale entries, decision and available score delta through `review`. Review and refresh never submit writes. Retain a rejected draft for correction and preserve the original request for an unknown outcome.
-
-Only `commit` submits the change set. `rollback` discards the transaction and a targeted rollback withdraws one input. Require an explicit decision before voluntary exit. On end of input with a transaction open, report the unresolved transaction and exit unsuccessfully. Policy batches and individual password changes use separate RPCs, so keep each isolated from scheduling edits and require the same explicit commit or rollback. Never include password contents in review. Solver execution and cancellation are immediate operations. Publishing a candidate requires a scheduling commit.
-
-
 Placement review contract
 -------------------------
 
@@ -58,3 +50,16 @@ Public client drafts
 --------------------
 
 The [client](api.md) stages locally, including single writes. Normalize instructor link and unlink to a full section roster. Preserve optimistic before-values. A placement review permits staging its exact accepted candidate. To submit a batch require the same session's accepted whole-draft review object and unchanged local revision. On an ambiguous outcome permit only an exact retry with the original handle. These client checks supplement the server's independent commit checks.
+
+
+Proposal transfer
+-----------------
+
+A proposal transfers the contents of an uncommitted scheduling draft. Include format version, term, base root, optional description and speculative identity, selected [read receipts](queries.md#read-receipts), resolved changes with original whole before-values and proposed after-values, reviewed effects and a checksum of the canonical payload. Preserve absence, renames, exact physical keys and explicit displacements. Exclude credentials, operation IDs and session-local handles. Never rerun a selection to choose mutation targets at the receiver.
+
+1.  Verify format, integrity and term. Replay the optional exploration preconditions together on the receiving client's current verified snapshot. Return all discrepancies. The base root describes provenance and does not require global equality.
+2.  Compare the captured before-values and evaluate the concrete edits as an ordinary draft under the receiver's actual principal and role. Report any changed effects. Keep the evaluation on the same snapshot as phase one or repeat validation. Stage only the reviewed edits, preserving any unrelated open draft. A failed import cannot leave a partial draft.
+
+The library permits an explicit decision to proceed despite a failed exploration check. This waives only the caller's optional read conditions. It never bypasses ordinary validation, authorization or before-value checks. Follow the [UI guidance](workflows.md#receiving-proposals) for interactive use.
+
+After adoption the user owns the ordinary draft and may edit, discard or explicitly review and commit it. Exploration checks end at adoption. Receipt, validation and staging never publish. Use the existing scheduling commit, concurrency checks and retry rules without a second transaction type or a server-side proposal approval privilege.

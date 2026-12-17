@@ -7,8 +7,9 @@ This file tracks open project-wide work. Keep term-specific findings and decisio
 First live scheduling round
 ---------------------------
 
-Shared development began [December 15, 2026](doc/deployment.md#integration-handover). Preserve live edits through migrations and document every API change in the [client changelog](deploy/changes.md).
+Shared development began [December 15, 2026](doc/deployment.md#integration-handover). Preserve the live database and both administrators. UI integration has not begun. Publish a current API baseline without client migration instructions.
 
+*   **Hosted acceptance (deferred until local access).** Verify the [MCP service](spec/agents.md#hosted-mcp) from a connected hosted chat account through browser approval on disposable data.
 *   **Connect the UI.** Follow the [live guide](https://marmot.russross.com/llm/index.md) and [skill](https://marmot.russross.com/llm/marmot/SKILL.md). Test two editors, permissions, stale reviews, saving a placement and reviewing solver candidates on isolated data. Keep unsupported team rosters readable. Collect precise examples for same-day and simultaneous-course constraints.
 
 
@@ -38,6 +39,6 @@ Specification coverage audit
 *   Input and processed data — `src/transactions/projection_tests.rs` checks numeric bounds, meeting suffixes, attendee availability, explicit times, cascading invalidations and placement certificates. The transaction and server tests cover shared meetings, curriculum reduction, renames, blocks and deferred preferences.
 *   Time slots and section refinements — `client/bell.test.ts`, `client/lints.test.ts` and `data/test_bell.py` check defaults, overrides, aliases, labs, day bands and findings. The frozen Fall 2027 seed uses 382 tagged domains and 93 exact times.
 *   Authorization — `src/authorization/facets.rs` and `src/authorization/resources.rs` check distinct availability and meeting permissions, teacher and roster relationships and catalog changes. `tests/server_rpc.rs` exercises delegation and atomic publication.
-*   API — `client/client.test.ts` covers remembered sessions, scope loss, subscriptions, draft ordering, inspection, placement and solver staging. `make -C client check` also checks the browser and terminal types.
+*   API — `client/client.test.ts` covers remembered sessions, scope loss, subscriptions, draft ordering, inspection, placement and solver staging. `make -C client check` also checks the browser, local and hosted client types.
 *   Solver — `src/server/solver_runs.rs` checks role limits, DFS admission, worker reservation, concurrent and later retries, operation expiry, stale generations, private progress, cancellation and candidate rejection. `tests/server_rpc.rs` runs the SAT subprocess against a partial placement and reads its checkpoint to check occupied rooms, destination authority and fixed absences.
 *   Miscellaneous — `data/test_reports.py` imports the frozen seed into an isolated server, verifies domains and 453 assignments with 22 omissions, rejects mismatched roots and checks viewer and workbook identities. Solver comparisons use the same input fixtures in the SAT and search suites.

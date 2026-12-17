@@ -72,6 +72,7 @@ impl Store {
             db.execute(policies::VERSION_SCHEMA)?;
             policies::validate_schema(db)?;
             db.execute(policies::SCHEMA)?;
+            db.execute(include_str!("store/migrations/003-dependent.sql"))?;
             Ok(())
         })?;
         Ok(store)

@@ -182,6 +182,9 @@ message SolveJob {
 }
 
 service Accounts {
+  rpc IssueDependent(DependentRequest) returns (LoginSession);
+  rpc Dependents(Empty) returns (DependentList);
+  rpc RevokeDependent(DependentId) returns (Empty);
   rpc Login(LoginRequest) returns (LoginSession);
   rpc Logout(Empty) returns (Empty);
   rpc WhoAmI(Empty) returns (SessionIdentity);
@@ -196,6 +199,7 @@ message LoginSession {
   bytes token = 1;
 }
 message SessionIdentity {
+  DependentInfo dependent = 3;
   string account = 1;
   Root root = 2;
 }
@@ -617,3 +621,22 @@ message SnapshotAudit {
   Snapshot published = 2;
   Snapshot rebuilt = 3;
 }
+
+service Proposals {
+  rpc Subscribe(Empty) returns (stream ProposalEnvelope);
+  rpc Send(DirectedProposal) returns (Delivery);
+}
+message DirectedProposal { string recipient = 1; bytes payload = 2; }
+message ProposalEnvelope { bytes payload = 1; }
+message Delivery { bool delivered = 1; }
+
+message DependentRequest { uint32 seconds = 1; repeated string grants = 2; }
+message DependentId { string id = 1; }
+message DependentInfo {
+  string id = 1;
+  int64 expires_at = 2;
+  bool administrator = 3;
+  bool restricted = 4;
+  repeated string grants = 5;
+}
+message DependentList { repeated DependentInfo sessions = 1; }

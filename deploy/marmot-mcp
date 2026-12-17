@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+
+description="Marmot anonymous proposal service"
+supervisor=supervise-daemon
+command=/home/russ/marmot/bin/marmot-mcp
+command_args="/home/russ/marmot/static/marmot.js http://127.0.0.1:50051 50052"
+command_user="nobody"
+export LD_LIBRARY_PATH=/home/russ/marmot/bin/lib
+export MARMOT_ORIGIN=https://marmot.russross.com
+umask=0077
+respawn_delay=3
+respawn_max=5
+respawn_period=60
+
+depend() {
+    need marmot
+}

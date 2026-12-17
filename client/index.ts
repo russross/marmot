@@ -1,11 +1,13 @@
 import { workflows, actionGroups } from "./workflows";
 export { workflows, timetable, grantGroup, actionGroups } from "./workflows";
 export type { PolicyScope } from "./policy";
-import { action_names } from "./generated/marmot_browser.js";
+import { action_names, canonical_digest } from "./generated/marmot_browser.js";
 import {
     connect as open,
     type Session as Engine,
     type InputWrite,
+    type Principal,
+    type PlacementEdit,
     type InputRef,
     type CommitPreview,
     type SolveRequest,
@@ -36,7 +38,24 @@ export type {
 export { from, at, type Expression, type Ref, type Kind, Query, Selection } from "./query";
 export type { Records } from "./records";
 
-export type Snapshot<R> = { root: string; revision: number | null; rows: R[] };
+export type { Principal };
+export type ReadRequest =
+    | { op: "query"; query: Expression }
+    | { op: "explain"; from: Ref; via: string; to: Ref }
+    | { op: "score" }
+    | { op: "destinations"; meeting: string }
+    | { op: "check"; principal: Principal; action: string; ref: Ref };
+export type Receipt = { request: ReadRequest; checksum: string; view: "live" | "draft" };
+export type Validation =
+    | { status: "matched" }
+    | { status: "changed"; current: unknown; receipt: Receipt }
+    | { status: "unavailable"; reason: string };
+export type Snapshot<R> = { root: string; revision: number | null; rows: R[]; receipts: Record<string, Receipt> };
+type Single<R> = Snapshot<R> & { receipt: Receipt };
+function resource(ref: Ref) {
+    const key = "program" in ref ? [ref.department, ref.program, ref.key].join("\0") : ref.key;
+    return ref.kind === "term" ? "term" : ref.kind + "/" + key;
+}
 export type Update<R> = { status: "ready"; snapshot: Snapshot<R> } | { status: "unavailable"; reason: string };
 class View {
     #graph?: Graph;
@@ -63,14 +82,60 @@ class View {
         }
         return this.#graph;
     }
-    batch<B extends Batch>(queries: B): Snapshot<Results<B>> {
-        const rows = Object.fromEntries(
-            Object.entries(queries).map(([name, q]) => [name, this.graph().run(q instanceof Query ? q.expression : q)]),
-        ) as Results<B>;
-        return { root: this.engine.root, revision: this.local ? this.engine.revision : null, rows: [rows] };
+    private receipt(request: ReadRequest, result: unknown): Receipt {
+        const term = this.engine.dataset(false).values("term")[0]?.name ?? null;
+        const checksum = canonical_digest("marmot-read-v1", JSON.stringify([term, request, result]));
+        return { request: structuredClone(request), checksum, view: this.local ? "draft" : "live" };
     }
-    page<K extends Kind, R>(q: Query<K, R>, limit: number, cursor?: string): Snapshot<R> & { next: string | null };
-    page(q: Expression, limit: number, cursor?: string): Snapshot<unknown> & { next: string | null };
+    private evaluate(r: ReadRequest): unknown {
+        switch (r.op) {
+            case "query":
+                return this.graph().run(r.query);
+            case "explain":
+                return this.explain(r.from, r.via, r.to);
+            case "score":
+                return this.engine.score(this.local);
+            case "destinations":
+                return this.engine.destinations(r.meeting, this.local);
+            case "check":
+                if (!r.principal.account) throw Error("Specify an account");
+                return this.engine.allowsAction(
+                    r.action,
+                    resource(r.ref),
+                    r.principal.account,
+                    r.principal.actingRole === "college-admin",
+                );
+            default:
+                throw Error("Unknown read request");
+        }
+    }
+    read(request: ReadRequest) {
+        const result = this.evaluate(request);
+        return { result, receipt: this.receipt(request, result) };
+    }
+    validate(receipts: readonly Receipt[]): Validation[] {
+        return receipts.map((prior): Validation => {
+            try {
+                if (prior.view !== (this.local ? "draft" : "live")) throw Error("Wrong receipt view");
+                const { result, receipt } = this.read(prior.request);
+                return receipt.checksum === prior.checksum
+                    ? { status: "matched" }
+                    : { status: "changed", current: result, receipt };
+            } catch (e) {
+                return { status: "unavailable", reason: String(e) };
+            }
+        });
+    }
+    batch<B extends Batch>(queries: B): Snapshot<Results<B>> {
+        const entries = Object.entries(queries).map(
+            ([name, q]) => [name, this.query(q instanceof Query ? q.expression : q)] as const,
+        );
+        const rows = Object.fromEntries(entries.map(([name, s]) => [name, s.rows])) as Results<B>;
+        const receipts = Object.fromEntries(entries.map(([name, s]) => [name, s.receipt]));
+        return { root: this.engine.root, revision: this.local ? this.engine.revision : null, rows: [rows], receipts };
+    }
+    page<K extends Kind, R>(q: Query<K, R>, limit: number, cursor?: string): Single<R> & { next: string | null };
+    page(q: Expression, limit: number, cursor?: string): Single<unknown> & { next: string | null };
     page(q: Query<Kind, unknown> | Expression, limit: number, cursor?: string) {
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw Error("Page size must be 1–1000");
         const expr = q instanceof Query ? q.expression : q;
@@ -84,11 +149,19 @@ class View {
             next: offset + limit < snap.rows.length ? JSON.stringify([version, offset + limit]) : null,
         };
     }
-    query<K extends Kind, R>(q: Query<K, R>): Snapshot<R>;
-    query(q: Expression): Snapshot<unknown>;
+    query<K extends Kind, R>(q: Query<K, R>): Single<R>;
+    query(q: Expression): Single<unknown>;
     query(q: Expression | Query<Kind, unknown>) {
-        const rows = this.graph().run(q instanceof Query ? q.expression : q);
-        return { root: this.engine.root, revision: this.local ? this.engine.revision : null, rows };
+        const query = q instanceof Query ? q.expression : q;
+        const rows = this.graph().run(query);
+        const receipt = this.receipt({ op: "query", query }, rows);
+        return {
+            root: this.engine.root,
+            revision: this.local ? this.engine.revision : null,
+            rows,
+            receipt,
+            receipts: { result: receipt },
+        };
     }
     watch<K extends Kind, R>(q: Query<K, R>, receive: (event: Update<R>) => void): () => void;
     watch(q: Expression, receive: (event: Update<unknown>) => void): () => void;
@@ -109,7 +182,11 @@ class View {
             } catch (e) {
                 event = { status: "unavailable", reason: String(e) };
             }
-            const key = JSON.stringify(event.status === "ready" ? event.snapshot.rows : event);
+            const key = JSON.stringify(
+                event.status === "ready"
+                    ? Object.entries(event.snapshot.receipts).map(([name, r]) => [name, r.checksum])
+                    : event,
+            );
             if (key !== last) {
                 last = key;
                 receive(event);
@@ -140,6 +217,31 @@ type Review = { decision: CommitPreview | null; changes: ReturnType<Engine["prev
 type Change =
     | InputWrite
     | { action: "link" | "unlink"; ref: InputRef<"section">; via: "instructors"; to: InputRef<"faculty"> };
+function resolveWrites(engine: Engine, changes: readonly Change[], local: boolean) {
+    const rosters = new Map<string, string[]>();
+    return changes.map((c): InputWrite => {
+        if ("via" in c) {
+            if (
+                c.via !== "instructors" ||
+                c.ref.kind !== "section" ||
+                c.to.kind !== "faculty" ||
+                !["link", "unlink"].includes(c.action)
+            )
+                throw Error("Invalid roster change");
+            const current = engine.readInput(c.ref, local);
+            if (current?.kind !== "section") throw Error("Missing section");
+            const names = new Set(rosters.get(c.ref.key) ?? current.value.faculty);
+            if (c.action === "link") names.add(c.to.key);
+            else names.delete(c.to.key);
+            const faculty = [...names].sort();
+            rosters.set(c.ref.key, faculty);
+            return { action: "edit", ref: c.ref, fields: { faculty } };
+        }
+        if (c.action === "edit" && "faculty" in c.fields && Array.isArray(c.fields.faculty))
+            rosters.set(c.ref.key, c.fields.faculty);
+        return c;
+    });
+}
 class DraftView extends View {
     #accepted?: Review;
     #revision = -1;
@@ -149,29 +251,7 @@ class DraftView extends View {
     }
     async stage(changes: readonly Change[]) {
         if (!changes.length) throw Error("Empty batch");
-        const rosters = new Map<string, string[]>();
-        const writes = changes.map((c): InputWrite => {
-            if ("via" in c) {
-                if (
-                    c.via !== "instructors" ||
-                    c.ref.kind !== "section" ||
-                    c.to.kind !== "faculty" ||
-                    !["link", "unlink"].includes(c.action)
-                )
-                    throw Error("Invalid roster change");
-                const current = this.engine.readInput(c.ref);
-                if (current?.kind !== "section") throw Error("Missing section");
-                const names = new Set(rosters.get(c.ref.key) ?? current.value.faculty);
-                if (c.action === "link") names.add(c.to.key);
-                else names.delete(c.to.key);
-                const faculty = [...names].sort();
-                rosters.set(c.ref.key, faculty);
-                return { action: "edit", ref: c.ref, fields: { faculty } };
-            }
-            if (c.action === "edit" && "faculty" in c.fields && Array.isArray(c.fields.faculty))
-                rosters.set(c.ref.key, c.fields.faculty);
-            return c;
-        });
+        const writes = resolveWrites(this.engine, changes, true);
         if (!this.state) this.engine.begin();
         await this.engine.editInputs(writes);
         return this.state;
@@ -215,6 +295,117 @@ class DraftView extends View {
         return this.engine.refreshPlacement();
     }
 }
+export type Proposal = {
+    version: 1;
+    term: string;
+    root: string;
+    description: string;
+    principal?: Principal;
+    preconditions: readonly Receipt[];
+    changes: ReturnType<Engine["resolved"]>;
+    effects: CommitPreview;
+    checksum: string;
+};
+export type SimulationRequest = {
+    principal?: Principal;
+    description?: string;
+    preconditions?: readonly Receipt[];
+    changes?: readonly Change[];
+    placements?: readonly PlacementEdit[];
+    initialize?: boolean;
+    queries?: Batch;
+};
+function digest(value: unknown) {
+    return canonical_digest("marmot-proposal-v1", JSON.stringify(value));
+}
+function transfers(e: Engine, live: View) {
+    function simulate(request: SimulationRequest, existing?: Proposal["changes"]) {
+        const {
+            principal,
+            description = "",
+            preconditions = [],
+            changes = [],
+            placements = [],
+            initialize = false,
+            queries = {},
+        } = request;
+        const validations = live.validate(preconditions);
+        if (validations.some((v) => v.status !== "matched")) return { validations };
+        const simulation = e.simulate(existing ?? resolveWrites(e, changes, false), placements, initialize, principal);
+        const { draft, decision } = simulation;
+        const body: Omit<Proposal, "checksum"> = {
+            version: 1,
+            term: draft.term,
+            root: e.root,
+            description,
+            principal: principal ?? (e.account ? { account: e.account, actingRole: e.actingRole } : undefined),
+            preconditions: structuredClone(preconditions),
+            changes: draft.resolved(),
+            effects: decision,
+        };
+        const proposal = { ...body, checksum: digest(body) };
+        const results: Record<string, unknown> = Object.create(null);
+        if (Object.keys(queries).length) {
+            try {
+                const { data, violations } = simulation.projection();
+                const graph = new Graph(data, violations);
+                try {
+                    for (const [name, q] of Object.entries(queries)) {
+                        try {
+                            results[name] = graph.run(q instanceof Query ? q.expression : q);
+                        } catch (error) {
+                            results[name] = { error: String(error) };
+                        }
+                    }
+                } finally {
+                    graph.close();
+                }
+            } catch (error) {
+                return { validations, decision, proposal, projectionError: String(error) };
+            }
+        }
+        return { validations, decision, proposal, results };
+    }
+    function receive(proposal: Proposal, adopt = false, override = false) {
+        const { checksum, ...body } = structuredClone(proposal);
+        if (body.version !== 1 || body.term !== e.summary().term || checksum !== digest(body))
+            throw Error("Invalid proposal format, term or checksum");
+        const validations = live.validate(body.preconditions);
+        if (!override && validations.some((v) => v.status !== "matched")) return { validations, staged: false };
+        const { draft, decision } = e.simulate(body.changes, [], false);
+        if (digest(draft.resolved()) !== digest(body.changes))
+            throw Error("Proposal did not reproduce the reviewed changes");
+        const effectsChanged = digest(decision) !== digest(body.effects);
+        const staged = adopt && decision.status === "accepted";
+        if (staged) e.adopt(draft);
+        return { validations, decision, effectsChanged, staged };
+    }
+    return {
+        send: (account: string, proposal: Proposal) => e.sendProposal(account, JSON.stringify(proposal)),
+        async *subscribe(signal: AbortSignal) {
+            for await (const payload of e.listenProposals(signal)) {
+                if (!payload) {
+                    yield { type: "listening" } as const;
+                    continue;
+                }
+                try {
+                    const proposal: Proposal = JSON.parse(payload);
+                    const { checksum, ...body } = proposal;
+                    if (body.version !== 1 || digest(body) !== checksum) continue;
+                    yield { type: "proposal", proposal } as const;
+                } catch {
+                    /* Ignore malformed untrusted envelopes. */
+                }
+            }
+        },
+        simulate: (request: SimulationRequest) => simulate(request),
+        export: (preconditions: readonly Receipt[] = [], description = "") =>
+            simulate({ preconditions, description }, e.resolved()),
+        inspect: (proposal: Proposal) => receive(proposal),
+        adopt: (proposal: Proposal, options?: { overridePreconditions?: boolean }) =>
+            receive(proposal, true, options?.overridePreconditions === true),
+    };
+}
 export async function connect(...args: Parameters<typeof open>) {
     const e = await open(...args);
     const live = new View(e, false),
@@ -231,6 +422,8 @@ export async function connect(...args: Parameters<typeof open>) {
         },
         live,
         draft,
+        proposals: transfers(e, live),
+        dependents: { issue: e.issueDependent.bind(e), list: e.dependents.bind(e), revoke: e.revokeDependent.bind(e) },
         describe: () =>
             structuredClone({
                 fields,
@@ -246,11 +439,10 @@ export async function connect(...args: Parameters<typeof open>) {
             }),
         check: (requests: readonly { action: string; ref: Ref }[]) =>
             requests.map(({ action, ref }) => {
-                const key = "program" in ref ? [ref.department, ref.program, ref.key].join("\0") : ref.key;
                 return {
                     action,
                     ref,
-                    allowed: e.allowsAction(action, ref.kind === "term" ? "term" : ref.kind + "/" + key),
+                    allowed: e.allowsAction(action, resource(ref)),
                 };
             }),
         policy: { review: e.reviewPolicy.bind(e), commit: e.applyPolicy.bind(e) },

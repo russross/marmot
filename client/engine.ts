@@ -1,10 +1,10 @@
 import version from "./release.json";
 import type { FacultyWorkload, Lint } from "./lints";
 export type { FacultyWorkload, Lint, LintRef } from "./lints";
-import init, { Cache, bind_policy_review, decode_policy_review, decode_root, decode_identity, decode_session, decode_solve_id, decode_solve_status, decode_worker_directory, encode_solve_id, encode_commit, encode_login, encode_set_password } from "./generated/marmot_browser.js";
+import init, { Cache, encode_dependent, encode_revoke, decode_dependents, decode_dependent, encode_proposal, decode_delivery, decode_proposal, bind_policy_review, decode_policy_review, decode_root, decode_identity, decode_session, decode_solve_id, decode_solve_status, decode_worker_directory, encode_solve_id, encode_commit, encode_login, encode_set_password } from "./generated/marmot_browser.js";
 import { Dataset, type Delta, type Records } from "./records";
 import { InspectionIndex, type Inspection, type InputRow, type Timetable, type Query, type Scope } from "./inspection";
-import { Draft, type DraftEntry, type DraftPreview, type PlacementDraftEntry, type PlacementEdit, type WriteResult } from "./draft";
+import { Draft, type DraftChanges, type DraftEntry, type DraftPreview, type PlacementDraftEntry, type PlacementEdit, type WriteResult } from "./draft";
 import { identity, refOf, sameInput, type InputKind, type InputRef, type InputValue, type InputWrite } from "./inputs";
 import { encodePolicyChanges, type PolicyChange, type PolicyReview, type PolicyState, type SubmissionEvent } from "./policy";
 import { type LoginStorage, RpcError, Transport } from "./transport";
@@ -37,6 +37,7 @@ export interface Summary {
 
 export type ConnectionState =
     | { readonly phase: "ready" }
+    | { readonly phase: "upgrade-required"; readonly message: string }
     | { readonly phase: "reconnecting"; readonly message: string }
     | { readonly phase: "closed" };
 
@@ -55,7 +56,14 @@ export type SessionEvent =
 type Unsubscribe = () => void;
 let wasm: ReturnType<typeof init> | undefined;
 
-export interface Credentials {
+export interface DependentInfo {
+    id: string;
+    expires_at: number;
+    administrator: boolean;
+    restricted: boolean;
+    grants: string[];
+}
+export type Credentials = {dependent:string} | {
     readonly account: string;
     readonly password: string;
     readonly actingRole?: "college-admin";
@@ -187,7 +195,21 @@ export interface SolveStatus {
     readonly staged?: boolean;
 }
 
+export type Principal = { account: string; actingRole?: "college-admin" };
+export interface Simulation {
+    draft: Draft;
+    decision: CommitPreview;
+    projection(): { data: Dataset; violations: NonNullable<ScoreReport>["violations"] };
+}
 export interface Session {
+    issueDependent(seconds:number, grants?:readonly string[]):Promise<string>;
+    dependents():Promise<DependentInfo[]>;
+    revokeDependent(id:string):Promise<void>;
+    sendProposal(account:string,payload:string):Promise<boolean>;
+    listenProposals(signal:AbortSignal):AsyncGenerator<string>;
+    resolved(): DraftChanges;
+    simulate(input: DraftChanges | readonly InputWrite[], placements: readonly PlacementEdit[], initialize: boolean, principal?: Principal): Simulation;
+    adopt(draft: Draft): void;
     dataset(draft: boolean): Dataset;
     readonly revision: number;
     readonly root: string;
@@ -211,15 +233,15 @@ export interface Session {
     calendar(): Calendar | null;
     policy(): PolicyState | null;
     submissionHistory(): readonly SubmissionEvent[];
-    allowsAction(action: string, resourceKey: string): boolean;
-    readInput(ref: InputRef): InputValue | undefined;
+    allowsAction(action: string, resourceKey: string, actor?: string, admin?: boolean): boolean;
+    readInput(ref: InputRef, local?:boolean): InputValue | undefined;
     editInput(write: InputWrite): Promise<WriteResult>;
     editInputs(writes: readonly InputWrite[]): Promise<WriteResult>;
     begin(): void;
     preview(): DraftPreview | null;
     reviewDraft(): CommitPreview | null;
     draftReports(): DraftReports;
-    destinations(meeting: string): readonly Destination[];
+    destinations(meeting: string, local?: boolean): readonly Destination[];
     score(local?:boolean): ScoreReport | null;
     reviewMove(edit: PlacementEdit): PlacementReview;
     reviewPlacement(edits: readonly PlacementEdit[], initialize?: boolean, options?: { readonly forSolve?: boolean }): PlacementReview;
@@ -247,6 +269,7 @@ class ClientSession implements Session {
     private readonly views = new Set<() => void>();
     private selected: Scope = { level: "college" };
     private state: ConnectionState = { phase: "ready" };
+    private dependent?: DependentInfo;
     private verifiedAccount: string | undefined;
     private publishedRoot: string;
     private draft: Draft | null = null;
@@ -280,7 +303,10 @@ class ClientSession implements Session {
         signal?.addEventListener("abort", cancel, { once: true });
         let cache: Cache | undefined;
         try {
-            if (credentials) {
+            if (credentials && "dependent" in credentials) {
+                if (remember || !/^[A-Za-z0-9+/]{43}=$/.test(credentials.dependent)) throw Error("Expected a temporary session without storage");
+                transport.authorize(Uint8Array.from(atob(credentials.dependent),c=>c.charCodeAt(0)));
+            } else if (credentials) {
                 const token = decode_session(await transport.call("Login", encode_login(credentials.account, credentials.password)));
                 transport.authorize(token, credentials.actingRole);
             } else {
@@ -291,6 +317,8 @@ class ClientSession implements Session {
             const session = new ClientSession(abort, transport, cache);
             await session.refreshIdentity();
             abort.signal.throwIfAborted();
+            if (credentials && "dependent" in credentials && !session.dependent)
+                throw Error("Invalid or expired dependent session");
             if (credentials) transport.remember();
             if (session.actor && !session.actingRole) {
                 if (session.data.values("faculty").some(f => f.name === session.actor)) {
@@ -314,7 +342,7 @@ class ClientSession implements Session {
     }
 
     private get identity() { return this.abort.signal.aborted ? undefined : this.transport.identity; }
-    private get actor() { return this.identity && this.verifiedAccount; }
+    private get actor() { return this.identity && (!this.dependent || this.dependent.expires_at * 1000 > Date.now()) ? this.verifiedAccount : undefined; }
     get account(): string | null { return this.actor ?? null; }
     get actingRole() { return this.identity?.actingRole; }
 
@@ -324,9 +352,11 @@ class ClientSession implements Session {
         return structuredClone(this.data.values("submission_history")[0]?.events ?? []);
     }
 
-    allowsAction(action: string, resourceKey: string): boolean {
-        return this.actor !== undefined && !this.abort.signal.aborted &&
-            this.cache.allows_action(this.actor, this.identity?.actingRole === "college-admin", action, resourceKey);
+    allowsAction(action: string, resourceKey: string, actor?:string, admin=this.identity?.actingRole === "college-admin"): boolean {
+        const principal = actor ?? this.actor;
+        if (!actor && this.dependent && resourceKey.startsWith("account/")) return false;
+        return !!principal && !this.abort.signal.aborted &&
+            this.cache.allows_action(principal, admin, action, resourceKey, !actor && this.dependent?.restricted ? this.dependent.grants : undefined);
     }
 
     get scope(): Scope { return { ...this.selected }; }
@@ -419,8 +449,8 @@ class ClientSession implements Session {
         this.draft ? this.draft.value(ref, this.lookup) : this.lookup(ref)
     );
 
-    readInput(ref: InputRef): InputValue | undefined {
-        const value = this.staged(ref);
+    readInput(ref: InputRef, local=true): InputValue | undefined {
+        const value = local ? this.staged(ref) : this.lookup(ref);
         return structuredClone(value);
     }
 
@@ -460,6 +490,59 @@ class ClientSession implements Session {
 
     private readonly assignment = (section: string) =>
         this.data.values("assignment").find((assignment) => assignment.section === section);
+
+    async issueDependent(seconds:number,grants?:readonly string[]) {
+        if (!Number.isInteger(seconds) || seconds < 1 || seconds > 1800 || grants?.length === 0)
+            throw Error("Use 1–1800 seconds and omit grants for full access");
+        const token = decode_session(await this.transport.call("IssueDependent",encode_dependent(seconds,grants?.slice() ?? [])));
+        return btoa(String.fromCharCode(...token));
+    }
+    async dependents():Promise<DependentInfo[]> {
+        return JSON.parse(decode_dependents(await this.transport.call("Dependents")));
+    }
+    async revokeDependent(id:string) {
+        await this.transport.call("RevokeDependent",encode_revoke(id));
+    }
+
+    async sendProposal(account:string,payload:string) {
+        const request = encode_proposal(account,new TextEncoder().encode(payload));
+        return decode_delivery(await this.transport.call("Send",request));
+    }
+    async *listenProposals(signal:AbortSignal) {
+        const decoder = new TextDecoder();
+        for await (const bytes of this.transport.proposals(signal)) yield decoder.decode(decode_proposal(bytes));
+    }
+
+    resolved() { return this.activeDraft().resolved(); }
+
+    simulate(input: DraftChanges | readonly InputWrite[], placements: readonly PlacementEdit[], initialize: boolean, principal?: Principal): Simulation {
+        this.abort.signal.throwIfAborted();
+        let draft: Draft;
+        if (!Array.isArray(input)) {
+            draft = Draft.restore(this.term(), input as DraftChanges, this.lookup, this.assignment);
+        } else {
+            const base = new Draft("batch", this.term());
+            for (const write of input as readonly InputWrite[]) base.stage(write,this.lookup);
+            const edits = placements.map(edit => ({...edit, section:this.activity(edit.section,base)}));
+            draft = base.withPlacement(edits,this.assignment,initialize);
+        }
+        if (draft.empty) throw Error("Empty proposal");
+        const bytes = encode_commit(draft.term, new Uint8Array([1]), draft.changes());
+        const decision = this.previewCommit(bytes, false, principal);
+        return {draft,decision,projection:() => {
+            const data = new Dataset();
+            data.apply(JSON.parse(this.cache.draft_entries(bytes)));
+            const score: ScoreReport | null = data.values("placement").length ? JSON.parse(this.cache.score_report(bytes)) : null;
+            return {data, violations:score?.violations ?? []};
+        }};
+    }
+
+    adopt(draft: Draft) {
+        this.abort.signal.throwIfAborted();
+        if (this.draft) throw Error("An edit draft is already open.");
+        this.draft = draft;
+        this.publishDraft();
+    }
 
     reviewDraft(): CommitPreview | null {
         const draft = this.draft;
@@ -512,10 +595,10 @@ class ClientSession implements Session {
         return { timetable: index.timetable(this.selected), workloads: index.workloads(this.selected), lints: index.lints(this.selected) };
     }
 
-    destinations(meeting: string): Destination[] {
-        if (this.preview()?.entries.some(e => e.destination)) throw new Error("Finish renames before exploring destinations.");
-        const draft = this.placementDraft();
-        return JSON.parse(this.cache.destinations(this.activity(meeting), draft)) as Destination[];
+    destinations(meeting: string, local=true): Destination[] {
+        if (local && this.preview()?.entries.some(e => e.destination)) throw new Error("Finish renames before exploring destinations.");
+        const draft = local ? this.placementDraft() : undefined;
+        return JSON.parse(this.cache.destinations(this.activity(meeting, local ? this.draft : null), draft)) as Destination[];
     }
 
     score(local=true): ScoreReport | null {
@@ -687,11 +770,12 @@ class ClientSession implements Session {
         ));
     }
 
-    private previewCommit(request: Uint8Array, deferScore = false): CommitPreview {
+    private previewCommit(request: Uint8Array, deferScore = false, principal?: Principal): CommitPreview {
         this.abort.signal.throwIfAborted();
-        if (!this.actor) return { status: "denied" };
+        const actor = principal ? principal.account : this.actor;
+        if (!actor) return { status: "denied" };
         return JSON.parse(this.cache.preview_transaction(
-            this.actor, this.identity?.actingRole === "college-admin", request, deferScore,
+            actor, (principal ? principal.actingRole : this.actingRole) === "college-admin", request, deferScore, !principal && this.dependent?.restricted ? this.dependent.grants : undefined,
         )) as CommitPreview;
     }
 
@@ -767,7 +851,7 @@ class ClientSession implements Session {
             // An unavailable connection can leave the server's outcome
             // unknown. Freeze and retry the same idempotent request.
             const rejected = error instanceof RpcError &&
-                (error.code === 3 || error.code === 10 || (!retrying && (error.code === 7 || error.code === 16)));
+                (error.code === 3 || error.code === 10 || (!retrying && (error.code === 9 || error.code === 7 || error.code === 16)));
             draft.state = rejected ? "open" : "outcome-unknown";
             if (rejected) {
                 draft.request = undefined;
@@ -850,6 +934,10 @@ class ClientSession implements Session {
             } catch (error) {
                 if (signal.aborted) break;
                 const message = error instanceof Error ? error.message : String(error);
+                if (error instanceof RpcError && error.code === 9 && message.startsWith("Upgrade required")) {
+                    this.setConnection({phase:"upgrade-required",message});
+                    break;
+                }
                 this.setConnection({ phase: "reconnecting", message });
                 if (!signal.aborted) await pause(Math.min(250 * 2 ** failures++, 5_000), signal);
             }
@@ -860,6 +948,8 @@ class ClientSession implements Session {
         if (!this.identity) return;
         try {
             const bytes = await this.transport.call("WhoAmI");
+            this.dependent = JSON.parse(decode_dependent(bytes)) ?? undefined;
+            if (this.dependent && this.identity) this.transport.authorize(this.identity.token,this.dependent.administrator ? "college-admin" : undefined);
             this.verifiedAccount = decode_identity(bytes, this.cache.root()) ?? undefined;
         } catch (error) {
             this.verifiedAccount = undefined;

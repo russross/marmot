@@ -187,7 +187,7 @@ pub fn preview_commit(
     actor: &str,
     college_admin: bool,
 ) -> Result<Option<ScoreReview>, CommitError> {
-    preview_commit_with_score_guard(snapshot, request, actor, college_admin, true)
+    preview_commit_with_score_guard(snapshot, request, actor, college_admin, true, None)
 }
 
 /// Validate a draft intended as a solver's starting point.
@@ -197,6 +197,7 @@ pub fn preview_commit_with_score_guard(
     actor: &str,
     college_admin: bool,
     enforce_scores: bool,
+    limits: Option<&[String]>,
 ) -> Result<Option<ScoreReview>, CommitError> {
     if actor.is_empty() {
         return Err(CommitError::Unauthenticated);
@@ -206,7 +207,8 @@ pub fn preview_commit_with_score_guard(
     if college_admin && !state.college_administrators.iter().any(|administrator| administrator == actor) {
         return Err(CommitError::Forbidden);
     }
-    let book = GrantBook::from_wire(request.term.clone(), state).map_err(invalid)?.with_records(&base)?;
+    let book =
+        GrantBook::from_wire(request.term.clone(), state).map_err(invalid)?.with_records(&base)?.select_grants(limits);
     let authority = CommitAuthority { book: &book, actor, college_admin, term: &request.term };
     let transaction = SchedulingTransaction::parse(request)?;
     let mut records = apply_changes(&base, &transaction.changes)?;

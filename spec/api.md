@@ -128,3 +128,36 @@ Use the exact program name returned by the catalog query. The optional subject i
 SectionScheduling covers teaching roster, delivery and room and time options. Obtain ordinary SpecifyRoom rights separately. ProgramAdvising covers ProgramRequirements and ConflictPriority. Omit subject on curriculum group grants. To authorize only soft priority changes use one change with kind issueGrant, name, grantee, action ConflictPriority and scope. CurriculumRule also governs rule lifecycle and other fields. Priority-zero protections still apply.
 
 Each expanded grant has its own name ending in slash and action. Inspect the resulting policy before applying. Keep the policy review object locally. Submit with `await session.policy.commit(review)` only when authorized.
+
+
+Read receipts
+-------------
+
+Every live or draft query and page includes a `receipt`. Pages cover the entire selection. The `receipts` map of a batch contains one receipt per name. Use `session.live.validate(receipts)` for published preconditions. Results follow input order. A changed result supplies `current` and a replacement receipt. An unavailable result includes a reason. Draft receipts only apply to draft comparisons.
+
+Use `view.read(request)` for a uniform result and receipt. Supply `op` and the indicated fields. Query takes a serialized query, explain takes from, via and to, destinations takes a meeting key, score takes no fields and check takes principal, action and ref. An explicit principal is speculative. Use session.check for logged-in authority.
+
+    const selected = from("section").prefix("code", "SD ").select("code")
+    const {rows, receipt} = session.live.query(selected)
+    const [check] = session.live.validate([receipt])
+
+
+Proposals
+---------
+
+Use `session.proposals` for all steps. No proposal call commits. Keep the original proposal unchanged, including the resolved before-values, preconditions, decision and checksum.
+
+*   `simulate({principal?,description?,preconditions?,changes?,placements?,initialize?,queries?})` evaluates an isolated batch. A principal supplies account and optional actingRole. Use the same input edits as draft.stage, explicit placement edits and named prospective queries. Check validations first, then decision, proposal, results and any projectionError. Failed preconditions stop simulation. Inspect decision even when a proposal exists.
+*   `export(preconditions?,description?)` runs the same checks for an open draft and returns the same result shape. Resolve stale edits before transferring.
+*   `send(account,proposal)` resolves to true if a listening stream accepted delivery. Limit the encoded payload to 512 KiB. There is no inbox.
+*   Iterate `subscribe(signal)` while the signed-in user opts in. Wait for the listening event. A proposal event carries proposal. Abort to stop. Show a disconnected state if the stream ends. Treat all sender claims as unverified.
+*   `inspect(proposal)` repeats preconditions and evaluates the draft under the receiving identity. Check validations, decision and effectsChanged. Catch malformed or stale changes. Show the actual changes. Dismiss misdirected requests. Automatically reject stale exploration and tell the user to ask their agent to recheck and revise.
+*   `adopt(proposal)` repeats validation and stages only an accepted batch in a session with no open draft. Check staged and show any changed effects. The optional second argument `{overridePreconditions:true}` explicitly waives exploration checks alone. Omit it in the standard UI. Use ordinary draft review, editing, discard and explicit Save after adoption.
+
+
+Dependent logins and releases
+-----------------------------
+
+Use `await session.dependents.issue(seconds, grants?)` on the parent login. Choose 1–1800 seconds. Omit grants for inherited authority or provide a nonempty list of existing scheduling grant names held by the account. Restricted sessions operate through those grants with no administrator role, policy administration or solver access. Children cannot issue sessions or change passwords. Treat the returned string as a secret. Pass it to `connect(endpoint,{credentials:{dependent:token}})` without remember. Use `await session.dependents.list()` to inspect this login's children and `await session.dependents.revoke(id)` to revoke one. Logout ends the corresponding login and its dependents.
+
+The server checks the client release on each gRPC-Web request. On an upgrade-required error or connection phase refresh the browser or fetch fresh matching JS and WASM. Resolve uncertain writes before closing a session.

@@ -4,6 +4,8 @@ fn main() {
     let mut config = prost_build::Config::new();
     // Records and typed changes cross the JS boundary. Protobuf stays in Rust.
     for name in [
+        "DependentInfo",
+        "DependentList",
         "Term",
         "Room",
         "Slot",

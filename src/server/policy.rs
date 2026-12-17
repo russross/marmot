@@ -100,6 +100,9 @@ impl SchedulingService {
                     &[],
                     |db| {
                         let account = accounts::authenticate(db, token)?;
+                        if account.dependent.as_ref().is_some_and(|d| d.restricted) {
+                            return Err(CommitError::Forbidden);
+                        }
                         log.actor.replace(Some(account.name.clone()));
                         Ok(receipt_context(account.name, college_admin, b"policy", &body))
                     },
@@ -128,6 +131,9 @@ fn evaluate(
     log: Option<&TransactionLog>,
 ) -> Result<AuthorizationState, CommitError> {
     let account = accounts::authenticate(db, token)?;
+    if account.dependent.as_ref().is_some_and(|d| d.restricted) {
+        return Err(CommitError::Forbidden);
+    }
     if college_admin && !account.college_administrator {
         return Err(CommitError::Forbidden);
     }

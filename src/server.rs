@@ -7,7 +7,8 @@ use crate::sync::wire::accounts_server::Accounts;
 use crate::sync::wire::record::Value;
 use crate::sync::wire::scheduling_server::Scheduling;
 use crate::sync::wire::{
-    CommitRequest, Empty, LoginRequest, LoginSession, Record, Root, SessionIdentity, SetPasswordRequest, Term,
+    CommitRequest, DependentId, DependentList, DependentRequest, Empty, LoginRequest, LoginSession, Record, Root,
+    SessionIdentity, SetPasswordRequest, Term,
 };
 use crate::sync::{Published, SyncService};
 use prost::Message;
@@ -19,6 +20,7 @@ use tonic::{Request, Response, Status};
 
 pub(crate) mod logging;
 mod policy;
+mod proposals;
 mod solver_runs;
 #[cfg(test)]
 use crate::transactions::cascade;
@@ -29,6 +31,7 @@ use logging::{Effects, TransactionLog};
 pub struct SchedulingService {
     store: Arc<Store>,
     publisher: watch::Sender<Arc<Published>>,
+    proposals: Arc<std::sync::Mutex<proposals::Registry>>,
     solvers: Arc<std::sync::Mutex<solver_runs::Registry>>,
 }
 
@@ -41,7 +44,10 @@ impl SchedulingService {
             Ok(published)
         })?;
         let (publisher, sync) = SyncService::new(initial);
-        Ok((Self { store: Arc::new(store), publisher, solvers: Default::default() }, sync))
+        Ok((
+            Self { store: Arc::new(store), publisher, proposals: Default::default(), solvers: Default::default() },
+            sync,
+        ))
     }
 
     pub fn bootstrap(&self, term: Term, account: &str, password: &str) -> Result<(), CommitError> {
@@ -77,6 +83,21 @@ impl SchedulingService {
 
 #[tonic::async_trait]
 impl Accounts for SchedulingService {
+    async fn issue_dependent(&self, request: Request<DependentRequest>) -> Result<Response<LoginSession>, Status> {
+        let (parent, admin) = policy::credentials(&request).map_err(status)?;
+        let token = self.store.issue_dependent(&parent, admin, request.into_inner()).map_err(status)?;
+        Ok(Response::new(LoginSession { token: token.to_vec() }))
+    }
+    async fn dependents(&self, request: Request<Empty>) -> Result<Response<DependentList>, Status> {
+        let (parent, _) = policy::credentials(&request).map_err(status)?;
+        Ok(Response::new(DependentList { sessions: self.store.dependents(&parent).map_err(status)? }))
+    }
+    async fn revoke_dependent(&self, request: Request<DependentId>) -> Result<Response<Empty>, Status> {
+        let (parent, _) = policy::credentials(&request).map_err(status)?;
+        self.store.revoke_dependent(&parent, &request.get_ref().id).map_err(status)?;
+        Ok(Response::new(Empty {}))
+    }
+
     async fn login(&self, request: Request<LoginRequest>) -> Result<Response<LoginSession>, Status> {
         let store = Arc::clone(&self.store);
         let request = request.into_inner();
@@ -103,7 +124,11 @@ impl Accounts for SchedulingService {
         tokio::task::spawn_blocking(move || {
             service.store.inspect(|db| {
                 let account = accounts::authenticate(db, &token)?;
-                Ok(SessionIdentity { account: account.name, root: Some(service.publisher.borrow().root()) })
+                Ok(SessionIdentity {
+                    dependent: account.dependent,
+                    account: account.name,
+                    root: Some(service.publisher.borrow().root()),
+                })
             })
         })
         .await
@@ -184,7 +209,8 @@ impl SchedulingService {
                         if college_admin && !account.college_administrator {
                             return Err(CommitError::Forbidden);
                         }
-                        let book = policies::load(db, &request.term)?.with_records(base)?;
+                        let limits = account.dependent.as_ref().filter(|d| d.restricted).map(|d| d.grants.as_slice());
+                        let book = policies::load(db, &request.term)?.with_records(base)?.select_grants(limits);
                         let authority =
                             CommitAuthority { book: &book, actor: &account.name, college_admin, term: &request.term };
                         let evaluated =
