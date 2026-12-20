@@ -67,6 +67,7 @@ pub fn load_input(db_path: &str, departments: &[String], show_faculty_preference
         criteria,
         time_slot_conflicts,
         section_blocks,
+        partners: Vec::new(),
         #[cfg(feature = "search")]
         restricted_rooms: Default::default(),
     };

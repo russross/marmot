@@ -1,5 +1,5 @@
 import { serve } from "./hosted";
-import { connect as startClient, from, release } from "./index";
+import { connect as startClient, from, release, joinMeetings } from "./index";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -186,7 +186,7 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
             changes { after { course { code: "BIOL 1000" department: "Science" title: "Biology" } } }
             changes { after { meeting { code: "CS 2810-01.1" } } }
             changes { after { section_meeting { code: "CS 2810-01.1" meeting: "CS 2810-01.1" } } }
-            changes { after { section { code: "CS 2810-01" course: "CS 2810" department: "Computing" faculty: "Ross Example" } } }
+            changes { after { section { code: "CS 2810-01" course: "CS 2810" faculty: "Ross Example" } } }
             changes { after { conflict_group { department: "Computing" program: "Computing major" name: "Required courses" courses: "CS 2810" } } }
         `);
         await until(() => client.summary().departments === 2);
@@ -215,6 +215,8 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
         expect(faculty.related[0].items[0].summary).toContain("CS 2810-01");
         expect("details" in faculty.related[0].items[0]).toBe(false);
 
+        const originalId = client.inputs("section_meeting").find(row => row.ref.key === "CS 2810-01.1")?.value.meeting_id;
+        expect(originalId).toMatch(/^[1-9][0-9]*$/);
         client.selectScope({ level: "department", department: "Science" });
         expect(client.inspect({ kind: "faculty" })).toHaveLength(0);
         expect(client.inputs("availability")).toEqual([]);
@@ -250,9 +252,9 @@ test("verified synchronization, scoped views, and optimistic input drafts", asyn
         await start();
         await commit("delete", `
             changes { before { meeting { code: "CS 2810-01.1" } } }
-            changes { before { section_meeting { code: "CS 2810-01.1" meeting: "CS 2810-01.1" } } }
+            changes { before { section_meeting { meeting_id: "${originalId}" code: "CS 2810-01.1" meeting: "CS 2810-01.1" } } }
             changes { before {
-                section { code: "CS 2810-01" course: "CS 2810" department: "Computing" faculty: "Ross Example" }
+                section { code: "CS 2810-01" course: "CS 2810" faculty: "Ross Example" }
             } }
         `);
         await until(() => client.connection.phase === "ready" && views.length === 3);
@@ -324,7 +326,7 @@ async function exerciseEdits(): Promise<void> {
         editor.begin();
         await editor.editInput({ action: "add", ref: { kind: "slot", key: "M0900" },
             fields: { days: 1, start: 540, duration: 50 } });
-        await editor.editInputs(addSection(section.key, {course:course.key,department:"Computing",faculty:["Ross Example"]}, {slots:["M0900"]}));
+        await editor.editInputs(addSection(section.key, {course:course.key,faculty:["Ross Example"]}, {slots:["M0900"]}));
         await editor.commit();
         expect(events.some((event) => event.type === "update" && event.changes.some((change) =>
             change.record === "prepared_meeting" && change.location.startsWith("prepared_meeting /")))).toBe(true);
@@ -411,10 +413,10 @@ async function exerciseEdits(): Promise<void> {
             const pair = ["CS 2810-03", "CS 2810-04"];
             await editor.editInput({ action: "add", ref: { kind: "faculty", key: teacher }, fields: { department: "Computing" } });
             for (const key of pair) {
-                await editor.editInputs(addSection(key, {course:course.key,department:"Computing",faculty:[teacher]},
+                await editor.editInputs(addSection(key, {course:course.key,faculty:[teacher]},
                     {slots:["M0900"],rooms:["Room A"],requires_room:true}));
             }
-            await editor.editInputs(addSection("CS 2810-05", {course:course.key,department:"Computing"}, {slots:[],slot_tags:[]}));
+            await editor.editInputs(addSection("CS 2810-05", {course:course.key}, {slots:[],slot_tags:[]}));
             await editor.editInput({ action: "add", ref: { kind: "program", key: "Test degree" }, fields: { department: "Computing" } });
             await editor.editInput({ action: "add", ref: { kind: "conflict_group", department: "Computing", program: "Test degree", key: "Core" },
                 fields: { priority: 0, sections: pair } });
@@ -456,7 +458,15 @@ async function exerciseEdits(): Promise<void> {
         expect(editor.reviewDraft()).toBeNull();
         expect((await editor.commit()).status).toBe("unchanged");
 
-        await editor.editInputs(addSection("CS 2810-03", {course:course.key,department:"Computing",faculty:["Ross Example"]}, {slots:["M0900"]}));
+        editor.stagePlacement(editor.reviewMove({section:"CS 2810-02.1",slot:"M0900"}));
+        await peer.editInput({action:"edit",ref:{kind:"section_meeting",key:"CS 2810-02.1"},fields:{reason:"Verified meeting"}});
+        await until(() => editor.summary().root === peer.summary().root);
+        expect(editor.preview()?.placements[0].stale).toBe(true);
+        await expect(editor.commit()).rejects.toThrow("before-values differ");
+        expect(editor.reviewDraft()).toEqual({status:"conflict",keys:["section_meeting/CS 2810-02.1"]});
+        editor.rollback();
+
+        await editor.editInputs(addSection("CS 2810-03", {course:course.key,faculty:["Ross Example"]}, {slots:["M0900"]}));
         editor.stagePlacement(editor.reviewMove({ section: "CS 2810-02.1", slot: "M0900" }));
         await editor.commit();
         const occupiedRoot = editor.summary().root;
@@ -545,9 +555,13 @@ async function exerciseEdits(): Promise<void> {
             expect(swap.decision.status).toBe("accepted");
             faculty.stagePlacement(swap);
             const captured = faculty.preview()?.placements;
-            const revokedRoot = await editor.applyPolicy(await editor.reviewPolicy([
+            const revoke = await editor.reviewPolicy([
                 { kind: "revokeGrant", name: placementGrant.name },
-            ]));
+            ]);
+            expect(revoke.revocations).toHaveLength(1);
+            expect(revoke.revocations[0].removed).toMatchObject({grantee:original.key, action:"PersonalPlacement"});
+            expect(revoke.revocations[0].sources).toEqual([]);
+            const revokedRoot = await editor.applyPolicy(revoke);
             await expect(faculty.commit()).rejects.toThrow("outside the acting authority");
             expect(editor.summary().root).toBe(revokedRoot);
             expect(faculty.preview()?.state).toBe("open");
@@ -665,7 +679,7 @@ test("shared and supplemental meetings, faculty exceptions and reference renames
     const department = "Meeting department", course = "TEST 1010", teacher = "Meeting teacher";
     const first = course + "-01B", second = course + "-02B", third = course + "-03B";
     const ref = (key: string) => ({ kind: "section", key } as const);
-    const base = { department, course };
+    const base = { course };
     const slots = ["testM", "testT", "testW"];
     try {
         client.begin();
@@ -676,9 +690,10 @@ test("shared and supplemental meetings, faculty exceptions and reference renames
         for (const [index, key] of slots.entries()) {
             await client.editInput({ action: "add", ref: { kind: "slot", key }, fields: { days: index === 2 ? 12 : 1 << index, start: 540, duration: index === 2 ? 50 : 100 } });
         }
-        await client.editInputs(addSection(first,{...base,faculty:[teacher]},{slots}));
+        await client.editInputs(addSection(first,{...base,faculty:[teacher],allocations:[{faculty:teacher,credits:2.5}]},{slots}));
         await client.editInput({action:"add",ref:ref(second),fields:{...base,faculty:[teacher]}});
         await client.editInput(shareMeeting(second+".1",first+".1","Shared lecture"));
+        await client.editInput({action:"edit",ref:{kind:"section_meeting",key:second+".1"},fields:{slots:[slots[0]]}});
         await client.editInputs(addSection(third,{...base,faculty:[teacher]},{slots}));
         await client.editInput(concurrentTeaching(third+".1",first+".1",teacher,"Nominal booking"));
         for (const code of [first,second]) await client.editInputs(supplementalInstruction(code+".2",{slots}));
@@ -687,6 +702,15 @@ test("shared and supplemental meetings, faculty exceptions and reference renames
         ] } });
         expect(client.reviewDraft()?.status).toBe("accepted");
         await client.commit();
+        const viewer = await startClient(endpoint);
+        try {
+            const query = from("section", first).select("code").include("footnotes", "kind", "summary", "related");
+            expect(viewer.live.query(query).rows[0].footnotes.map(note => note.fields)).toContainEqual({
+                kind: "shared_meeting", summary: `Shares one meeting with ${second}.`,
+                related: [{kind:"section", key:second}],
+            });
+            expect(viewer.live.query(from("section", third).via("footnotes").count()).rows).toEqual([0]);
+        } finally { viewer.close(); }
         const review = client.reviewPlacement([
             { section: second + ".1", slot: slots[0] }, { section: third + ".1", slot: slots[0] },
             { section: first + ".2", slot: slots[1] }, { section: second + ".2", slot: slots[2] },
@@ -699,8 +723,19 @@ test("shared and supplemental meetings, faculty exceptions and reference renames
         expect(client.lints().some(l => l.kind === "preference.inactive" && l.subject.key === teacher)).toBe(true);
         expect(client.lints().some(l => l.kind === "section.faculty_overlap" && l.subject.key === third+".1")).toBe(true);
         expect(client.lints().some(l => l.kind === "section.contact_time" && l.subject.key.startsWith(course))).toBe(false);
+        const meetingId = client.inputs("section_meeting").find(row=>row.ref.key===first+".1")?.value.meeting_id;
+        const joinId = client.inputs("meeting").find(row=>row.ref.key===first+".1")?.value.join_id;
+        if (!meetingId || !joinId) throw Error("Missing stable meeting identities");
+        expect(meetingId).toMatch(/^[1-9][0-9]*$/);
+        expect(joinId).toMatch(/^[1-9][0-9]*$/);
+        const removeByJoin = `changes { before { assignment { section: "join-id:${joinId}" slot: "${slots[0]}" } } }`;
+        await commit("unplace stable join", removeByJoin);
+        await until(() => client.timetable().meetings.some(row => row.meeting.code === first+".1" && !row.placement));
         await client.editInput({ action: "rename", ref: ref(first), to: course + "-04B" });
         expect(client.readInput({kind:"section_meeting",key:second+".1"})?.value).toMatchObject({ meeting: course + "-04B.1" });
+        await commit("unplace stable join", removeByJoin);
+        await commit("place renamed join", `changes { after { assignment { section: "join-id:${joinId}" slot: "${slots[0]}" } } }`);
+        await until(() => client.timetable().meetings.some(row => row.meeting.code === course+"-04B.1" && row.placement?.slot.name === slots[0]));
         const root = client.summary().root;
         client.close();
         await stop();
@@ -708,16 +743,21 @@ test("shared and supplemental meetings, faculty exceptions and reference renames
         const restored = await connect(endpoint, { credentials });
         try {
             expect(restored.summary().root).toBe(root);
+            expect(restored.meetingSelector({meetingId})).toBe(course+"-04B.1");
+            expect(restored.meetingSelector({joinId})).toBe(course+"-04B.1");
+            expect(restored.meetingSelector({meetingId:"0"})).toBeUndefined();
+            expect(restored.readInput({kind:"section_meeting",key:course+"-04B.1"})?.value).toMatchObject({meeting_id:meetingId});
+            expect(restored.readInput({kind:"section_meeting",key:second+".1"})?.value).toMatchObject({slots:[slots[0]]});
+            expect(restored.readInput({kind:"meeting",key:course+"-04B.1"})?.value).toMatchObject({join_id:joinId});
+            expect(restored.readInput(ref(course+"-04B"))?.value).toMatchObject({allocations:[{faculty:teacher,credits:2.5}]});
             expect(restored.readInput({kind:"section_meeting",key:course + "-04B.2"})?.value).toMatchObject({
                 meeting: course + "-04B.2", attending_faculty: { names: [] },
                 counts_toward_contact: false, participates_in_curriculum: null,
             });
             expect(restored.readInput({kind:"meeting",key:third+".1"})?.value).toMatchObject({ overlaps: [{ other: course + "-04B.1" }] });
             expect(restored.readInput({ kind: "preferences", key: teacher })?.value).toMatchObject({ requests: [{ targets: [third, course + "-04B.1"] }] });
-            await restored.editInput({ action: "rename", ref: {kind:"meeting",key:course+"-04B.1"}, to:second+".1" });
-            expect(restored.readInput({kind:"section_meeting",key:course+"-04B.1"})?.value).toMatchObject({meeting:second+".1"});
-            expect(restored.readInput({kind:"meeting",key:third+".1"})?.value).toMatchObject({overlaps:[{other:second+".1"}]});
-            expect(restored.reviewPlacement([{section:course+"-04B.1",slot:null}]).edits[0].section).toBe(second+".1");
+            expect(restored.readInput({kind:"meeting",key:second+".1"})?.value).toMatchObject({slots});
+            expect(restored.reviewPlacement([{section:second+".1",slot:null}]).edits[0].section).toBe(course+"-04B.1");
             const grants = ["SectionDelivery", "SectionRoomOptions", "SectionTimeOptions", "SectionRoster", "SectionListings", "SupplementalInstruction", "Placement"].map(action => ({
                 kind: "issueGrant" as const, name: "test-" + action, grantee: teacher, action,
                 scope: { kind: "department" as const, department },
@@ -881,7 +921,7 @@ test("dynamic program authority follows selectors and separates roster from soft
                 {
                     action: "add" as const,
                     ref: { kind: "section" as const, key: code + "-01" },
-                    fields: { course: code, department, unscheduled: true },
+                    fields: { course: code, unscheduled: true },
                 },
             ]),
             { action: "add", ref: group, fields: { courses: ["SD 6100", "CS 6100"], priority: 4 } },
@@ -957,8 +997,112 @@ test("dynamic program authority follows selectors and separates roster from soft
         } finally {
             s.close();
         }
+        const a = "SD 6100-02", b = "CS 6100-02";
+        await admin.draft.stage([
+            ...addSection(a, {course: "SD 6100"}, {cross_listed: true, manager: department}),
+            {action: "add", ref: {kind:"section", key:b}, fields: {course: "CS 6100", workload_credits: 0}},
+            shareMeeting(b+".1", a+".1", "Cross-listing"),
+        ]);
+        await admin.draft.commit(admin.draft.review());
+        const teacher = {kind:"faculty", key:faculty} as const;
+        const member = {kind:"section", key:b} as const;
+        await admin.draft.stage([{action:"link", ref:member, via:"instructors", to:teacher}]);
+        const instructors = (code: string) => admin.draft.query(from("section",code).select("faculty")).rows[0].fields.faculty;
+        expect(instructors(a)).toEqual([faculty]);
+        expect(instructors(b)).toEqual([faculty]);
+        await admin.draft.commit(admin.draft.review());
+        await admin.draft.stage([{action:"unlink", ref:member, via:"instructors", to:teacher, scope:"section"}]);
+        expect(instructors(a)).toEqual([faculty]);
+        expect(instructors(b)).toEqual([]);
+        await admin.draft.commit(admin.draft.review());
+        const owners = from("section", "CS 6100-01").select("code").include("owner", "name");
+        expect(admin.live.query(owners).rows[0].owner[0].ref.key).toBe(department);
+        await admin.draft.stage([{ action: "edit", ref: { kind: "course", key: "CS 6100" }, fields: { department: "Graph Math" } }]);
+        expect(admin.draft.query(owners).rows[0].owner[0].ref.key).toBe("Graph Math");
+        await admin.draft.commit(admin.draft.review());
+        expect(admin.live.query(owners).rows[0].owner[0].ref.key).toBe("Graph Math");
+        const pair=["SD 6100-03.1","CS 6100-03.1"];
+        await admin.draft.stage([
+            {action:"add",ref:{kind:"slot",key:"graphTue"},fields:{days:2,start:575,duration:50}},
+            ...addSection("SD 6100-03",{course:"SD 6100"},{slots:["graphTue"]}),
+            ...addSection("CS 6100-03",{course:"CS 6100"},{slots:["graphTue"]}),
+        ]);
+        await admin.draft.commit(admin.draft.review());
+        if (admin.live.query(from("placement").count()).rows[0] === 0) {
+            admin.draft.stagePlacement(admin.draft.reviewPlacement([], true));
+            await admin.draft.commit(admin.draft.review());
+        }
+        const appointment = { kind: "issueGrant", name: "Graph appointment", grantee: faculty,
+            action: "AppointPreferenceEditor", scope: {kind: "department", department} } as const;
+        const independent = { ...appointment, name: "Graph independent", action: "FacultyPreferences" };
+        const scheduling = ["ManageMeetingJoin","SectionTimeOptions","SectionRoomOptions","HandoffMeeting","Placement"].map(action =>
+            ({...appointment, action, name:"Graph "+action}));
+        const secondSource = {...appointment, name:"Graph second appointment"};
+        await admin.policy.commit(await admin.policy.review([appointment,secondSource,independent,...scheduling,{kind:"protectedScorePrefix",count:10}]));
         const fresh = await startClient(endpoint, { credentials: { account: faculty, password: "example" } });
         try {
+            const satellite = {kind:"meeting",key:pair[1]} as const;
+            const canEdit = () => fresh.check([{action:"SectionTimeOptions",ref:satellite}])[0].allowed;
+            expect(canEdit()).toBe(false);
+            const meetingIds = pair.map(code => {
+                const id = fresh.live.query(from("section_meeting",code).select("meeting_id")).rows[0].fields.meeting_id;
+                if (!id) throw Error("Missing meeting ID");
+                return id;
+            });
+            await fresh.draft.joinMeetings(meetingIds,{manager:department,reason:"Shared lecture",crossListed:true});
+            const formation=fresh.draft.review();
+            expect(formation.decision?.status,JSON.stringify(formation.decision)).toBe("accepted");
+            await fresh.draft.commit(formation);
+            expect(canEdit()).toBe(true);
+            const identity=()=>fresh.live.query(from("meeting",pair[0]).select("join_id")).rows[0].fields.join_id;
+            const firstJoin=identity();
+            if (!firstJoin) throw Error("Missing join ID");
+            const joint = fresh.live.query(from("prepared_join",firstJoin).select("cross_listed").include("components","meeting_id"));
+            expect(joint.rows[0].fields.cross_listed).toBe(true);
+            expect(joint.rows[0].components.map(row=>row.fields.meeting_id).sort()).toEqual([...meetingIds].sort());
+            await fresh.draft.dissolveMeetingJoin(firstJoin);
+            expect(fresh.draft.review().decision?.status).toBe("protected-score");
+            fresh.draft.stagePlacement(fresh.draft.reviewPlacement([{section:pair[0],slot:"graphTue"}]));
+            const dissolution=fresh.draft.review();
+            expect(dissolution.decision?.status,JSON.stringify(dissolution.decision)).toBe("accepted");
+            await fresh.draft.commit(dissolution);
+            expect(identity()).toBeNull();
+            expect(canEdit()).toBe(false);
+            await fresh.draft.stage(joinMeetings(pair,{manager:department,reason:"Joint component"}));
+            await fresh.draft.commit(fresh.draft.review());
+            expect(identity()).not.toBe(firstJoin);
+            const physical = {kind:"meeting", key:a+".1"} as const;
+            const checkManager = () => fresh.check(["SectionTimeOptions","SectionRoomOptions","HandoffMeeting"].map(action=>({action,ref:physical}))).map(d=>d.allowed);
+            const placements = () => fresh.check([a,b].map(code=>({action:"Placement",ref:{kind:"assignment" as const,key:code+".1"}}))).map(d=>d.allowed);
+            const memberOptions = () => fresh.check(["SectionTimeOptions","SectionRoomOptions"].map(action=>({action,ref:{kind:"section_meeting" as const,key:b+".1"}}))).map(d=>d.allowed);
+            expect(memberOptions()).toEqual([true,true]);
+            expect(placements()).toEqual([true,true]);
+            expect(checkManager()).toEqual([true,true,true]);
+            await fresh.draft.stage([{action:"edit",ref:physical,fields:{manager:"Graph Math"}}]);
+            const handoff = fresh.draft.review();
+            expect(handoff.decision?.status).toBe("accepted");
+            await fresh.draft.commit(handoff);
+            expect(checkManager()).toEqual([false,false,false]);
+            expect(placements()).toEqual([false,false]);
+            expect(memberOptions()).toEqual([false,false]);
+            await until(()=>admin.live.query(from("meeting",physical.key).select("manager")).rows[0].fields.manager==="Graph Math");
+            await admin.draft.stage([{action:"edit",ref:physical,fields:{manager:department}}]);
+            const restoreManager=admin.draft.review();
+            expect(restoreManager.decision?.status).toBe("accepted");
+            await admin.draft.commit(restoreManager);
+            await until(()=>placements().every(Boolean));
+            const appoint = {kind:"departmentAccess", name:"graph-local", account:faculty, department,
+                enabled:true, access:"ownPreferences", source:appointment.name} as const;
+            await expect(fresh.policy.review([{...appoint,source:independent.name}])).rejects.toThrow();
+            await expect(fresh.policy.review([{...appoint,source:undefined}])).rejects.toThrow(/choose one appointment source/);
+            await expect(admin.policy.review([{...appoint,source:undefined,department:"Graph Math"}])).rejects.toThrow();
+            await fresh.policy.commit(await fresh.policy.review([appoint]));
+            await until(()=>admin.live.query(from("authorization").selectAll()).rows[0].fields.grants.some(g=>g.parent===appointment.name));
+            const loss = await admin.policy.review([{kind:"revokeGrant",name:appointment.name}]);
+            const child = loss.revocations.find(r=>r.removed.parent===appointment.name);
+            expect(child?.sources).toEqual([appointment.name]);
+            expect(child?.remaining.map(g=>g.name)).toEqual([independent.name]);
+            await admin.policy.commit(loss);
             expect(fresh.check([{ action: "SectionRoster", ref: section }])[0].allowed).toBe(false);
         } finally {
             fresh.close();
@@ -1109,4 +1253,37 @@ test("obsolete web release is rejected before bulk load",async()=>{
     },body:new Uint8Array(5)});
     const body = await response.text();
     expect((response.headers.get("grpc-message")??"")+body).toContain("Upgrade");
+});
+
+test("a contained pair offers complete destinations and moves atomically", async () => {
+    const admin = await startClient(endpoint, {credentials});
+    const pair = ["PAIR 1000-01.1","PAIR 1000-02.1"];
+    const fields = {course:"PAIR 1000"};
+    const room = "Pair Lab";
+    try {
+        await admin.draft.stage([
+            {action:"add",ref:{kind:"department",key:"Pair Dept"},fields:{}},
+            {action:"add",ref:{kind:"course",key:fields.course},fields:{department:"Pair Dept",title:"Joint labs"}},
+            {action:"add",ref:{kind:"room",key:room},fields:{capacity:35}},
+            {action:"add",ref:{kind:"slot",key:"pairMW"},fields:{days:5,start:600,duration:100}},
+            {action:"add",ref:{kind:"slot",key:"pairM"},fields:{days:1,start:600,duration:50}},
+            {action:"add",ref:{kind:"slot",key:"pairW"},fields:{days:4,start:600,duration:50}},
+            ...addSection("PAIR 1000-01",fields,{rooms:[room],requires_room:true,slots:["pairMW"]}),
+            ...addSection("PAIR 1000-02",fields,{rooms:[room],requires_room:true,slots:["pairM","pairW"]}),
+        ]);
+        await admin.draft.commit(admin.draft.review());
+        await admin.draft.stage(joinMeetings(pair,{relation:"contains",reason:"Joint introduction"}));
+        await admin.draft.commit(admin.draft.review());
+        const choices=admin.draft.destinations(pair[0]);
+        expect(choices.map(d=>d.paired)).toEqual([[pair[1],"pairM"],[pair[1],"pairW"]]);
+        expect(admin.draft.reviewPlacement([{section:pair[0],slot:"pairMW",room}]).decision.status).toBe("invalid");
+        const place=admin.draft.reviewMove(choices[1]);
+        expect(place.edits).toEqual([{section:pair[0],slot:"pairMW",room},{section:pair[1],slot:"pairW",room}]);
+        admin.draft.stagePlacement(place);
+        await admin.draft.commit(admin.draft.review());
+        const remove=admin.draft.reviewMove({section:pair[1],slot:null});
+        expect(remove.edits.map(edit=>edit.section).sort()).toEqual(pair);
+        admin.draft.stagePlacement(remove);
+        await admin.draft.commit(admin.draft.review());
+    } finally {admin.close();}
 });

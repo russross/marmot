@@ -11556,6 +11556,9 @@
   ],
   "anti_conflict": [
     {
+      "department": "Computing",
+      "program": "Computer Science",
+      "name": "CS 1030 and CS 1400 overlap",
       "section": "CS 1030-01",
       "priority": 5,
       "courses": [

@@ -21,11 +21,6 @@ pub(super) fn digest(records: &Records, prepared: &Published, moved: &BTreeSet<&
     };
     for value in values.values() {
         match value {
-            Value::Section(s) => {
-                if let Some(primary) = &s.primary_section {
-                    connect(s.code.as_str(), primary.as_str());
-                }
-            }
             Value::SectionMeeting(link) => {
                 connect(link.code.as_str(), split_key(&link.code)?.0);
                 connect(link.code.as_str(), link.meeting.as_str());
@@ -83,9 +78,13 @@ pub(super) fn digest(records: &Records, prepared: &Published, moved: &BTreeSet<&
         for kind in ["section", "section_meeting", "meeting"] {
             keys.insert(format!("{kind}/{code}").into_bytes());
         }
-        if let Some(Value::Meeting(m)) = values.get(format!("meeting/{code}").as_bytes()) {
-            for (kind, entries) in
-                [("room", &m.rooms), ("slot", &m.slots), ("room_tag", &m.room_tags), ("slot_tag", &m.slot_tags)]
+        for prefix in ["meeting", "section_meeting"] {
+            let (rooms, slots, room_tags, slot_tags) = match values.get(format!("{prefix}/{code}").as_bytes()) {
+                Some(Value::Meeting(m)) => (&m.rooms, &m.slots, &m.room_tags, &m.slot_tags),
+                Some(Value::SectionMeeting(m)) => (&m.rooms, &m.slots, &m.room_tags, &m.slot_tags),
+                _ => continue,
+            };
+            for (kind, entries) in [("room", rooms), ("slot", slots), ("room_tag", room_tags), ("slot_tag", slot_tags)]
             {
                 keys.extend(entries.iter().map(|name| format!("{kind}/{name}").into_bytes()));
             }

@@ -6,7 +6,8 @@ use crate::wire::record::Value;
 use crate::wire::{AntiConflict, ConflictGroup, StudentGroup, StudentRequirement};
 use sqlite::{Connection, State, Statement};
 
-pub(super) const SCHEMA: &str = "
+pub(super) const SCHEMA: &str = concat!(
+    "
 CREATE TABLE IF NOT EXISTS conflict_group (
     department TEXT NOT NULL REFERENCES department(name) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
     program TEXT NOT NULL REFERENCES program(name) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
@@ -53,21 +54,9 @@ CREATE TABLE IF NOT EXISTS student_choice (
     PRIMARY KEY(department, program, name, position, course),
     FOREIGN KEY(department, program, name) REFERENCES student_group ON UPDATE CASCADE ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS anti_conflict (
-    section TEXT PRIMARY KEY REFERENCES meeting_selector(code) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
-    priority INTEGER NOT NULL CHECK(priority BETWEEN 0 AND 9)
-) STRICT, WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS anti_conflict_course (
-    section TEXT NOT NULL REFERENCES anti_conflict(section) ON UPDATE CASCADE ON DELETE CASCADE,
-    target TEXT NOT NULL REFERENCES course(code) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
-    PRIMARY KEY(section, target)
-) STRICT, WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS anti_conflict_section (
-    section TEXT NOT NULL REFERENCES anti_conflict(section) ON UPDATE CASCADE ON DELETE CASCADE,
-    target TEXT NOT NULL REFERENCES meeting_selector(code) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED,
-    PRIMARY KEY(section, target)
-) STRICT, WITHOUT ROWID;
-";
+",
+    include_str!("anti-conflicts.sql")
+);
 
 const GROUP_TABLES: [&str; 3] = ["conflict_group_course", "conflict_group_section", "conflict_group_include"];
 const ANTI_TABLES: [&str; 2] = ["anti_conflict_course", "anti_conflict_section"];
@@ -150,17 +139,29 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
         insert_record(records, record_key(&value).unwrap().into_bytes(), value)?;
     }
 
-    let mut rules = db.prepare("SELECT section, priority FROM anti_conflict")?;
+    let mut rules = db.prepare(
+        "SELECT section, priority,department,program,name FROM anti_conflict ORDER BY department,program,name",
+    )?;
     let mut members = ANTI_TABLES
-        .map(|table| db.prepare(format!("SELECT target FROM {table} WHERE section = ?1 ORDER BY target")))
+        .map(|table| {
+            db.prepare(format!(
+                "SELECT target FROM {table} WHERE department=?1 AND program=?2 AND name=?3 ORDER BY target"
+            ))
+        })
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
     while rules.next()? == State::Row {
-        let mut rule =
-            AntiConflict { section: rules.read(0)?, priority: rules.read::<i64, _>(1)? as u32, ..Default::default() };
+        let mut rule = AntiConflict {
+            department: rules.read(2)?,
+            program: rules.read(3)?,
+            name: rules.read(4)?,
+            section: rules.read(0)?,
+            priority: rules.read::<i64, _>(1)? as u32,
+            ..Default::default()
+        };
         for (statement, targets) in members.iter_mut().zip([&mut rule.courses, &mut rule.sections]) {
             statement.reset()?;
-            statement.bind((1, rule.section.as_str()))?;
+            bind_group(statement, [&rule.department, &rule.program, &rule.name])?;
             while statement.next()? == State::Row {
                 targets.push(statement.read(0)?);
             }
@@ -173,14 +174,10 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
 
 pub(super) fn delete(db: &Connection, key: &[u8]) -> Result<(), CommitError> {
     let key = std::str::from_utf8(key).map_err(|_| invalid("invalid curriculum key"))?;
-    if let Some(section) = key.strip_prefix("anti_conflict/") {
-        let mut statement = db.prepare("DELETE FROM anti_conflict WHERE section = ?1")?;
-        statement.bind((1, section))?;
-        statement.next()?;
-    } else {
+    {
         let (table, identity) = key
             .split_once('/')
-            .filter(|(table, _)| matches!(*table, "student_group" | "conflict_group"))
+            .filter(|(table, _)| matches!(*table, "student_group" | "conflict_group" | "anti_conflict"))
             .ok_or_else(|| invalid("invalid curriculum key"))?;
         let mut parts = identity.split('\0');
         let (Some(department), Some(program), Some(name), None) =
@@ -259,22 +256,24 @@ fn save_group(db: &Connection, group: ConflictGroup) -> Result<(), CommitError> 
 }
 
 fn save_anti_conflict(db: &Connection, rule: AntiConflict) -> Result<(), CommitError> {
+    let key = [rule.department.as_str(), rule.program.as_str(), rule.name.as_str()];
     let mut statement = db.prepare(
-        "INSERT INTO anti_conflict VALUES (?1, ?2)
-         ON CONFLICT(section) DO UPDATE SET priority = excluded.priority",
+        "INSERT INTO anti_conflict VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(department,program,name) DO UPDATE SET section=excluded.section,priority=excluded.priority",
     )?;
-    statement.bind((1, rule.section.as_str()))?;
-    statement.bind((2, i64::from(rule.priority)))?;
+    bind_group(&mut statement, key)?;
+    statement.bind((4, rule.section.as_str()))?;
+    statement.bind((5, i64::from(rule.priority)))?;
     statement.next()?;
     for (table, targets) in ANTI_TABLES.into_iter().zip([rule.courses, rule.sections]) {
-        let mut delete = db.prepare(format!("DELETE FROM {table} WHERE section = ?1"))?;
-        delete.bind((1, rule.section.as_str()))?;
+        let mut delete = db.prepare(format!("DELETE FROM {table} WHERE department=?1 AND program=?2 AND name=?3"))?;
+        bind_group(&mut delete, key)?;
         delete.next()?;
-        let mut insert = db.prepare(format!("INSERT INTO {table} VALUES (?1, ?2)"))?;
+        let mut insert = db.prepare(format!("INSERT INTO {table} VALUES (?1, ?2, ?3, ?4)"))?;
         for target in targets {
             insert.reset()?;
-            insert.bind((1, rule.section.as_str()))?;
-            insert.bind((2, target.as_str()))?;
+            bind_group(&mut insert, key)?;
+            insert.bind((4, target.as_str()))?;
             insert.next()?;
         }
     }
@@ -300,8 +299,8 @@ mod tests {
             "INSERT INTO department VALUES ('Computing');
              INSERT INTO program VALUES ('CS', 'Computing');
              INSERT INTO course (code, department, title) VALUES ('CS 1000', 'Computing', 'Intro');
-             INSERT INTO section (code, department, course, unscheduled)
-                 VALUES ('CS 1000-01', 'Computing', 'CS 1000', 0);
+             INSERT INTO section (code, course, unscheduled)
+                 VALUES ('CS 1000-01', 'CS 1000', 0);
              BEGIN",
         )
         .unwrap();
@@ -320,6 +319,9 @@ mod tests {
             ..group("All")
         };
         let mut anti = AntiConflict {
+            department: "Computing".into(),
+            program: "CS".into(),
+            name: "Match".into(),
             section: "CS 1000-01".into(),
             priority: 2,
             courses: vec!["CS 1000".into()],
@@ -342,6 +344,8 @@ mod tests {
         parent.program = "BS CS".into();
         parent.courses = vec!["CS 1010".into()];
         parent.sections = vec!["CS 1010-01".into()];
+        anti.department = parent.department.clone();
+        anti.program = parent.program.clone();
         anti.section = "CS 1010-01".into();
         anti.courses = vec!["CS 1010".into()];
         let mut records = Records::new();

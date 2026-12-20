@@ -2,11 +2,12 @@ use super::{CommitError, Records, canonical, decode, prepare};
 use crate::input::SectionBlock;
 use crate::prepared_input::SolverSnapshot;
 use crate::solve_metadata::{assignment_hash, objective_hash};
+use crate::solver::{move_section, revert_move, speculative_move_section};
 use crate::wire::record::Value;
 use crate::wire::{
     AntiConflict, Assignment, AvailabilityWindow, Course, Department, Faculty, FacultyAvailability, FacultyRoster,
-    Meeting, Placement, Record, Room, RoomException, Section, SectionMeeting, Slot, SlotTag, SolveMetadata, Term,
-    WorkloadRelease,
+    Meeting, Placement, Program, Record, Room, RoomException, Section, SectionMeeting, Slot, SlotTag, SolveMetadata,
+    Term, WorkloadRelease,
 };
 use prost::Message;
 use std::collections::BTreeSet;
@@ -21,6 +22,7 @@ fn term() -> Records {
     for value in [
         Value::Term(Term { name: "Fall".into(), ..Default::default() }),
         Value::Department(Department { name: "CS".into() }),
+        Value::Program(Program { name: "BS".into(), department: "CS".into() }),
         Value::Course(Course { code: "CS 1000".into(), department: "CS".into(), ..Default::default() }),
         Value::Slot(Slot { name: "MW".into(), days: 5, start: 540, duration: 50 }),
         Value::Slot(Slot { name: "TR".into(), days: 10, start: 540, duration: 50 }),
@@ -31,7 +33,7 @@ fn term() -> Records {
 }
 
 fn section(code: &str) -> Section {
-    Section { code: code.into(), department: "CS".into(), course: "CS 1000".into(), ..Default::default() }
+    Section { code: code.into(), course: "CS 1000".into(), ..Default::default() }
 }
 
 fn add_meeting(records: &mut Records, meeting: Meeting, attending_faculty: Option<FacultyRoster>) {
@@ -126,12 +128,50 @@ fn availability_uses_every_attendee_and_day_but_explicit_and_namesake_slots_bypa
 }
 
 #[test]
+fn named_rules_with_the_same_source_and_priority_remain_independent() {
+    let mut records = placed();
+    for target in ["B", "C"] {
+        put(
+            &mut records,
+            Value::AntiConflict(AntiConflict {
+                department: "CS".into(),
+                program: "BS".into(),
+                name: format!("A with {target}"),
+                section: "A".into(),
+                sections: vec![target.into()],
+                ..Default::default()
+            }),
+        );
+    }
+    let published = prepare(&records, &BTreeSet::new()).unwrap();
+    let snapshot = SolverSnapshot::decode(published.snapshot().clone()).unwrap();
+    // A matches B, but that cannot satisfy the independent requirement to match C.
+    assert_eq!(snapshot.invalid_assignments, BTreeSet::from(["A.1".into()]));
+    assert_eq!(
+        published
+            .snapshot()
+            .leaves
+            .iter()
+            .filter(|leaf| matches!(decode(&leaf.value), Ok(Value::AntiConflict(_))))
+            .count(),
+        4
+    );
+}
+
+#[test]
 fn removing_a_matching_target_rechecks_earlier_sources_and_keeps_raw_assignments() {
     let mut records = placed();
     for (source, targets) in [("A", vec!["B".into(), "C".into()]), ("B", vec!["C".into()])] {
         put(
             &mut records,
-            Value::AntiConflict(AntiConflict { section: source.into(), sections: targets, ..Default::default() }),
+            Value::AntiConflict(AntiConflict {
+                department: "CS".into(),
+                program: "BS".into(),
+                name: source.into(),
+                section: source.into(),
+                sections: targets,
+                ..Default::default()
+            }),
         );
     }
     let published = prepare(&records, &BTreeSet::new()).unwrap();
@@ -330,6 +370,9 @@ fn matching_filters_memberships_before_deduplicating_shared_meetings() {
         put(
             &mut records,
             Value::AntiConflict(AntiConflict {
+                department: "CS".into(),
+                program: "BS".into(),
+                name: "A".into(),
                 section: "A.1".into(),
                 sections: targets.iter().map(|s| s.to_string()).collect(),
                 ..Default::default()
@@ -378,4 +421,150 @@ fn reported_locations_do_not_displace_reservations_in_either_order() {
         put(&mut records, Value::Assignment(Assignment { section: display.into(), slot: "MW".into(), room: None }));
         assert!(prepare(&records, &BTreeSet::from([display])).is_err());
     }
+}
+
+#[test]
+fn joined_requirements_intersect_patterns_and_force_absence_when_disjoint() {
+    let mut records = term();
+    for code in ["A", "B"] {
+        put(&mut records, Value::Section(section(code)));
+    }
+    for name in ["Lab", "Hall"] {
+        put(&mut records, Value::Room(Room { name: name.into(), ..Default::default() }));
+    }
+    put(&mut records, Value::Slot(Slot { name: "Other MW".into(), days: 5, start: 540, duration: 50 }));
+    add_meeting(
+        &mut records,
+        Meeting {
+            code: "A.1".into(),
+            rooms: vec!["Lab".into(), "Hall".into()],
+            slots: vec!["MW".into(), "TR".into()],
+            ..Default::default()
+        },
+        None,
+    );
+    let link = |code: &str, room: &str, slot: &str| {
+        Value::SectionMeeting(SectionMeeting {
+            code: code.into(),
+            meeting: "A.1".into(),
+            rooms: vec![room.into()],
+            slots: vec![slot.into()],
+            reason: "Joint lecture".into(),
+            ..Default::default()
+        })
+    };
+    put(
+        &mut records,
+        Value::Meeting(Meeting {
+            code: "B.1".into(),
+            rooms: vec!["Lab".into()],
+            slots: vec!["Other MW".into()],
+            ..Default::default()
+        }),
+    );
+    put(
+        &mut records,
+        Value::SectionMeeting(SectionMeeting {
+            code: "B.1".into(),
+            meeting: "A.1".into(),
+            reason: "Joint lecture".into(),
+            ..Default::default()
+        }),
+    );
+    let published = prepare(&records, &BTreeSet::new()).unwrap();
+    let source = SolverSnapshot::decode(published.snapshot().clone()).unwrap();
+    assert_eq!(source.input.sections.len(), 1);
+    let meeting = &source.input.sections[0];
+    assert_eq!(meeting.time_slots.len(), 1);
+    assert_eq!(meeting.rooms.len(), 1);
+    assert!(published.snapshot().leaves.iter().any(
+        |leaf| matches!(decode(&leaf.value).unwrap(), Value::PreparedMeeting(m) if m.slots==["MW"] && m.rooms==["Lab"])
+    ));
+    put(&mut records, link("B.1", "Lab", "Other MW"));
+    put(&mut records, link("A.1", "Hall", "TR"));
+    let published = prepare(&records, &BTreeSet::new()).unwrap();
+    for code in ["empty_time_domain", "empty_room_domain"] {
+        assert!(published.snapshot().leaves.iter().any(
+            |leaf| matches!(decode(&leaf.value).unwrap(), Value::Diagnostic(d) if d.code==code && d.section=="A.1" && d.detail.contains("A, B"))
+        ));
+    }
+    let source = SolverSnapshot::decode(published.snapshot().clone()).unwrap();
+    assert!(source.input.sections[0].time_slots.is_empty());
+}
+
+#[test]
+fn containment_projects_distinct_intervals_and_atomic_placements() {
+    let mut records = term();
+    put(&mut records, Value::Placement(Placement {}));
+    for name in ["Lab", "Hall"] {
+        put(&mut records, Value::Room(Room { name: name.into(), ..Default::default() }));
+    }
+    for name in ["Shared", "Early"] {
+        put(&mut records, Value::Faculty(Faculty { name: name.into(), department: "CS".into(), ..Default::default() }));
+    }
+    for (name, days, start, duration) in [("M", 1, 540, 30), ("T", 2, 540, 30), ("late", 1, 575, 15)] {
+        put(&mut records, Value::Slot(Slot { name: name.into(), days, start, duration }));
+    }
+    for (code, people, times, rooms) in [
+        ("A", vec!["Shared", "Early"], vec!["M", "T", "late"], vec!["Lab", "Hall"]),
+        ("B", vec!["Shared"], vec!["MW", "TR"], vec!["Lab"]),
+        ("C", vec!["Early"], vec!["late"], vec!["Hall", "Lab"]),
+    ] {
+        let mut s = section(code);
+        s.faculty = people.into_iter().map(String::from).collect();
+        put(&mut records, Value::Section(s));
+        add_meeting(
+            &mut records,
+            Meeting {
+                code: format!("{code}.1"),
+                slots: times.into_iter().map(String::from).collect(),
+                rooms: rooms.into_iter().map(String::from).collect(),
+                requires_room: true,
+                ..Default::default()
+            },
+            None,
+        );
+    }
+    put(
+        &mut records,
+        Value::SectionMeeting(SectionMeeting {
+            code: "A.1".into(),
+            meeting: "B.1".into(),
+            contained: true,
+            reason: "Joint introduction".into(),
+            ..Default::default()
+        }),
+    );
+    let published = prepare(&records, &BTreeSet::new()).unwrap();
+    let source = SolverSnapshot::decode(published.snapshot().clone()).unwrap();
+    let input = &source.input;
+    assert_eq!(input.choices(0).count(), 2);
+    assert_eq!(input.sections[0].rooms.len(), 1);
+    assert_eq!(input.faculty.iter().find(|f| f.name == "Shared").unwrap().sections, [1]);
+    assert_eq!(source.schedule().unwrap().score.unplaced(), 2);
+    let place = |code: &str, slot: &str, room: &str| {
+        Value::Assignment(Assignment { section: code.into(), slot: slot.into(), room: Some(room.into()) })
+    };
+    put(&mut records, place("A.1", "M", "Lab"));
+    assert!(prepare(&records, &BTreeSet::from(["A.1"])).is_err());
+    put(&mut records, place("B.1", "TR", "Lab"));
+    assert!(prepare(&records, &BTreeSet::from(["B.1"])).is_err());
+    put(&mut records, place("B.1", "MW", "Lab"));
+    put(&mut records, place("C.1", "late", "Hall"));
+    let published = prepare(&records, &BTreeSet::from(["A.1", "B.1", "C.1"])).unwrap();
+    let source = SolverSnapshot::decode(published.snapshot().clone()).unwrap();
+    let input = &source.input;
+    let mut schedule = source.schedule().unwrap();
+    assert_eq!(schedule.score.unplaced(), 0);
+    let time = schedule.placements[2].time_slot.unwrap();
+    let room = schedule.placements[1].room;
+    let delta = speculative_move_section(input, &mut schedule, 2, time, &room);
+    let before = schedule.score;
+    let log = move_section(input, &mut schedule, 2, time, &room);
+    assert_eq!(schedule.score.unplaced(), 1);
+    assert!(!schedule.is_placed(0) && !schedule.is_placed(1));
+    assert_eq!(schedule.score.levels, (before + delta).levels);
+    revert_move(input, &mut schedule, &log);
+    assert_eq!(schedule.score.levels, before.levels);
+    assert!(schedule.is_placed(0) && schedule.is_placed(1));
 }

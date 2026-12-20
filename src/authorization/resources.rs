@@ -22,14 +22,17 @@ pub fn record_key(value: &Value) -> Option<String> {
         Value::Meeting(value) => ("meeting", &value.code),
         Value::SectionMeeting(value) => ("section_meeting", &value.code),
         Value::Assignment(value) => ("assignment", &value.section),
-        Value::AntiConflict(value) => ("anti_conflict", &value.section),
+        Value::AntiConflict(value) => {
+            return Some(format!("anti_conflict/{}\0{}\0{}", value.department, value.program, value.name));
+        }
         Value::StudentGroup(value) => {
             return Some(format!("student_group/{}\0{}\0{}", value.department, value.program, value.name));
         }
         Value::ConflictGroup(value) => {
             return Some(format!("conflict_group/{}\0{}\0{}", value.department, value.program, value.name));
         }
-        Value::PreparedMeeting(_)
+        Value::PreparedJoin(_)
+        | Value::PreparedMeeting(_)
         | Value::SectionConflict(_)
         | Value::Diagnostic(_)
         | Value::PlacementScore(_)
@@ -45,6 +48,7 @@ pub fn record_key(value: &Value) -> Option<String> {
 pub struct RecordResource {
     pub key: String,
     pub department: Option<String>,
+    pub manager: Option<String>,
     pub faculty_owner: Option<String>,
     pub instructors: Vec<String>,
 }
@@ -55,6 +59,7 @@ impl RecordResource {
             key: &self.key,
             term,
             department: self.department.as_deref(),
+            manager: self.manager.as_deref(),
             faculty_owner: self.faculty_owner.as_deref(),
             instructors: &self.instructors,
             ..Default::default()
@@ -80,7 +85,7 @@ pub fn record_resource(value: &Value, lookup: impl Fn(&str) -> Option<Value>) ->
         Value::ConflictGroup(value) => Some(value.department.clone()),
         Value::Section(value) => {
             instructors = value.faculty.clone();
-            Some(value.department.clone())
+            Some(course_department(&value.course, &lookup)?)
         }
         Value::Availability(value) => {
             faculty_owner = Some(value.faculty.clone());
@@ -99,17 +104,33 @@ pub fn record_resource(value: &Value, lookup: impl Fn(&str) -> Option<Value>) ->
             let (owner, _) = split_key(code).map_err(|_| "invalid meeting key")?;
             let section = section_reference(owner, false, &lookup)?;
             instructors = section.faculty;
-            Some(section.department)
+            Some(course_department(&section.course, &lookup)?)
         }
         Value::Assignment(value) => {
             let section = section_reference(&value.section, true, &lookup)?;
             instructors = section.faculty;
-            Some(section.department)
+            Some(course_department(&section.course, &lookup)?)
         }
-        Value::AntiConflict(value) => Some(section_reference(&value.section, false, &lookup)?.department),
+        Value::AntiConflict(value) => Some(value.department.clone()),
         _ => None,
     };
-    Ok(RecordResource { key, department, faculty_owner, instructors })
+    let manager = match value {
+        Value::Meeting(m) => manager_for(&m.code, &lookup).or_else(|| m.manager.clone()),
+        Value::SectionMeeting(m) => manager_for(&m.code, &lookup),
+        Value::Assignment(a) => manager_for(&a.section, &lookup),
+        _ => None,
+    };
+    Ok(RecordResource { key, department, manager, faculty_owner, instructors })
+}
+
+fn manager_for(code: &str, lookup: &impl Fn(&str) -> Option<Value>) -> Option<String> {
+    let Some(Value::SectionMeeting(member)) = lookup(&format!("section_meeting/{code}")) else {
+        return None;
+    };
+    match lookup(&format!("meeting/{}", member.meeting)) {
+        Some(Value::Meeting(m)) => m.manager,
+        _ => None,
+    }
 }
 
 /// Resolve a policy target from a verified scheduling graph.
@@ -140,7 +161,8 @@ pub fn scope_resource(scope: &GrantScope, lookup: impl Fn(&str) -> Option<Value>
                 let section = section_reference(code, true, &lookup)?;
                 return Ok(RecordResource {
                     key: key.clone(),
-                    department: Some(section.department),
+                    department: Some(course_department(&section.course, &lookup)?),
+                    manager: manager_for(code, &lookup),
                     instructors: section.faculty,
                     ..Default::default()
                 });
@@ -148,15 +170,7 @@ pub fn scope_resource(scope: &GrantScope, lookup: impl Fn(&str) -> Option<Value>
             if let Some(value) = lookup(key) {
                 return record_resource(&value, lookup);
             }
-            if let Some(name) =
-                key.strip_prefix("anti_conflict/").and_then(|s| split_key(s).ok().map(|(owner, _)| owner))
-                && let Some(value) = lookup(&format!("section/{name}"))
-            {
-                return Ok(RecordResource { key: key.clone(), ..record_resource(&value, lookup)? });
-            }
-            for (prefix, owner) in
-                [("preferences/", "faculty/"), ("availability/", "faculty/"), ("anti_conflict/", "section/")]
-            {
+            for (prefix, owner) in [("preferences/", "faculty/"), ("availability/", "faculty/")] {
                 if let Some(name) = key.strip_prefix(prefix)
                     && let Some(value) = lookup(&format!("{owner}{name}"))
                 {
@@ -169,6 +183,12 @@ pub fn scope_resource(scope: &GrantScope, lookup: impl Fn(&str) -> Option<Value>
     }
 }
 
+fn course_department(code: &str, lookup: &impl Fn(&str) -> Option<Value>) -> Result<String, String> {
+    match lookup(&format!("course/{code}")) {
+        Some(Value::Course(c)) => Ok(c.department),
+        _ => Err(format!("unknown course {code}")),
+    }
+}
 fn faculty_department(name: &str, lookup: &impl Fn(&str) -> Option<Value>) -> Result<String, String> {
     match lookup(&format!("faculty/{name}")) {
         Some(Value::Faculty(faculty)) => Ok(faculty.department),
@@ -192,11 +212,7 @@ fn section_reference(
         code
     };
     match lookup(&format!("section/{code}")) {
-        Some(Value::Section(section))
-            if !require_activity || (section.primary_section.is_none() && !section.unscheduled) =>
-        {
-            Ok(section)
-        }
+        Some(Value::Section(section)) if !require_activity || !section.unscheduled => Ok(section),
         Some(Value::Section(_)) => Err(format!("section {code} does not own an activity")),
         _ => Err(format!("missing section {code}")),
     }
@@ -235,14 +251,15 @@ pub fn authorize_record_change(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Assignment, Faculty, FacultyPreferenceList, FacultyRoster, Section, SectionMeeting};
+    use crate::wire::{Assignment, Course, Faculty, FacultyPreferenceList, FacultyRoster, Section, SectionMeeting};
 
     #[test]
     fn additional_meeting_placement_authority_uses_the_listing_roster() {
         let lookup = |key: &str| match key {
+            "course/CS 1000" => Some(Value::Course(Course { department: "Computing".into(), ..Default::default() })),
             "section/CS 1000-01" => Some(Value::Section(Section {
                 code: "CS 1000-01".into(),
-                department: "Computing".into(),
+                course: "CS 1000".into(),
                 faculty: vec!["Ada".into()],
                 ..Default::default()
             })),
@@ -292,8 +309,8 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(!proposals(&Authorization::new([], [math]).unwrap()));
-        assert!(proposals(&Authorization::new([], [math, computing]).unwrap()));
+        assert!(!proposals(&Authorization::new([math]).unwrap()));
+        assert!(proposals(&Authorization::new([math, computing]).unwrap()));
     }
 
     #[test]
@@ -320,10 +337,13 @@ mod tests {
                     meeting: "CS 1010-01.1".into(),
                     ..Default::default()
                 })),
+                "course/CS 1010" => {
+                    Some(Value::Course(Course { department: "Computing".into(), ..Default::default() }))
+                }
                 "section/CS 1010-01" => Some(Value::Section(Section {
-                    department: "Computing".into(),
+                    course: "CS 1010".into(),
                     faculty: vec!["Alice".into()],
-                    primary_section: alias.clone(),
+                    unscheduled: alias.is_some(),
                     ..Default::default()
                 })),
                 _ => None,

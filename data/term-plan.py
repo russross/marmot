@@ -480,7 +480,7 @@ def plan() -> dict[str, Any]:
                 if code == primary:
                     continue
                 aliases[code] = primary
-                inputs[code].update(primary_section=primary, rooms=[], slots=[], slot_tags=[],
+                inputs[code].update(rooms=[], slots=[], slot_tags=[],
                                     faculty=[], requires_room=False, unscheduled=True)
                 assignments.pop(code, None)
     if remaining_primaries:
@@ -541,6 +541,8 @@ def plan() -> dict[str, Any]:
             issues["anti-conflict sections absent"].append(f"{rule['section']}: {', '.join(sorted(missing))}")
         rule["sections"] = [code for code in rule["sections"] if code in inputs]
         if rule["sections"] or rule["courses"]:
+            if not all(rule.get(field) for field in ("department", "program", "name")):
+                raise ValueError(f"Review program and name for anti-conflict {rule['section']}")
             anti_conflicts.append(rule)
     records["anti_conflict"] = anti_conflicts
     for preferences in records["preferences"]:
@@ -603,13 +605,18 @@ def plan() -> dict[str, Any]:
     meetings: list[dict[str, Any]] = []
     memberships: list[dict[str, Any]] = []
     patterns_report: list[dict[str, Any]] = []
+    for alias, primary in aliases.items():
+        inputs[alias].update(faculty=list(inputs[primary]["faculty"]), workload_credits=0, unscheduled=False)
     for code, row in inputs.items():
         if not row["meeting_of"]:
             listings.append({key: row[key] for key in (
-                "code", "department", "course", "faculty", "unscheduled", "primary_section", "credit_hours",
+                "code", "course", "faculty", "unscheduled", "credit_hours",
                 "workload_credits", "enrollment_term", "historical_enrollment", "seats_capacity", "waitlist_capacity", "campus", "contact_hours",
                 "schedule_type", "delivery_method", "enrollment_classification") if key in row})
         if row["unscheduled"]:
+            continue
+        if code in aliases:
+            memberships.append(dict(code=numbered(code), meeting=numbered(aliases[code]), reason="Cross-listing"))
             continue
         owner = row.get("shared_from", code)
         link: dict[str, Any] = dict(code=numbered(code), meeting=numbered(owner))
@@ -628,6 +635,9 @@ def plan() -> dict[str, Any]:
             continue
         physical = {key: row[key] for key in ("rooms", "slots", "slot_tags", "requires_room")}
         physical["code"] = numbered(code)
+        physical["cross_listed"] = code in aliases.values()
+        if len({inputs[listing]["department"] for listing in participants[code]}) > 1:
+            physical["manager"] = inputs[listing_for(code)]["department"]
         if row["meeting_of"]:
             physical.update(contact_hours=row.get("contact_hours"), schedule_type=row.get("schedule_type"))
         if len(participants[owner]) > 1:
@@ -641,6 +651,14 @@ def plan() -> dict[str, Any]:
                                    for name in sorted({e["faculty"] for e in row["overlaps"]})]
         meetings.append(physical)
         patterns_report.append(dict(observations[code], section=numbered(code), tags=row["slot_tags"]))
+
+    options = {meeting["code"]: meeting for meeting in meetings}
+    for member in memberships:
+        if member["code"] == member["meeting"]:
+            continue
+        source = options[member["meeting"]]
+        local = {key: source[key] for key in ("rooms", "slots", "slot_tags", "room_tags", "requires_room", "contact_hours", "schedule_type") if key in source}
+        meetings.append(dict(local, code=member["code"]))
 
     records.update(course=list(catalog.values()), faculty=list(faculty.values()), slot=list(slots.values()),
                    slot_tag=list(tags.values()), section=listings, meeting=meetings, section_meeting=memberships)

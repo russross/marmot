@@ -14,7 +14,7 @@ pub(crate) mod calendar;
 pub(crate) mod catalog;
 mod curriculum;
 pub(crate) mod facilities;
-mod meetings;
+pub(crate) mod meetings;
 mod migrations;
 pub(crate) mod organization;
 mod placement;
@@ -72,6 +72,7 @@ impl Store {
             db.execute(policies::VERSION_SCHEMA)?;
             policies::validate_schema(db)?;
             db.execute(policies::SCHEMA)?;
+            db.execute(policies::CUSTOM_POLICY_SCHEMA)?;
             db.execute(include_str!("store/migrations/003-dependent.sql"))?;
             Ok(())
         })?;
@@ -272,6 +273,8 @@ impl Store {
             }
             curriculum::save(&db, value)?;
         }
+        meetings::sync_join_members(&db, &base, &state)?;
+        placement::sync_targets(&db, &base, &state)?;
         let root = published.root().hash;
         let mut statement = db.prepare("UPDATE receipts SET root = ?2 WHERE operation = ?1")?;
         statement.bind((1, operation))?;

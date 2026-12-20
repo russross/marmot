@@ -1,6 +1,6 @@
 //! Decode natural-key snapshots into the shared scoring and solver representation.
 use crate::input::{
-    Days, Duration, Faculty, Input, Meeting, Room, RoomWithOptionalPriority, Time, TimeSlot,
+    Days, Duration, Faculty, Input, Meeting, Partner, Room, RoomWithOptionalPriority, Time, TimeChoice, TimeSlot,
     TimeSlotWithOptionalPriority,
 };
 use crate::solver::{Schedule, move_section};
@@ -107,6 +107,7 @@ impl SolverSnapshot {
                 }
                 Value::Placement(_) => placement_exists = true,
                 Value::PlacementScore(_)
+                | Value::PreparedJoin(_)
                 | Value::PreferenceReport(_)
                 | Value::SubmissionHistory(_)
                 | Value::Authorization(_) => {}
@@ -255,7 +256,20 @@ impl SolverSnapshot {
                     .collect()
             })
             .collect();
+        let mut partners = Vec::new();
+        for (short, m) in sections.values().enumerate() {
+            if let Some(code) = &m.contained_by {
+                let long = *section_index.get(code.as_str()).ok_or("missing containing meeting")?;
+                partners.resize(sections.len(), None);
+                if long == short || partners[short].is_some() || partners[long].is_some() {
+                    return Err("invalid containment graph".into());
+                }
+                partners[short] = Some(Partner { other: long, short: true });
+                partners[long] = Some(Partner { other: short, short: false });
+            }
+        }
         let mut input = Input {
+            partners,
             term_name: term.ok_or("server has no term")?,
             rooms: rooms.into_iter().map(|name| Room { name }).collect(),
             time_slots,
@@ -318,6 +332,9 @@ impl SolverSnapshot {
         let rooms = index(input.rooms.iter().map(|room| room.name.as_str()));
         let mut schedule = Schedule::new(input);
         for (section, item) in input.sections.iter().enumerate() {
+            if input.is_contained(section) {
+                continue;
+            }
             if let Some(assignment) = self.assignments.get(&item.name)
                 && !self.invalid_assignments.contains(&item.name)
             {
@@ -327,7 +344,21 @@ impl SolverSnapshot {
                     .as_deref()
                     .map(|name| rooms.get(name).copied().ok_or("unknown assignment room"))
                     .transpose()?;
-                move_section(input, &mut schedule, section, time, &room);
+                let paired = if let Some(p) = input.partner(section) {
+                    let other = &input.sections[p.other].name;
+                    let mate = self.assignments.get(other).ok_or("missing joined assignment")?;
+                    let t = *slots.get(mate.slot.as_str()).ok_or("invalid contained slot")?;
+                    if !input.compatible(t, time)
+                        || mate.room != assignment.room
+                        || self.invalid_assignments.contains(other)
+                    {
+                        return Err("inconsistent joined assignment".into());
+                    }
+                    Some(t)
+                } else {
+                    None
+                };
+                move_section(input, &mut schedule, section, TimeChoice { slot: time, paired }, &room);
             }
         }
         if let Some(metadata) = &self.metadata {

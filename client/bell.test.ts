@@ -32,7 +32,6 @@ test("lab defaults need a compatible room or an unambiguous course pattern", () 
     expect(add("08", { room_tags: ["more"] })).toEqual([]);
     expect(add("09", { slot_tags: [] })).toEqual([]);
     expect(add("10", {}, { unscheduled: true })).toBeUndefined();
-    expect(add("11", {}, { primary_section: course + "-01" })).toBeUndefined();
     draft.stage(shareMeeting(course+"-12.1",course+"-01.1","Shared lecture"),lookup);
     expect(draft.value({kind:"meeting", key:course+"-12.1"},lookup)).toBeUndefined();
     expect(add("13", { rooms: ["SET 101"] })).toEqual([]); // Compatible tag absent from term.
@@ -109,7 +108,7 @@ test("narrow selectors, incompatible starts and mixed minutes have separate find
             {path:["section_meeting",key],before:null,after:{section_meeting:link.value}},
             {path:["prepared_meeting",key],before:null,after:{prepared_meeting:{
                 ...meeting.value,slots:prepared,owner:code,department:"LAB",faculty:[],listings:[code],
-                room_penalties:[],credit_hours:null,preference_faculty:[],reserves_room:false,room_shares:[],
+                room_penalties:[],credit_hours:null,preference_faculty:[],reserves_room:false,room_shares:[],contained_by:null,
             }}},
         ]);
         return collectLints(data).map(l => l.kind);
@@ -143,7 +142,17 @@ test("every seed pattern agrees with the client and preserves the historical mee
     const courses = new Map(plan.records.course.map(c => [c.code, c]));
     const sections = new Map(plan.records.section.map(s => [s.code, s]));
     const tags = new Map(plan.records.slot_tag.map(t => [t.name, t.slots]));
-    const physical = plan.records.meeting;
+    const activities = new Set(plan.records.section_meeting.map(link => link.meeting));
+    const physical = plan.records.meeting.filter(m => activities.has(m.code));
+    const options = new Map(plan.records.meeting.map(m => [m.code, m]));
+    expect([...options.keys()].sort()).toEqual(plan.records.section_meeting.map(link => link.code).sort());
+    for (const link of plan.records.section_meeting) {
+        if (link.code === link.meeting) continue;
+        const local = options.get(link.code)!;
+        const common = options.get(link.meeting)!;
+        expect([local.rooms, local.slots, local.slot_tags, local.requires_room]).toEqual(
+            [common.rooms, common.slots, common.slot_tags, common.requires_room]);
+    }
     expect(plan.patterns.map(p => p.section).sort()).toEqual(physical.map(s => s.code).sort());
     const placements = new Map(plan.assignments.map(a => [a.section, a]));
     expect(placements.size).toBeLessThan(physical.length);

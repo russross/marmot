@@ -92,7 +92,7 @@ A selection yields a set of references of one kind. A projection turns a selecti
     const taught = from("faculty", "Jeff").via("teaches")
     const programs = taught.via("programs")
     const related = programs.via("sections")
-    const local = related.intersect(from("section").eq("department", "Computing"))
+    const local = related.intersect(from("department", "Computing").via("sections"))
     const roster = local.select("code", "unscheduled").include("instructors", "name")
     const result = session.live.query(roster)
     const stop = session.live.watch(roster, receive)

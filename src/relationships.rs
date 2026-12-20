@@ -46,6 +46,9 @@ impl Programs {
                     selectors.explicit.extend(g.sections.iter().map(String::as_str));
                     result.groups.insert(g.program.clone(), vec![g.program.clone()]);
                 }
+                Value::AntiConflict(g) => {
+                    result.groups.insert(g.program.clone(), vec![g.program.clone()]);
+                }
                 Value::StudentGroup(g) => {
                     programs
                         .entry(&g.program)
@@ -72,7 +75,7 @@ impl Programs {
         let listing = match kind {
             "section" => key,
             "meeting" | "section_meeting" | "assignment" => key.rsplit_once('.').map_or(key, |p| p.0),
-            "student_group" | "conflict_group" => {
+            "student_group" | "conflict_group" | "anti_conflict" => {
                 return (key.split('\0').nth(1).and_then(|n| self.groups.get(n)).map_or(&[], Vec::as_slice), None);
             }
             _ => return (&[], None),

@@ -1,6 +1,7 @@
+import { joinMeetings, dissolveMeetingJoin } from "./section";
 import { workflows, actionGroups } from "./workflows";
 export { workflows, timetable, grantGroup, actionGroups } from "./workflows";
-export type { PolicyScope } from "./policy";
+export type { PolicyScope, RoleConfiguration } from "./policy";
 import { action_names, canonical_digest } from "./generated/marmot_browser.js";
 import {
     connect as open,
@@ -21,6 +22,8 @@ export {
     addSection,
     addMeeting,
     shareMeeting,
+    joinMeetings,
+    dissolveMeetingJoin,
     supplementalInstruction,
     concurrentTeaching,
     containedMeeting,
@@ -82,6 +85,10 @@ class View {
         }
         return this.#graph;
     }
+    meetingSelector(ref: { meetingId: string } | { joinId: string }): string | undefined {
+        return this.engine.meetingSelector(ref, this.local);
+    }
+
     private receipt(request: ReadRequest, result: unknown): Receipt {
         const term = this.engine.dataset(false).values("term")[0]?.name ?? null;
         const checksum = canonical_digest("marmot-read-v1", JSON.stringify([term, request, result]));
@@ -216,10 +223,21 @@ class View {
 type Review = { decision: CommitPreview | null; changes: ReturnType<Engine["preview"]> };
 type Change =
     | InputWrite
-    | { action: "link" | "unlink"; ref: InputRef<"section">; via: "instructors"; to: InputRef<"faculty"> };
+    | { action: "link" | "unlink"; ref: InputRef<"section">; via: "instructors"; scope?: "section" | "crossListing"; to: InputRef<"faculty"> };
 function resolveWrites(engine: Engine, changes: readonly Change[], local: boolean) {
     const rosters = new Map<string, string[]>();
-    return changes.map((c): InputWrite => {
+    const expanded = changes.flatMap((change): Change[] => {
+        if (!("via" in change) || change.scope === "section") return [change];
+        const data = engine.dataset(local);
+        const cross = new Set(data.values("meeting").filter(m => m.cross_listed).map(m => m.code));
+        const links = data.values("section_meeting").filter(link => cross.has(link.meeting));
+        const listing = (code: string) => code.slice(0, code.lastIndexOf("."));
+        const groups = new Set(links.filter(link => listing(link.code) === change.ref.key).map(link => link.meeting));
+        const members = new Set([change.ref.key]);
+        for (const link of links) if (groups.has(link.meeting)) members.add(listing(link.code));
+        return [...members].map(key => ({ ...change, ref: { ...change.ref, key } }));
+    });
+    return expanded.map((c): InputWrite => {
         if ("via" in c) {
             if (
                 c.via !== "instructors" ||
@@ -255,6 +273,19 @@ class DraftView extends View {
         if (!this.state) this.engine.begin();
         await this.engine.editInputs(writes);
         return this.state;
+    }
+    joinMeetings(meetingIds: readonly string[], options: Parameters<typeof joinMeetings>[1]) {
+        const codes = meetingIds.map(meetingId => {
+            const code = this.meetingSelector({meetingId});
+            if (code === undefined) throw Error(`Unknown meeting ID ${meetingId}`);
+            return code;
+        });
+        return this.stage(joinMeetings(codes, options));
+    }
+    dissolveMeetingJoin(joinId: string) {
+        const join = this.engine.dataset(true).values("prepared_join", true).find(row => row.id === joinId);
+        if (!join) throw Error(`Unknown meeting join ID ${joinId}`);
+        return this.stage(dissolveMeetingJoin([join.schedule, ...join.members.filter(code => code !== join.schedule)]));
     }
     review(): Review {
         const review = { decision: this.engine.reviewDraft(), changes: this.state };

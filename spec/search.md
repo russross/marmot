@@ -1,6 +1,8 @@
 Search and depth-first search
 =============================
 
+For containment, enumerate complete pairs of compatible patterns in one room. A move records both components, evicts both members of any displaced pair and restores the entire change on undo. A pin on either component protects both. See [meeting joins](meetings.md#meeting-joins-target).
+
 Both engines minimize the [lexicographic score](scoring.md) on one immutable [prepared job](solver.md#prepared-job). Random search alternates deliberate disruptions with greedy improvements. Depth-first search (DFS) looks for an improving sequence of bounded length. Neither engine proves optimality or infeasibility.
 
 

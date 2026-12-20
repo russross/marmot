@@ -4,7 +4,7 @@ import { from, type Session, type Ref } from "../client";
 export function example({ live }: Session) {
     const taught = from("faculty", "Jeff").via("teaches");
     const related = taught.via("programs").via("sections");
-    const computing = from("section").eq("department", "Computing");
+    const computing = from("department", "Computing").via("sections");
     const sections = related.intersect(computing);
     const roster = sections.select("code", "unscheduled").include("instructors", "name").include("offering", "title");
     const first = live.query(roster).rows[0];

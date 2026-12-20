@@ -1,16 +1,14 @@
 //! Verified browser snapshot and incremental reconciliation.
-use marmot::authorization::{Action, GrantBook, GrantScope, record_key, scope_resource};
+use marmot::authorization::Action;
 use marmot::input::Input;
 use marmot::merkle::{Hash, NodeView, Tree};
 use marmot::queries::{Graph, checksum};
 use marmot::score::{Penalty, ScoreLevel};
 use marmot::solver::{PlacementLogEntry, Schedule, move_section, revert_move};
-use marmot::transactions::{
-    CommitError, placement_state, preview_commit_with_score_guard, project_draft, propose_move,
-};
+use marmot::transactions::{CommitError, PreviewBase, placement_state, project_draft, propose_move};
 use marmot::wire::{
     CommitRequest as SharedCommitRequest, Leaf as SharedLeaf, Path as SharedPath, ProposedPlacement as SharedPlacement,
-    Record as SharedRecord, Snapshot as SharedSnapshot, record::Value as SharedValue,
+    Snapshot as SharedSnapshot,
 };
 use prost::Message;
 use serde::Serialize;
@@ -31,12 +29,30 @@ type Key = Vec<Vec<u8>>;
 type Leaves = BTreeMap<Key, Vec<u8>>;
 type Result<T> = std::result::Result<T, String>;
 
+fn shared_snapshot(leaves: &Leaves) -> SharedSnapshot {
+    SharedSnapshot {
+        root: None,
+        leaves: leaves
+            .iter()
+            .map(|(keys, value)| SharedLeaf { path: Some(SharedPath { keys: keys.clone() }), value: value.clone() })
+            .collect(),
+    }
+}
+
+fn prepare_authority(leaves: &Leaves) -> Result<Option<PreviewBase>> {
+    if !leaves.contains_key(&vec![b"authorization".to_vec()]) {
+        return Ok(None);
+    }
+    PreviewBase::prepare(&shared_snapshot(leaves)).map(Some).map_err(|err| format!("{err:?}"))
+}
+
 #[wasm_bindgen]
 pub struct Cache {
     root: Hash,
     tree: Tree,
     leaves: Leaves,
     pending: Option<Pending>,
+    authority: Option<PreviewBase>,
 }
 
 struct Pending {
@@ -48,6 +64,7 @@ struct Pending {
 
 #[derive(Serialize)]
 struct Destination<'a> {
+    paired: Option<(&'a str, &'a str)>,
     section: &'a str,
     slot: &'a str,
     room: Option<&'a str>,
@@ -120,7 +137,8 @@ impl Cache {
             }
         }
         let tree = verified_tree(root, &leaves)?;
-        Ok(Self { root, tree, leaves, pending: None })
+        let authority = prepare_authority(&leaves)?;
+        Ok(Self { root, tree, leaves, pending: None, authority })
     }
 
     /// Evaluate a single action on a resource at the last verified root.
@@ -133,49 +151,13 @@ impl Cache {
         limits: Option<Vec<String>>,
     ) -> Result<bool> {
         let action = Action::from_name(action).ok_or("unknown authorization action")?;
-        let mut values = BTreeMap::new();
-        let mut state = None;
-        let mut term = None;
-        for (path, bytes) in &self.leaves {
-            if path.first().is_some_and(|head| head.starts_with(b"prepared_")) {
-                continue;
-            }
-            let value = SharedRecord::decode(bytes.as_slice()).map_err(display)?.value.ok_or("missing record")?;
-            match value {
-                SharedValue::Authorization(value) => state = Some(value),
-                SharedValue::Term(value) => {
-                    term = Some(value.name.clone());
-                    values.insert("term".into(), SharedValue::Term(value));
-                }
-                _ => {
-                    if let Some(key) = record_key(&value) {
-                        values.insert(key, value);
-                    }
-                }
-            }
-        }
-        let term = term.ok_or("missing term")?;
-        let book = GrantBook::from_wire(term.clone(), state.ok_or("missing authorization state")?)?
-            .with_values(values.values())
-            .select_grants(limits.as_deref());
-        if action.password() {
-            let account = key.strip_prefix("account/").ok_or("expected an account resource key")?;
-            return book.allows_account_action(actor, college_admin, action, account);
-        }
-        let resource = scope_resource(&GrantScope::Resource(key.into()), |key| values.get(key).cloned())?;
-        let resource = resource.in_term(&term);
-        if book.allows(actor, college_admin, action, resource)? {
-            return Ok(true);
-        }
-        if action == Action::FacultyPreferences {
-            let sections = values.keys().filter_map(|key| {
-                let selector = key.strip_prefix("section_meeting/")?;
-                scope_resource(&GrantScope::Resource(format!("assignment/{selector}")), |key| values.get(key).cloned())
-                    .ok()
-            });
-            return book.allows_personal_preferences(actor, resource, sections);
-        }
-        Ok(false)
+        self.authority.as_ref().ok_or("missing authorization state")?.authority().inspect(
+            actor,
+            college_admin,
+            action,
+            key,
+            limits.as_deref(),
+        )
     }
 
     pub fn preview_transaction(
@@ -187,9 +169,7 @@ impl Cache {
         limits: Option<Vec<String>>,
     ) -> Result<String> {
         let request = SharedCommitRequest::decode(bytes).map_err(display)?;
-        let snapshot = self.snapshot();
-        let preview = match preview_commit_with_score_guard(
-            &snapshot,
+        let preview = match self.authority.as_ref().ok_or("missing authorization state")?.preview(
             &request,
             actor,
             college_admin,
@@ -223,14 +203,7 @@ impl Cache {
     }
 
     fn snapshot(&self) -> SharedSnapshot {
-        SharedSnapshot {
-            root: None,
-            leaves: self
-                .leaves
-                .iter()
-                .map(|(keys, value)| SharedLeaf { path: Some(SharedPath { keys: keys.clone() }), value: value.clone() })
-                .collect(),
-        }
+        shared_snapshot(&self.leaves)
     }
 
     fn placement_state(&self, draft: Option<Vec<u8>>) -> Result<(Input, Schedule)> {
@@ -279,8 +252,7 @@ impl Cache {
         let activity = &input.sections[i];
         let mut rows = Vec::new();
         let before = schedule.score;
-        for slot in &activity.time_slots {
-            let time = slot.time_slot;
+        for time in input.choices(i) {
             let rooms = activity.rooms.iter().map(|r| Some(r.room)).chain(activity.rooms.is_empty().then_some(None));
             for room in rooms {
                 let log = move_section(&input, &mut schedule, i, time, &room);
@@ -288,7 +260,9 @@ impl Cache {
                     .moves
                     .iter()
                     .filter_map(|entry| match entry {
-                        &PlacementLogEntry::Remove { section: other, .. } if other != i => {
+                        &PlacementLogEntry::Remove { section: other, .. }
+                            if other != i && input.partner(i).is_none_or(|p| p.other != other) =>
+                        {
                             Some(input.sections[other].name.as_str())
                         }
                         _ => None,
@@ -307,7 +281,10 @@ impl Cache {
                     .collect();
                 rows.push(Destination {
                     section: &activity.name,
-                    slot: &input.time_slots[time].name,
+                    slot: &input.time_slots[time.slot].name,
+                    paired: input
+                        .partner(i)
+                        .map(|p| (&*input.sections[p.other].name, &*input.time_slots[time.paired.unwrap()].name)),
                     room: room.map(|r| input.rooms[r].name.as_str()),
                     displaced,
                     broken_matches,
@@ -325,14 +302,19 @@ impl Cache {
         slot: Option<String>,
         room: Option<String>,
         draft: Option<Vec<u8>>,
+        paired_slot: Option<String>,
     ) -> Result<String> {
         let draft = draft.as_deref().map(SharedCommitRequest::decode).transpose().map_err(display)?;
-        let edits = propose_move(self.snapshot(), draft.as_ref(), SharedPlacement { section, slot, room }).map_err(
-            |error| match error {
-                CommitError::Invalid(message) => message,
-                other => format!("{other:?}"),
-            },
-        )?;
+        let edits = propose_move(
+            self.snapshot(),
+            draft.as_ref(),
+            SharedPlacement { section, slot, room },
+            paired_slot.as_deref(),
+        )
+        .map_err(|error| match error {
+            CommitError::Invalid(message) => message,
+            other => format!("{other:?}"),
+        })?;
         let edits: Vec<_> = edits
             .into_iter()
             .map(|edit| wire::ProposedPlacement { section: edit.section, slot: edit.slot, room: edit.room })
@@ -510,8 +492,9 @@ impl Cache {
 
     pub fn reload(&mut self, bytes: &[u8]) -> Result<String> {
         let next = Self::new(bytes)?;
-        self.pending = None;
-        self.replace_leaves(next.root, next.leaves)
+        let delta = differences(&self.leaves, &next.leaves)?;
+        *self = next;
+        Ok(delta)
     }
 }
 
@@ -519,7 +502,8 @@ impl Cache {
     fn replace_leaves(&mut self, root: Hash, leaves: Leaves) -> Result<String> {
         let tree = verified_tree(root, &leaves)?;
         let delta = differences(&self.leaves, &leaves)?;
-        (self.root, self.tree, self.leaves) = (root, tree, leaves);
+        let authority = prepare_authority(&leaves)?;
+        (self.root, self.tree, self.leaves, self.authority) = (root, tree, leaves, authority);
         Ok(delta)
     }
 }

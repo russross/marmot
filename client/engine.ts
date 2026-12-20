@@ -6,11 +6,11 @@ import { Dataset, type Delta, type Records } from "./records";
 import { InspectionIndex, type Inspection, type InputRow, type Timetable, type Query, type Scope } from "./inspection";
 import { Draft, type DraftChanges, type DraftEntry, type DraftPreview, type PlacementDraftEntry, type PlacementEdit, type WriteResult } from "./draft";
 import { identity, refOf, sameInput, type InputKind, type InputRef, type InputValue, type InputWrite } from "./inputs";
-import { encodePolicyChanges, type PolicyChange, type PolicyReview, type PolicyState, type SubmissionEvent } from "./policy";
+import { encodePolicyChanges, revocations, type PolicyChange, type PolicyReview, type PolicyState, type SubmissionEvent } from "./policy";
 import { type LoginStorage, RpcError, Transport } from "./transport";
 
 export type { PolicyChange, PolicyReview, PolicyScope, PolicyState, SubmissionEvent } from "./policy";
-export { sectionDetails, addSection, addMeeting, shareMeeting, supplementalInstruction, concurrentTeaching, containedMeeting } from "./section";
+export { sectionDetails, addSection, addMeeting, shareMeeting, joinMeetings, dissolveMeetingJoin, supplementalInstruction, concurrentTeaching, containedMeeting } from "./section";
 export { inputKinds, inputLabel } from "./inputs";
 export type { InputKind, InputPatch, InputRef, InputValue, InputWrite } from "./inputs";
 export type { DraftEntry, DraftPreview, PlacementDraftEntry, PlacementEdit, WriteResult } from "./draft";
@@ -88,6 +88,7 @@ export type CommitPreview =
     | { readonly status: "invalid"; readonly message: string };
 
 export interface Destination {
+    readonly paired: readonly [section: string, slot: string] | null;
     readonly section: string;
     readonly slot: string;
     readonly room: string | null;
@@ -234,6 +235,7 @@ export interface Session {
     policy(): PolicyState | null;
     submissionHistory(): readonly SubmissionEvent[];
     allowsAction(action: string, resourceKey: string, actor?: string, admin?: boolean): boolean;
+    meetingSelector(ref: { meetingId: string } | { joinId: string }, local?: boolean): string | undefined;
     readInput(ref: InputRef, local?:boolean): InputValue | undefined;
     editInput(write: InputWrite): Promise<WriteResult>;
     editInputs(writes: readonly InputWrite[]): Promise<WriteResult>;
@@ -243,7 +245,7 @@ export interface Session {
     draftReports(): DraftReports;
     destinations(meeting: string, local?: boolean): readonly Destination[];
     score(local?:boolean): ScoreReport | null;
-    reviewMove(edit: PlacementEdit): PlacementReview;
+    reviewMove(edit: PlacementEdit & {paired?: Destination["paired"]}): PlacementReview;
     reviewPlacement(edits: readonly PlacementEdit[], initialize?: boolean, options?: { readonly forSolve?: boolean }): PlacementReview;
     stagePlacement(review: PlacementReview): void;
     refreshPlacement(): Promise<readonly PlacementDraftEntry[]>;
@@ -449,6 +451,13 @@ class ClientSession implements Session {
         this.draft ? this.draft.value(ref, this.lookup) : this.lookup(ref)
     );
 
+    meetingSelector(ref: { meetingId: string } | { joinId: string }, local = true): string | undefined {
+        const dataset = this.dataset(local);
+        return "meetingId" in ref
+            ? dataset.values("section_meeting").find(row => row.meeting_id === ref.meetingId)?.code
+            : dataset.values("prepared_join", true).find(row => row.id === ref.joinId)?.schedule;
+    }
+
     readInput(ref: InputRef, local=true): InputValue | undefined {
         const value = local ? this.staged(ref) : this.lookup(ref);
         return structuredClone(value);
@@ -524,7 +533,7 @@ class ClientSession implements Session {
             const base = new Draft("batch", this.term());
             for (const write of input as readonly InputWrite[]) base.stage(write,this.lookup);
             const edits = placements.map(edit => ({...edit, section:this.activity(edit.section,base)}));
-            draft = base.withPlacement(edits,this.assignment,initialize);
+            draft = base.withPlacement(edits,this.assignment,initialize,this.lookup);
         }
         if (draft.empty) throw Error("Empty proposal");
         const bytes = encode_commit(draft.term, new Uint8Array([1]), draft.changes());
@@ -563,9 +572,8 @@ class ClientSession implements Session {
             if (listing?.kind === "section") throw new Error("Select a numbered meeting for " + key);
             return key;
         }
-        const owner = listing?.kind === "section" ? listing.value.primary_section ?? match[1] : match[1];
-        const link = read({kind:"section_meeting",key:owner + match[2]});
-        return link?.kind === "section_meeting" ? link.value.meeting : key;
+        const link = read({kind:"section_meeting",key});
+        return link?.kind === "section_meeting" && !link.value.contained ? link.value.meeting : key;
     }
 
     private placementDraft(): Uint8Array | undefined {
@@ -607,11 +615,11 @@ class ClientSession implements Session {
         return JSON.parse(this.cache.score_report(draft)) as ScoreReport;
     }
 
-    reviewMove(edit: PlacementEdit): PlacementReview {
+    reviewMove(edit: PlacementEdit & {paired?: Destination["paired"]}): PlacementReview {
         const draft = this.placementDraft();
         let edits: readonly PlacementEdit[];
         try {
-            edits = JSON.parse(this.cache.propose_move(this.activity(edit.section), edit.slot ?? undefined, edit.room ?? undefined, draft)) as readonly PlacementEdit[];
+            edits = JSON.parse(this.cache.propose_move(this.activity(edit.section), edit.slot ?? undefined, edit.room ?? undefined, draft,edit.paired?.[1])) as readonly PlacementEdit[];
         } catch (error) {
             return { root: this.publishedRoot, edits: [structuredClone(edit)], decision: { status: "invalid", message: String(error) } };
         }
@@ -626,7 +634,7 @@ class ClientSession implements Session {
         this.abort.signal.throwIfAborted();
         const original = this.draft;
         edits = edits.map(edit => ({...edit, section: this.activity(edit.section)}));
-        const draft = (original ?? new Draft("batch", this.term())).withPlacement(edits, this.assignment, initialize);
+        const draft = (original ?? new Draft("batch", this.term())).withPlacement(edits, this.assignment, initialize, this.lookup);
         const request = encode_commit(draft.term, new Uint8Array([1]), draft.changes());
         const decision = this.previewCommit(request, options?.forSolve ?? false);
         const review: PlacementReview = { root: this.publishedRoot, edits: structuredClone(edits), decision };
@@ -726,12 +734,15 @@ class ClientSession implements Session {
         this.abort.signal.throwIfAborted();
         if (!this.identity || !changes.length) throw new Error("An authenticated session and policy changes are required.");
         const root = this.publishedRoot;
+        const before = this.policy();
+        if (!before) throw Error("Missing verified policy state");
         const reviewedChanges = structuredClone(changes);
         const request = this.cache.encode_policy(
             this.term(), crypto.getRandomValues(new Uint8Array(16)), encodePolicyChanges(reviewedChanges),
         );
         const bytes = await this.transport.call("Preview", request);
-        const review: PolicyReview = { root, changes: reviewedChanges, result: JSON.parse(decode_policy_review(bytes)) as PolicyState };
+        const result = JSON.parse(decode_policy_review(bytes)) as PolicyState;
+        const review: PolicyReview = { root, changes: reviewedChanges, result, revocations: revocations(before, result) };
         this.policyReviews.set(review, bind_policy_review(request, bytes));
         return review;
     }

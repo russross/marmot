@@ -1,6 +1,8 @@
 Processed data graph
 ====================
 
+Exact joins resolve to one common domain. Containment keeps a prepared row per member and marks the short row with `contained_by`. Retain only patterns with a compatible partner and intersect rooms. Keep separate student intervals. A shared instructor contributes to preference calculations on the long row. A short-only instructor keeps the short row. See [meeting joins](meetings.md#meeting-joins-target).
+
 Prepare one consistent set of canonical input records after seed, edit, or restart. Derived values use natural keys. Clients receive raw facts and prepared results together. Only after resolving those keys may a solver assign dense indices local to this input.
 
 Activities and domains
@@ -17,9 +19,9 @@ Curriculum projection
 
 Within each program, recursively expand included group memberships once per visited group. Apply the outer group's priority or reduction. Select original course listings and explicit sections. Two alternate listings of one course gain no pressure from course-only membership. For each listing pair in one program retain the minimum boost and maximum reduction. A reduction alone creates no pair. Keep a zero boost hard, otherwise use the larger numeric value of boost and reduction.
 
-Traverse prerequisite and corequisite edges transitively from each course. Exclude reached pairs except direct corequisites in that traversal. For a soft pair between distinct courses add five times the sum of extra student choices, capped at two extras. Count each course's distinct primary offerings including unscheduled choices, exclude additional meetings, and honor its count override. Drop priorities at or above ten. Resolve whole-section aliases and keep the strongest surviving priority per distinct offering pair across programs. Expand each side to the meetings participating in curriculum for that offering. Skip empty sides. Apply hard rules to every pair and reject a hard rule requiring a shared activity to avoid itself. Keep soft rules grouped by offering pair.
+Traverse prerequisite and corequisite edges transitively from each course. Exclude reached pairs except direct corequisites in that traversal. For a soft pair between distinct courses add five times the sum of extra student choices, capped at two extras. Count each course's distinct registrations including unscheduled choices, exclude additional meetings, and honor its count override. Drop priorities at or above ten. Keep the strongest surviving priority per distinct offering pair across programs. Expand each side to the meetings participating in curriculum for that offering. Skip empty sides. Apply hard rules to every pair and skip identical meeting pairs within a shared activity. Keep soft rules grouped by offering pair.
 
-For an anti-conflict, require a numbered source when ambiguous. Filter source and target memberships by matching participation, expand target courses and sections against original listings, map to activities, remove the source and duplicates, and union targets for the same resolved source and priority. Omit empty groups. A hard rule requires exact slot equality when the source and at least one target are placed.
+For an anti-conflict, require a numbered source when ambiguous. Filter source and target memberships by matching participation, expand target courses and sections against original listings, map to activities, remove the source and duplicates, and keep each named rule independent even when source and priority coincide. Omit empty groups. A hard rule requires exact slot equality when the source and at least one target are placed.
 
 Preferences and RPC results
 ---------------------------

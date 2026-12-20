@@ -1,6 +1,8 @@
 Authorization
 =============
 
+The repository design in `spec/authority.md` revises schema 10 policies, action mapping and delegation. The current contract below remains in force until migration.
+
 All scheduling data is readable by every scheduling user. Cedar governs mutations to scheduling facts and mutations to authorization controls. The server authenticates scheduling commits and checks committed Cedar grants for each changed facet and effective placement change. Client inspection scopes filter views. Draft review and commit consult the same Cedar evaluator.
 
 Requests and resources
@@ -8,7 +10,12 @@ Requests and resources
 
 Use the authenticated user as principal. Bind the selected acting role to a role grant verified for that user. A request identifies one typed action, resource and typed context. Derive these from the logical edit, committed identities and server-known term. A resource addresses an editable facet in [the input graph](input.md), one activity placement, or a named administrative control. Use readable natural primary keys for Cedar entity IDs. For a composite identity, encode its natural key components unambiguously. A rename moves every reference, including policy bindings and grants, to the new key in the same transaction. Deleting an entity must remove its grants or reject the deletion while they exist, so a new entity using the name starts without the former grants. Placement bindings belong to live activities. A raw assignment retained for repair does not keep those bindings after its activity disappears.
 
-Faculty records and lists expose Cedar’s optional `facultyOwner` relationship to a User. Sections and placements expose an optional `instructors` set of Users. Departments remain typed parent entities. Each additional meeting inherits the listing's teaching roster for placement authority. Attendance and preference exclusions do not transfer that authority. Check placement rights for the owner and each shared reference using their respective assignment keys. For a placement, identify the shared primary activity, its managing department, any explicit additional managers, and its assigned instructors. A grant or restriction can target an exact resource within a specified department. Cedar checks both the natural resource key and the resource’s current department. Group policies by entity membership or action groups in the schema. Curriculum interest and visibility alone convey no management authority. Program delegation and faculty affiliation are independent.
+Faculty records and lists expose Cedar’s optional `facultyOwner` relationship to a User. Sections and placements expose an optional `instructors` set of Users. Departments remain typed parent entities. Each additional meeting inherits the listing's teaching roster for placement authority. Attendance and preference exclusions do not transfer that authority. Check placement and physical time and room choices against the managing meeting alone. Set `meeting.manager` to a participating department in the same transaction that introduces a second department. With one department the manager defaults to that department. The current manager can hand off placement and room and time choices by changing this field to another participating department. Apply the same scope to solver admission and commits. For a placement, identify the physical activity, its managing department, and its assigned instructors. A grant or restriction can target an exact resource within a specified department. Cedar checks both the natural resource key and the resource’s current department. Group policies by entity membership or action groups in the schema. Curriculum interest and visibility alone convey no management authority. Program delegation and faculty affiliation are independent.
+
+Each stable Meeting belongs to its own Section. Its attendance and optional join are attributes. MeetingJoin belongs to all its members and names its scheduling manager, member departments and common ScheduleOptions. Participation records hold individual options. One Placement belongs to each unjoined Meeting or entire MeetingJoin, including when unplaced. Member selectors resolve to the same placement. A handoff request supplies the proposed department in context. Cedar checks current management and committed membership. Preparation requires surviving participation.
+
+The schema assigns distinct Cedar types to course, section, faculty, preference and availability lists, program, curriculum rules, facilities, meeting participation, meetings and placements. A teaching assignment belongs to its section and faculty. Neither parent inherits authority over the other. Record bindings use Cedar equality. Department and term bindings use membership. Reuse a validated policy set only when the term and complete grant and restriction inputs are identical. Verify each new entity projection against the schema before publication.
+
 
 Policy representation and administration
 ---------------------------------------
@@ -21,6 +28,10 @@ Authorize each administration macro on its bounded resource under committed poli
 
 Evaluation
 ----------
+
+Schema 10 uses one scheduling policy set per grant book. Give permit and forbid bindings distinct ID namespaces. Submit each action and resource once. Restrict the determining permit IDs to the selected sources and session limits. An unrelated matching permit cannot satisfy a selected grant. Keep the committed graph immutable. When checking a proposed scope, pass the transaction-derived ownership, program and subject facts in typed request context. Detect an explicit restriction on personal editing only from a deny with a determining policy. A permit reason is never evidence of a restriction.
+
+Browser inspection prepares the scheduling grant book, resource index and Cedar entities when the verified snapshot changes. Keep session limits outside the shared snapshot and apply them on each check. Preserve the prior cache if preparation fails.
 
 A matching permit is required. Any matching forbid overrides every permit. Policy ordering and organizational rank do not resolve conflicting results. Cedar skips policies that produce evaluation errors and returns diagnostics. Marmot requires a validated schema and policy set and rejects a mutation on evaluation error. Validate policy changes before publication. The server independently authorizes the entire write set at commit under the prior committed authority. Reading a dependency for score calculation grants no ability to write it. The client previews the same decision for its own verified root. See [Cedar authorization semantics](https://docs.cedarpolicy.com/auth/authorization.html).
 
@@ -37,6 +48,8 @@ Use the semantic difference between the committed and proposed records to constr
 | Assignment change | Placement of each affected activity, including an explicitly displaced activity. |
 | Course or program edit | Catalog, ownership or offering-plan facet, program profile, or named curriculum rule. |
 | Shared or administrative edit | The specific calendar, building, room, slot, group, department, role grant, delegation or control being changed. |
+
+Under schema 10 a roster replacement with additions requires SectionRoster on the section. For a pure removal, either SectionRoster on the section or RemoveInstructor on every removed teaching assignment is sufficient. An allocation edit on a retained or new edge requires EditAllocation through the assignment’s faculty endpoint, including clearing an override. A new assignment uses the proposed faculty endpoint. A department closure suspends removal through that department and leaves the other department’s independent authority available. Term closure suspends ordinary removal through both paths. Removal ends the allocation automatically. Check these separately from any changed scheduling facets. New department chair assignments include both faculty actions. Peer editing and preexisting grants gain neither action automatically.
 
 Creation checks the containing scope and initial facets. Deletion checks removal of the object. A transfer requires authority in both the source and destination scope. A rename authorizes changing the identity and any independently requested facet edits. Server-maintained reference rewrites preserve their other contents. Resolve dependent references in the final graph and use their pre-rename identities to evaluate committed policy. Administrative macro parameters bind the department, actors, allowed operations and resource types. Validate each generated policy against the supported schema before inserting it. The shared policy schema defines one Cedar action per mutation facet and uses typed natural-key entities. Named macros expand to relational bindings for validated permit and forbid templates.
 
@@ -60,9 +73,9 @@ Define Cedar actions for editing each input facet, committing placements, admini
 
 For delegated authority, record the grantee, issuing role, parent grant, allowable actions, resource scope, and whether further delegation is allowed. A chair can grant a colleague in another department a named activity or facet inside the chair’s delegable scope. A grant to teach or edit an activity carries only its specified actions. Editing another department’s activity requires a grant from an authority over that activity.
 
-The faculty peer-editing and self-preference macros grant access while the named faculty member belongs to the named department. A transfer revokes those grants in the same transaction. A later return requires a new grant. Explicit delegations, including those issued to colleagues in another department, follow their own scope and provenance.
+The faculty peer-editing and self-preference macros require AppointPeerEditor and AppointPreferenceEditor respectively on the department. New chair bundles include both. Check the committed source permit when issuing the appointment. Require an explicit source when more than one qualifies. These appointments grant no further appointment power. Losing the source cascades through the parent foreign key. An unrelated restriction on the issuer’s own scheduling edits does not suspend the recipient. The macros grant access while the named faculty member belongs to the named department. A transfer revokes those grants in the same transaction. A later return requires a new grant. Explicit delegations, including those issued to colleagues in another department, follow their own scope and provenance.
 
-Cedar does not recursively validate a grant’s provenance. Marmot resolves a finite parent chain against the committed state and issues Cedar decisions at each link. Require the issuer’s continuing delegable authority for the concrete action and target at that link. A child can narrow an exact-resource grant by adding a department condition. Scope containment uses the same rules for explicit grants and macro expansion. Check current restrictions on the issuer as well as those on the actor. Reject cycles. Accept an independently valid chain if its request also passes all applicable forbids. Use this evaluation for preview and save. A temporary closure suspends dependent grants while preserving chair settings. Permanent revocation removes dependent grants in the same transaction. Every root grant references its issuer’s college administrator role. Removing that role deletes grants rooted there and their descendants. A policy batch cannot leave a grant rooted in an absent administrator role. Reopening restores only grants whose authority still exists.
+For direct grants with legacy delegation, validate the complete provenance graph before publication. Compile inherited scope conditions and applicable restrictions on each issuer into the child permit. Retain the issuer set for solver admission. A scheduling query never walks parent links. Require the issuer’s continuing delegable authority for the concrete action and target at that link. A child can narrow an exact-resource grant by adding a department condition. Scope containment uses the same rules for explicit grants and macro expansion. Check current restrictions on the issuer as well as those on the actor. Reject cycles. Accept an independently valid chain if its request also passes all applicable forbids. Use this evaluation for preview and save. A temporary closure suspends dependent grants while preserving chair settings. Permanent revocation removes dependent grants in the same transaction. Every root grant references its issuer’s college administrator role. Removing that role deletes grants rooted there and their descendants. A policy batch cannot leave a grant rooted in an absent administrator role. Reopening restores only grants whose authority still exists.
 
 Department submission installs a college-enforced closure on the department’s scheduling edits and delegated administration. Authorize submission separately from reopening. Bind the closure to departmental authority and managed resources so an outside delegate cannot continue exercising the closed authority. A term-wide closure applies to every departmental editing context. An explicit college-admin acting role can perform college edits during either closure. Encode the scope on each forbid so it matches the intended acting contexts. A matching forbid always wins.
 
@@ -103,6 +116,8 @@ Starting a solver run requires effective authority to move at least one activity
 Meeting exceptions
 ------------------
 
+Use `ManageMeetingJoin` on the designated department to bind existing ordinary meetings. Check membership against committed sections and the final graph. Dissolution and designation changes use the committed manager. Preserve independent placement, room, score, teaching and attendance checks. The chair bundle includes this authority.
+
 College administrators can edit individual [meeting effects](meetings.md). Delegates need the ordinary facet permissions plus the applicable named action on each affected resource. Check removal against the old graph and introduction against the new graph. Validate actual effects on the server and in draft review. Standard department editing grants do not include these actions.
 
 | Action                    | Scope and permitted effects                                                                                              |
@@ -126,7 +141,7 @@ The server records actual department transitions in commit order with the depart
 Curriculum authority
 --------------------
 
-Use `CurriculumRule` for program conflict groups, student groups and section anti-conflicts. Only a user acting as college administrator can create, edit or remove a priority-zero boost or anti-conflict. Protect the transitive membership of hard groups in both the old and new graphs. A reduction's unused priority field has no authority implications. Student groups always require a soft priority, including for administrators.
+Use `CurriculumRule` for program conflict groups, student groups and named program anti-conflicts. Only a user acting as college administrator can create, edit or remove a priority-zero boost or anti-conflict. Protect the transitive membership of hard groups in both the old and new graphs. A reduction's unused priority field has no authority implications. Student groups always require a soft priority, including for administrators.
 
 
 Room allocation
@@ -140,7 +155,7 @@ Use `AllocateRoom` to change a room's department list, including creating or rem
 Relationship scopes
 -------------------
 
-Authorization schema 8 admits a program name with optional conjunctive owning department and subject conditions. Storage binds the program record and any department with cascading foreign keys. An absent program predicate denotes a conventional term, department or exact resource target. An empty stored program subject means all subjects in a program scope. A nonempty subject must be one token.
+Authorization schema 10 retains a program name with optional conjunctive owning department and subject conditions. Storage binds the program record and any department with cascading foreign keys. An absent program predicate denotes a conventional term, department or exact resource target. An empty stored program subject means all subjects in a program scope. A nonempty subject must be one token.
 
 Use [structural membership](relationships.md) from the committed graph. Derive subject from the original course code token before the first space. Check numbered membership and assignment selectors against their listing and physical meetings against their owner. Project curriculum groups under their program without a subject. Present Program and Subject as typed Cedar facts. Neither curriculum interest nor instruction is hierarchy containment. A changed curriculum affects subsequent requests at publication. A batch cannot create its own grant by adding a selector. Retain independent source and destination owner checks and all shared effects.
 
@@ -160,3 +175,9 @@ Parent logout, expiry or revocation ends dependent access immediately. Changes t
 
 
 Issue a child for 1–1800 seconds. Omitting limits inherits the acting context. To narrow access, select existing named scheduling grants held by the account. Suppress administrator mode for restricted children. Keep the restriction flag even after all selected grants disappear. Cascading deletion removes bindings so reusing a grant name never restores access. Restricted children cannot administer policy or run solvers. All children exclude credential changes and child management. Store only token hashes and bind each child to its parent login with cascading deletion.
+
+
+Named anti-conflicts
+--------------------
+
+Each named anti-conflict belongs to its program and uses the curriculum rule permission. Referencing a course or section grants no authority over it.

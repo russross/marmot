@@ -440,6 +440,7 @@ mod tests {
             sections,
             criteria: Vec::new(),
             section_blocks: Vec::new(),
+            partners: Vec::new(),
             #[cfg(feature = "search")]
             restricted_rooms: Default::default(),
             time_slot_conflicts: vec![vec![false; time_slot_count]; time_slot_count],

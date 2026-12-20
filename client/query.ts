@@ -26,9 +26,12 @@ export const links = {
         courses: "course",
         owner: "department",
         conflicts: "conflict_group",
+        antiConflicts: "anti_conflict",
         students: "student_group",
     },
+    footnote: { listing: "section" },
     section: {
+        footnotes: "footnote",
         instructors: "faculty",
         offering: "course",
         owner: "department",
@@ -37,9 +40,10 @@ export const links = {
         ownedMeetings: "meeting",
     },
     course: { sections: "section", programs: "program", owner: "department" },
-    section_meeting: { physical: "meeting", listing: "section" },
+    section_meeting: { explicitRooms: "room", explicitSlots: "slot", roomTags: "room_tag", slotTags: "slot_tag", physical: "meeting", listing: "section", join: "prepared_join" },
     meeting: {
         memberships: "section_meeting",
+        join: "prepared_join",
         prepared: "prepared_meeting",
         owner: "section",
         assignment: "assignment",
@@ -51,6 +55,7 @@ export const links = {
         roomTags: "room_tag",
         slotTags: "slot_tag",
     },
+    prepared_join: { schedule: "meeting", manager: "department", components: "section_meeting" },
     prepared_meeting: {
         preferenceFaculty: "faculty",
         source: "meeting",
@@ -74,6 +79,7 @@ export const links = {
         includedBy: "conflict_group",
         program: "program",
     },
+    anti_conflict: { program: "program" },
     student_group: { program: "program" },
 } as const;
 export type Kind = keyof Records;
@@ -168,7 +174,7 @@ export class Graph {
         const workloads = facultyWorkloads(data);
         const rows: { ref: Ref; value: object }[] = [];
         for (const k of Object.keys(fields) as Kind[]) {
-            if (["lint", "violation", "workload", "effective_preferences", "effective_anti_conflict"].includes(k))
+            if (["footnote", "lint", "violation", "workload", "effective_preferences", "effective_anti_conflict"].includes(k))
                 continue;
             if (k === "section_conflict" || k === "diagnostic") {
                 for (const {key,value} of data.keyed(k,k === "section_conflict")) rows.push({ref:{kind:k,key},value});
@@ -182,6 +188,7 @@ export class Graph {
                     : ({
                           kind: k,
                           key:
+                              k === "prepared_join" && "id" in value ? value.id :
                               k === "prepared_meeting" && "code" in value
                                   ? value.code
                                   : k === "assignment" && "section" in value

@@ -78,7 +78,8 @@ impl<'a> SatRun<'a, '_> {
             .iter()
             .enumerate()
             .filter(|(index, section)| {
-                section.time_slots.is_empty() || pins.get(index).is_some_and(|(time, _)| time.is_none())
+                !input.is_contained(*index)
+                    && (section.time_slots.is_empty() || pins.get(index).is_some_and(|(time, _)| time.is_none()))
             })
             .count();
         let fixed_unplaced =
@@ -585,6 +586,27 @@ pub(super) fn encode_basic_constraints(
         encoding.pairwise_at_most_one(&time_vars);
     }
 
+    // Both components keep their individual time variables. A selected
+    // member implies a compatible partner and the identical room.
+    for (i, partner) in input.partners.iter().enumerate() {
+        let Some(p) = partner else { continue };
+        let other = &input.sections[p.other];
+        for slot in &input.sections[i].time_slots {
+            let mut clause = vec![-encoding.section_time_vars[&(i, slot.time_slot)]];
+            for mate in &other.time_slots {
+                let (short, long) = if p.short { (slot, mate) } else { (mate, slot) };
+                if input.compatible(short.time_slot, long.time_slot) {
+                    clause.push(encoding.section_time_vars[&(p.other, mate.time_slot)]);
+                }
+            }
+            encoding.add_clause(clause);
+        }
+        for room in &input.sections[i].rooms {
+            let var = encoding.section_room_vars[&(i, room.room)];
+            let mate = encoding.section_room_vars[&(p.other, room.room)];
+            encoding.add_clause(vec![-var, mate]);
+        }
+    }
     Ok(())
 }
 
@@ -770,7 +792,10 @@ pub(crate) fn maximize_coverage(
                     .iter()
                     .enumerate()
                     .filter(|(i, p)| {
-                        p.time_slot.is_none() && !pins.contains_key(i) && !input.sections[*i].time_slots.is_empty()
+                        p.time_slot.is_none()
+                            && !input.is_contained(*i)
+                            && !pins.contains_key(i)
+                            && !input.sections[*i].time_slots.is_empty()
                     })
                     .count();
                 if upper < lower || upper > bound {
@@ -817,11 +842,15 @@ fn decode_solution(input: &Input, encoding: &Encoding, model: &HashSet<i32>) -> 
     let mut schedule = Schedule::new(input);
 
     // place each section
-    for (section, time_slot) in section_to_time_slot {
+    for (&section, &time_slot) in &section_to_time_slot {
+        if input.is_contained(section) {
+            continue;
+        }
+        let paired = input.partner(section).map(|p| section_to_time_slot[&p.other]);
         let room = section_to_room.get(&section).copied();
 
         // use move_section so constraints are checked and scores are computed
-        let _log = move_section(input, &mut schedule, section, time_slot, &room);
+        let _log = move_section(input, &mut schedule, section, TimeChoice { slot: time_slot, paired }, &room);
     }
 
     Ok(schedule)
@@ -900,6 +929,7 @@ mod tests {
             sections: vec![],
             criteria: vec![],
             section_blocks: Vec::new(),
+            partners: Vec::new(),
             #[cfg(feature = "search")]
             restricted_rooms: Default::default(),
             time_slot_conflicts: vec![],

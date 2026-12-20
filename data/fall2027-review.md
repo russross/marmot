@@ -12,6 +12,16 @@ Regenerate the review from the repository root with the current working tree.
 The JSON contains `issues` grouped by finding, the proposed input records, and the seed assignments eligible to apply. Use `data/audit` against a bootstrapped test server to review the resulting prepared snapshot.
 
 
+Cedar migration inventory
+-------------------------
+
+The December 19, 2026 private backup passed SQLite integrity and foreign key checks at storage version 3 and authorization schema 8. The [inventory](../deploy/authority-inventory.sql) found 585 sections, 571 teaching edges, 475 meetings, 481 memberships and 453 placements. No section differs from its course department. No duplicate participation pairs, scheduling grants or restrictions were present. Both college administrators and 162 account self-service bindings were present.
+
+The private storage 17 rehearsal preserved 453 placements and 22 absences, and bound every saved placement to a stable ID. It produced 488 stable member IDs, 11 join IDs, 24 join memberships and 581 teaching assignments.
+
+The shared SD 6110-01 and UXD 6180-01 meeting currently has Computing as its scheduling department. Preserve that manager. Convert all seven registration aliases to ordinary sections with exact meeting joins and retain their [cross-listing designation](../spec/meetings.md#cross-listings-target) for schedule submission. Copy the teaching roster and set the former aliases’ section workload to zero. Keep the original allocation on the former primary. Map the priority 5 CS 1030-01 anti-conflict targeting CS 1400 to program `Computer Science` and local name `CS 1030 and CS 1400 overlap`.
+
+
 Faculty workload review
 -----------------------
 
@@ -25,7 +35,7 @@ Placement omissions
 
 Require all historical rooms and times simultaneously. Resolve sharing, attendance and exceptions from campus evidence. A different eligible placement cannot resolve a historical discrepancy.
 
-Of 585 registrations, 115 have no scheduled meeting and seven are whole-section aliases. The 18 additional meetings include 13 SI meetings. Six pairs share one component each. All split registrations have complete placements. Of 475 physical meetings, 453 have placements. The planner withholds both endpoints of 14 overlapping pairs covering 22 distinct meetings (12 faculty only, one faculty and room, one room only). All required rooms are present.
+Of 585 registrations, 115 have no scheduled meeting. Seven former aliases now carry independent rosters and zero workload across five cross-listings. The converted data has 581 teaching assignments and 488 memberships. The 18 additional meetings include 13 SI meetings. Six pairs share one component each. All split registrations have complete placements. Of 475 physical meetings, 453 have placements. The planner withholds both endpoints of 14 overlapping pairs covering 22 distinct meetings (12 faculty only, one faculty and room, one room only). All required rooms are present.
 
 All 475 historical placements are individually eligible. The 453 deployed assignments match their historical rooms and times. At most 465 can coexist unchanged under current rules. The minimum set touching every conflicting pair has ten meetings. Withholding both endpoints avoids choosing winners. The remaining discrepancies document where the model needs input from chairs.
 

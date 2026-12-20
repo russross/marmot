@@ -40,8 +40,7 @@ function write<K extends InputKind>(kind: K, row: Records[K]): void {
     const ref: InputRef = refOf<InputKind>(kind, row);
     const identity = kind === "course" || kind === "section" || kind === "meeting" || kind === "section_meeting" ? ["code"]
         : kind === "preferences" || kind === "availability" ? ["faculty"]
-        : kind === "anti_conflict" ? ["section"]
-        : kind === "conflict_group" || kind === "student_group" ? ["department", "program", "name"] : ["name"];
+        : kind === "anti_conflict" || kind === "conflict_group" || kind === "student_group" ? ["department", "program", "name"] : ["name"];
     const fields = Object.fromEntries(Object.entries(row).filter(([key]) => !identity.includes(key)));
     const action = session.live.query({from:ref,steps:[],select:[]}).rows.length ? "edit" : "add";
     writes.push({ action, ref, fields } as InputWrite);

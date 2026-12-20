@@ -1,4 +1,5 @@
 use marmot::server::SchedulingService;
+use marmot::sync::SyncService;
 use marmot::sync::wire::{Term, accounts_server::AccountsServer};
 use marmot::sync::wire::{scheduling_server::SchedulingServer, snapshot_sync_server::SnapshotSyncServer};
 use marmot::wire::policy_administration_server::PolicyAdministrationServer;
@@ -9,6 +10,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::LazyLock;
+use tokio::task::spawn_blocking;
 use tonic::transport::Server;
 use tonic::{Request, Status};
 
@@ -40,6 +42,16 @@ async fn main() -> ExitCode {
     }
 }
 
+// Use a worker stack for Cedar preparation. On musl the main thread's
+// reported stack can be smaller than Cedar's expression evaluation reserve.
+async fn open_database(path: &Path) -> Result<(SchedulingService, SyncService), String> {
+    let path = path.to_owned();
+    spawn_blocking(move || SchedulingService::open(&path))
+        .await
+        .map_err(|e| format!("database worker failed: {e}"))?
+        .map_err(|error| format!("open scheduling database: {error:?}"))
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if matches!(args.as_slice(), [mode] if mode == "--version") {
@@ -53,7 +65,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !path.is_file() || path.metadata()?.len() == 0 {
             return Err("migrate requires an existing nonempty term database".into());
         }
-        SchedulingService::open(path).map_err(|error| format!("open and migrate database: {error:?}"))?;
+        open_database(path).await?;
         return Ok(());
     }
     if let [mode, database, term, start, end, admin, holidays @ ..] = args.as_slice()
@@ -62,8 +74,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut password = String::new();
         io::stdin().read_line(&mut password)?;
         let password = password.trim_end_matches(['\r', '\n']);
-        let (service, _) = SchedulingService::open(Path::new(database))
-            .map_err(|error| format!("open scheduling database: {error:?}"))?;
+        let (service, _) = open_database(Path::new(database)).await?;
         service
             .bootstrap(
                 Term {
@@ -82,8 +93,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("usage: marmot-server --version or marmot-server migrate DATABASE or marmot-server DATABASE LISTEN_ADDRESS or marmot-server bootstrap DATABASE TERM START END ADMIN [HOLIDAY...] (password on stdin)".into());
     };
     let address: SocketAddr = address.parse()?;
-    let (writes, sync) =
-        SchedulingService::open(Path::new(database)).map_err(|error| format!("open scheduling database: {error:?}"))?;
+    let (writes, sync) = open_database(Path::new(database)).await?;
     let database = Path::new(database);
     let audit_directory = database.with_extension("audit");
     let auditor = writes.clone();
@@ -92,7 +102,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             tokio::time::sleep(std::time::Duration::from_secs(300)).await;
             let auditor = auditor.clone();
             let directory = audit_directory.clone();
-            match tokio::task::spawn_blocking(move || auditor.audit(&directory)).await {
+            match spawn_blocking(move || auditor.audit(&directory)).await {
                 Ok(Ok(false)) => {}
                 Ok(Ok(true)) => eprintln!("snapshot audit repaired publication"),
                 Ok(Err(error)) => eprintln!("snapshot audit failed: {error:?}"),

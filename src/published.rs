@@ -1,11 +1,17 @@
 //! Canonical snapshot and its Merkle tree.
+#[cfg(feature = "server")]
+use crate::authorization::GrantBook;
 use crate::merkle::Tree;
 use crate::wire::{Leaf, Root, Snapshot};
+#[cfg(feature = "server")]
+use std::sync::Arc;
 
 pub struct Published {
     #[cfg(feature = "grpc")]
     pub(crate) tree: Tree,
     snapshot: Snapshot,
+    #[cfg(feature = "server")]
+    pub(crate) authority: Option<Arc<GrantBook>>,
 }
 
 impl Published {
@@ -27,6 +33,8 @@ impl Published {
             #[cfg(feature = "grpc")]
             tree,
             snapshot: Snapshot { root, leaves },
+            #[cfg(feature = "server")]
+            authority: None,
         })
     }
 

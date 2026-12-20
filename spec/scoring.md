@@ -1,6 +1,8 @@
 Scoring
 =======
 
+An unplaced contained pair counts once. Each component keeps its own student conflicts. Exclude mutual conflicts. When a person attends both, count only the longer interval for their schedule preferences. See [meeting joins](meetings.md#meeting-joins-target).
+
 A score is a vector of 50 violation counts, minimized lexicographically from level 0 through 49. Each unplaced activity adds one at level 0. Hard constraints must be satisfied in a complete feasible timetable. Curriculum levels occupy 0–9 and effective faculty preferences occupy 10–49. One violation increments its priority once unless a rule explicitly counts multiple occurrences. SAT hallpass budgets and incremental placement scores must describe the same violations. An activity fixed as unplaced contributes a constant at priority zero outside the variable hallpass budgets. Include that constant in reported scores and force every room variable for that activity false.
 
 Placement domains

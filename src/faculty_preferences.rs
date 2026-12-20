@@ -1218,6 +1218,7 @@ mod tests {
                 preference(13, FacultyPreferenceKind::AvoidRooms { section: 0, rooms: vec![0] }),
             ],
             section_blocks: Vec::new(),
+            partners: Vec::new(),
             #[cfg(feature = "search")]
             restricted_rooms: Default::default(),
             time_slot_conflicts: vec![vec![true, false, false], vec![false, true, false], vec![false, false, true]],

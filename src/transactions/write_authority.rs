@@ -9,11 +9,13 @@ use crate::prepared_input::SolverSnapshot;
 use crate::published::Published;
 use crate::score::check_personal_placement;
 use crate::solver::Schedule;
+use crate::wire::Section;
 use crate::wire::record::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct CommitAuthority<'a> {
     pub book: &'a GrantBook,
+    pub limits: Option<&'a [String]>,
     pub actor: &'a str,
     pub college_admin: bool,
     pub term: &'a str,
@@ -31,7 +33,7 @@ pub(super) struct PlacementChanges<'a> {
 impl CommitAuthority<'_> {
     fn check(&self, action: Action, resource: &RecordResource) -> Result<(), CommitError> {
         self.book
-            .allows(self.actor, self.college_admin, action, resource.in_term(self.term))
+            .allows_limited(self.actor, self.college_admin, action, resource.in_term(self.term), self.limits)
             .map_err(invalid)?
             .then_some(())
             .ok_or_else(|| CommitError::ActionDenied { action, resource: resource.key.clone() })
@@ -51,7 +53,11 @@ impl CommitAuthority<'_> {
         let Value::Room(room) = decode(bytes)? else {
             return Err(invalid("invalid room"));
         };
-        let department = owner.department.as_ref().ok_or_else(|| invalid("missing meeting department"))?;
+        let department = owner
+            .manager
+            .as_ref()
+            .or(owner.department.as_ref())
+            .ok_or_else(|| invalid("missing meeting department"))?;
         if !room.departments.is_empty() && !room.departments.contains(department) {
             self.check(Action::OverrideRoomAllocation, target)?;
         }
@@ -59,9 +65,10 @@ impl CommitAuthority<'_> {
     }
 
     fn check_placement(&self, resource: &RecordResource) -> Result<bool, CommitError> {
+        let resource = self.book.committed_placement(resource);
         if self
             .book
-            .allows(self.actor, self.college_admin, Action::Placement, resource.in_term(self.term))
+            .allows_limited(self.actor, self.college_admin, Action::Placement, resource.in_term(self.term), self.limits)
             .map_err(invalid)?
         {
             return Ok(false);
@@ -70,7 +77,13 @@ impl CommitAuthority<'_> {
             && resource.instructors.iter().any(|instructor| instructor == self.actor)
             && self
                 .book
-                .allows(self.actor, self.college_admin, Action::PersonalPlacement, resource.in_term(self.term))
+                .allows_limited(
+                    self.actor,
+                    self.college_admin,
+                    Action::PersonalPlacement,
+                    resource.in_term(self.term),
+                    self.limits,
+                )
                 .map_err(invalid)?
         {
             return Ok(true);
@@ -84,19 +97,115 @@ impl CommitAuthority<'_> {
         }
         if action == Action::FacultyPreferences {
             let resource = resource.in_term(self.term);
-            if self.book.allows(self.actor, self.college_admin, action, resource).map_err(invalid)? {
+            if self
+                .book
+                .allows_limited(self.actor, self.college_admin, action, resource, self.limits)
+                .map_err(invalid)?
+            {
                 return Ok(false);
             }
             let sections = base.keys().filter_map(|key| {
                 let selector = std::str::from_utf8(key.strip_prefix(b"section_meeting/")?).ok()?;
                 self.target(base, format!("assignment/{selector}")).ok()
             });
-            if self.book.allows_personal_preferences(self.actor, resource, sections).map_err(invalid)? {
+            if self.book.allows_limited_preferences(self.actor, resource, sections, self.limits).map_err(invalid)? {
                 return Ok(true);
             }
         }
         self.check(action, resource)?;
         Ok(false)
+    }
+
+    fn teaching_changes(
+        &self,
+        base: &Records,
+        next: &Records,
+        old: Option<&Section>,
+        new: &Section,
+        renames: &[(String, String)],
+    ) -> Result<bool, CommitError> {
+        // Allocation edits belong to the faculty endpoint, including an explicit
+        // share supplied with a new assignment. Removal ends the allocation.
+        for name in &new.faculty {
+            let previous = old.and_then(|s| s.allocations.iter().find(|a| a.faculty == *name));
+            let proposed = new.allocations.iter().find(|a| a.faculty == *name);
+            if previous == proposed {
+                continue;
+            }
+            let key = format!("faculty/{name}");
+            let assignment = old.and_then(|section| self.book.teaching_assignment(&section.code, name));
+            if let Some(edge) = assignment {
+                self.check(Action::EditAllocation, edge)?;
+                if base.get(key.as_bytes()) == next.get(key.as_bytes()) {
+                    continue;
+                }
+            } else if base.contains_key(key.as_bytes()) {
+                self.check(Action::EditAllocation, &self.target(base, key.clone())?)?;
+            }
+            let destination =
+                renames.iter().find(|(source, _)| *source == key).map_or(key, |(_, target)| target.clone());
+            let resource = self.target(next, destination)?;
+            self.check(Action::EditAllocation, &prior_resource(resource, renames, &[]))?;
+        }
+        // Faculty-side authority can only narrow the roster. A replacement
+        // that adds anyone still needs section-side authority.
+        let Some(old) = old else { return Ok(false) };
+        if new.faculty.len() >= old.faculty.len() || new.faculty.iter().any(|name| !old.faculty.contains(name)) {
+            return Ok(false);
+        }
+        for name in old.faculty.iter().filter(|n| !new.faculty.contains(n)) {
+            let faculty = self.target(base, format!("faculty/{name}"))?;
+            if !self
+                .book
+                .allows_limited(
+                    self.actor,
+                    self.college_admin,
+                    Action::RemoveInstructor,
+                    self.book.teaching_assignment(&old.code, name).unwrap_or(&faculty).in_term(self.term),
+                    self.limits,
+                )
+                .map_err(invalid)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // Binding existing components leaves their attendance, rosters and
+    // authored options intact. Authority comes from the committed manager
+    // or, for formation only, the proposed manager's committed department.
+    fn manage_join(
+        &self,
+        base: &Records,
+        next: &Records,
+        code: &str,
+        participants: &BTreeMap<String, Vec<String>>,
+    ) -> Result<(), CommitError> {
+        if self.college_admin {
+            return Ok(());
+        }
+        let key = format!("meeting/{code}");
+        if matches!(base.get(key.as_bytes()).map(|bytes| decode(bytes)).transpose()?,
+            Some(Value::Meeting(old)) if old.join_id.is_some())
+        {
+            return self.check(Action::ManageMeetingJoin, &self.target(base, key)?);
+        }
+        let members = participants.get(code).ok_or(CommitError::Forbidden)?;
+        let proposed = self.target(next, key)?;
+        let manager = proposed.manager.or(proposed.department).ok_or(CommitError::Forbidden)?;
+        let mut represented = false;
+        for member in std::iter::once(code).chain(members.iter().map(String::as_str)) {
+            let key = format!("section_meeting/{member}");
+            if next.contains_key(key.as_bytes()) && self.target(next, key)?.department.as_ref() == Some(&manager) {
+                represented = true;
+                break;
+            }
+        }
+        if !represented {
+            return Err(CommitError::Forbidden);
+        }
+        self.check(Action::ManageMeetingJoin, &self.target(base, format!("department/{manager}"))?)
     }
 
     pub(super) fn explicit(
@@ -110,7 +219,7 @@ impl CommitAuthority<'_> {
         let renamed: BTreeMap<_, _> = renames.iter().map(|(old, new)| (old.as_bytes(), new.as_bytes())).collect();
         let destinations: BTreeSet<_> = renamed.values().copied().collect();
         let mut personal = false;
-        let participants = if self.college_admin { BTreeMap::new() } else { shared_participants(next)? };
+        let participants = shared_participants(next)?;
         // Recheck unchanged participation when its teaching roster or component changes.
         if !self.college_admin {
             let mut rosters = BTreeSet::new();
@@ -162,7 +271,66 @@ impl CommitAuthority<'_> {
             }
             .map(decode)
             .transpose()?;
-            let actions = changed_facets(before.as_ref(), after.as_ref());
+            let mut actions = changed_facets(before.as_ref(), after.as_ref());
+            match (&before, &after) {
+                (None, Some(Value::SectionMeeting(link))) | (Some(Value::SectionMeeting(link)), None)
+                    if link.code != link.meeting =>
+                {
+                    self.manage_join(base, next, &link.meeting, &participants)?
+                }
+                _ => {}
+            }
+            if let (Some(Value::SectionMeeting(old)), Some(Value::SectionMeeting(new))) = (&before, &after)
+                && old.code == new.code
+                && (old.meeting != new.meeting || old.contained != new.contained)
+            {
+                for link in [old, new] {
+                    if link.code != link.meeting {
+                        self.manage_join(base, next, &link.meeting, &participants)?;
+                    }
+                }
+                let mut expected = old.clone();
+                expected.meeting.clone_from(&new.meeting);
+                expected.contained = new.contained;
+                expected.reason.clone_from(&new.reason);
+                if expected == *new
+                    && old.attending_faculty.is_none()
+                    && old.counts_toward_contact.unwrap_or(true)
+                    && old.participates_in_curriculum.unwrap_or(true)
+                    && old.participates_in_matching.unwrap_or(true)
+                    && old.within_section.unwrap_or(true)
+                    && base.contains_key(format!("meeting/{}", old.code).as_bytes())
+                    && next.contains_key(format!("meeting/{}", old.code).as_bytes())
+                {
+                    continue;
+                }
+            }
+            if let (Some(Value::Meeting(old)), Some(Value::Meeting(new))) = (&before, &after)
+                && old.code == new.code
+                && (old.join_id.is_some() != participants.contains_key(&new.code)
+                    || old.cross_listed != new.cross_listed)
+                && (old.join_id.is_some() || participants.contains_key(&new.code))
+            {
+                let mut expected = old.clone();
+                expected.cross_listed = new.cross_listed;
+                if old.join_id.is_some() != participants.contains_key(&new.code) {
+                    expected.manager.clone_from(&new.manager);
+                }
+                self.manage_join(base, next, &new.code, &participants)?;
+                if expected == *new {
+                    continue;
+                }
+            }
+            if let Some(Value::Section(section)) = after.as_ref() {
+                let old = match before.as_ref() {
+                    Some(Value::Section(value)) => Some(value),
+                    _ => None,
+                };
+                actions.retain(|a| *a != Action::EditAllocation);
+                if self.teaching_changes(base, next, old, section, renames)? {
+                    actions.retain(|a| *a != Action::SectionRoster);
+                }
+            }
             if actions.is_empty() {
                 continue;
             }
@@ -204,6 +372,29 @@ impl CommitAuthority<'_> {
                 }
             }
             for action in actions {
+                if action == Action::HandoffMeeting {
+                    let (Some(old), Some(new)) = (&source, &destination) else { return Err(CommitError::Forbidden) };
+                    // Establishing an explicit manager during formation and clearing
+                    // it on dissolution are distinct from transferring a surviving join.
+                    let Some(Value::Meeting(candidate)) = &after_final else { return Err(CommitError::Forbidden) };
+                    if matches!(&before,Some(Value::Meeting(m)) if m.join_id.is_some())
+                        && participants.contains_key(&candidate.code)
+                        && old.manager.as_ref().or(old.department.as_ref())
+                            != new.manager.as_ref().or(new.department.as_ref())
+                    {
+                        let to = new.manager.as_deref().or(new.department.as_deref()).ok_or(CommitError::Forbidden)?;
+                        if !self
+                            .book
+                            .handoff(self.actor, self.college_admin, &old.key, to, self.limits)
+                            .map_err(invalid)?
+                        {
+                            return Err(CommitError::ActionDenied { action, resource: old.key.clone() });
+                        }
+                    } else {
+                        self.check(action, old)?;
+                    }
+                    continue;
+                }
                 if let Some(resource) = &source {
                     personal |= self.check_facet(base, action, resource)?;
                 }
@@ -214,14 +405,7 @@ impl CommitAuthority<'_> {
                 }
                 if let Some(Value::Meeting(s)) = &after_final
                     && let Some(linked) = participants.get(&s.code)
-                    && matches!(
-                        action,
-                        Action::SectionRoomOptions
-                            | Action::SectionTimeOptions
-                            | Action::SectionDelivery
-                            | Action::SectionRoster
-                            | Action::SectionListings
-                    )
+                    && matches!(action, Action::SectionDelivery | Action::SectionRoster | Action::SectionListings)
                 {
                     for member in linked {
                         let target = self.target(next, format!("section_meeting/{member}"))?;
@@ -258,7 +442,7 @@ impl CommitAuthority<'_> {
             }
         }
         if personal {
-            for change in changes {
+            for change in changes.iter().filter(|change| change.before != change.after) {
                 if change.key.strip_prefix(b"preferences/") == Some(self.actor.as_bytes()) {
                     continue;
                 }
@@ -312,11 +496,13 @@ impl CommitAuthority<'_> {
         {
             let Some(name) = name else { continue };
             for (key, bytes) in records {
-                if !key.starts_with(b"meeting/") {
+                if !key.starts_with(b"meeting/") && !key.starts_with(b"section_meeting/") {
                     continue;
                 }
                 let value = decode(bytes)?;
-                if matches!(&value, Value::Meeting(section) if section.slot_tags.contains(name)) {
+                if matches!(&value, Value::Meeting(section) if section.slot_tags.contains(name))
+                    || matches!(&value, Value::SectionMeeting(member) if member.slot_tags.contains(name))
+                {
                     let mut resource = self.resource(records, &value)?;
                     if destination {
                         resource = prior_resource(resource, renames, implicit_renames);
@@ -330,7 +516,7 @@ impl CommitAuthority<'_> {
 
     fn resource(&self, records: &Records, value: &Value) -> Result<RecordResource, CommitError> {
         let key = record_key(value).ok_or_else(|| invalid("unknown editable record"))?;
-        if self.college_admin {
+        if self.college_admin && !matches!(value, Value::Meeting(_)) {
             // College authority is term-wide, including obsolete assignments
             // whose originating section no longer exists.
             return Ok(RecordResource { key, ..Default::default() });
@@ -382,8 +568,6 @@ impl CommitAuthority<'_> {
                 old_to_new.insert(old, new);
             }
         }
-        let previous_members = shared_participants(base)?;
-        let members = shared_participants(records)?;
         let mut old_effective = BTreeMap::new();
         for (code, assignment) in old.assignments.iter().filter(|(code, _)| !old.invalid_assignments.contains(*code)) {
             let mut assignment = assignment.clone();
@@ -410,36 +594,19 @@ impl CommitAuthority<'_> {
                 continue;
             }
             if let Some((source, _)) = before {
-                for member in previous_members.get(source.as_str()).into_iter().flatten() {
-                    let resource = self.target(base, format!("assignment/{member}"))?;
-                    if personal {
-                        self.check_placement(&resource)?;
-                    } else {
-                        self.check(Action::Placement, &resource)?;
-                    }
-                }
                 let target = self.target(base, format!("assignment/{source}"))?;
                 if personal {
                     self.check_placement(&target)?;
                 } else {
-                    self.check(Action::Placement, &target)?;
+                    self.check(Action::Placement, self.book.committed_placement(&target))?;
                 }
             }
             if let Some(after) = after {
-                for member in members.get(code.as_str()).into_iter().flatten() {
-                    let resource =
-                        prior_resource(self.target(records, format!("assignment/{member}"))?, policy_renames, &[]);
-                    if personal {
-                        self.check_placement(&resource)?;
-                    } else {
-                        self.check(Action::Placement, &resource)?;
-                    }
-                }
                 let target = prior_resource(self.target(records, format!("assignment/{code}"))?, policy_renames, &[]);
                 if personal {
                     self.check_placement(&target)?;
                 } else {
-                    self.check(Action::Placement, &target)?;
+                    self.check(Action::Placement, self.book.committed_placement(&target))?;
                 }
                 if let Some(room) = &after.room {
                     let room = prior_resource(self.target(records, format!("room/{room}"))?, policy_renames, &[]);
@@ -496,11 +663,12 @@ fn prior_resource(
         return resource;
     }
     resource.key = prior_key(&resource.key, explicit, implicit).to_owned();
-    if let Some(department) = &mut resource.department
-        && let Some((old, _)) = explicit.iter().find(|(_, new)| new.strip_prefix("department/") == Some(department))
-        && let Some(old) = old.strip_prefix("department/")
-    {
-        *department = old.to_owned();
+    for department in resource.department.iter_mut().chain(resource.manager.iter_mut()) {
+        if let Some((old, _)) = explicit.iter().find(|(_, new)| new.strip_prefix("department/") == Some(department))
+            && let Some(old) = old.strip_prefix("department/")
+        {
+            *department = old.to_owned();
+        }
     }
     resource
 }
@@ -605,6 +773,25 @@ fn override_changed(before: Option<&Value>, after: Option<&Value>) -> bool {
             (a.display_only, &a.effects, &a.additional_faculty, &a.overlaps, &a.room_exceptions, &a.reason)
                 != (b.display_only, &b.effects, &b.additional_faculty, &b.overlaps, &b.room_exceptions, &b.reason)
         }
+        (Some(Value::SectionMeeting(a)), Some(Value::SectionMeeting(b))) => {
+            (
+                &a.meeting,
+                &a.attending_faculty,
+                a.counts_toward_contact,
+                a.within_section,
+                a.participates_in_curriculum,
+                a.participates_in_matching,
+                &a.reason,
+            ) != (
+                &b.meeting,
+                &b.attending_faculty,
+                b.counts_toward_contact,
+                b.within_section,
+                b.participates_in_curriculum,
+                b.participates_in_matching,
+                &b.reason,
+            )
+        }
         (Some(Value::SectionMeeting(_)), _)
         | (_, Some(Value::SectionMeeting(_)))
         | (Some(Value::Meeting(_)), _)
@@ -649,9 +836,13 @@ fn hard_curriculum_rule(records: &Records, rule: &Value) -> Result<bool, CommitE
 }
 
 fn specified_rooms(records: &Records, value: Option<&Value>) -> Result<BTreeSet<String>, CommitError> {
-    let Some(Value::Meeting(section)) = value else { return Ok(BTreeSet::new()) };
-    let mut rooms: BTreeSet<_> = section.rooms.iter().cloned().collect();
-    for tag in &section.room_tags {
+    let (names, tags) = match value {
+        Some(Value::Meeting(m)) => (&m.rooms, &m.room_tags),
+        Some(Value::SectionMeeting(m)) => (&m.rooms, &m.room_tags),
+        _ => return Ok(BTreeSet::new()),
+    };
+    let mut rooms: BTreeSet<_> = names.iter().cloned().collect();
+    for tag in tags {
         if let Some(bytes) = records.get(format!("room_tag/{tag}").as_bytes())
             && let Value::RoomTag(tag) = decode(bytes)?
         {
@@ -670,11 +861,6 @@ fn check_listing_targets(
 ) -> Result<(), CommitError> {
     let mut targets = Vec::new();
     match value {
-        Some(Value::Section(s)) => {
-            if let Some(primary) = &s.primary_section {
-                targets.push(format!("section/{primary}"));
-            }
-        }
         Some(Value::SectionMeeting(link)) => targets.push(format!("meeting/{}", link.meeting)),
         Some(Value::Meeting(m)) => {
             targets.extend(m.overlaps.iter().map(|e| format!("meeting/{}", e.other)));
@@ -726,9 +912,32 @@ fn check_room_options(
         let owner = authority.target(records, format!("meeting/{}", section.name))?;
         let destination = prior_resource(owner.clone(), renames, &[]);
         let mut retained = None;
+        // Separating an existing member restores its authored options. Check
+        // the rooms against the returning department. Explicit option edits
+        // still require the committed manager's permission.
+        if previous.is_none()
+            && let Some(bytes) = base.get(format!("section_meeting/{}", section.name).as_bytes())
+            && let Value::SectionMeeting(old_member) = decode(bytes)?
+            && old_member.code != old_member.meeting
+            && base.contains_key(format!("meeting/{}", section.name).as_bytes())
+        {
+            for room in &rooms {
+                let target = authority.target(records, format!("room/{room}"))?;
+                authority.check_room(records, room, &owner, &prior_resource(target, renames, &[]))?;
+            }
+            continue;
+        }
         if let Some((source, previous_rooms)) = previous {
             let original = authority.target(base, format!("meeting/{source}"))?;
-            let transferred = original.department != destination.department;
+            let transferred = original.manager.as_ref().or(original.department.as_ref())
+                != destination.manager.as_ref().or(destination.department.as_ref());
+            if transferred && previous_rooms == &rooms && original.manager != destination.manager {
+                for room in &rooms {
+                    let target = authority.target(records, format!("room/{room}"))?;
+                    authority.check_room(records, room, &owner, &prior_resource(target, renames, &[]))?;
+                }
+                continue;
+            }
             if !transferred && previous_rooms == &rooms {
                 continue;
             }
@@ -754,7 +963,87 @@ fn check_room_options(
 #[cfg(test)]
 mod tests {
     use super::{Action, CommitError, Records, Value, override_actions, protect_score};
-    use crate::wire::{FacultyEffect, FacultyOverlap, Meeting, RoomException};
+    use super::{Change, CommitAuthority};
+    use crate::authorization::{Grant, GrantBook, GrantScope};
+    use crate::transactions::canonical;
+    use crate::wire::{
+        Course, Department, Faculty, FacultyEffect, FacultyOverlap, Meeting, Record, RoomException, Section,
+        TeachingAllocation,
+    };
+
+    #[test]
+    fn cross_department_roster_and_allocations_are_independent() {
+        let grants: Vec<_> = [
+            ("Joe", "CS", Action::SectionRoster),
+            ("Joe", "CS", Action::EditAllocation),
+            ("Deputy", "CS", Action::RemoveInstructor),
+            ("Vinodh", "Math", Action::RemoveInstructor),
+            ("Vinodh", "Math", Action::EditAllocation),
+        ]
+        .into_iter()
+        .map(|(actor, department, action)| Grant {
+            name: format!("{actor}-{}", action.name()),
+            grantee: actor.into(),
+            issuer: "Dean".into(),
+            parent: None,
+            action,
+            scope: GrantScope::Department(department.into()),
+            delegable: false,
+        })
+        .collect();
+        let empty = Section { code: "CS 2100-01".into(), course: "CS 2100".into(), ..Default::default() };
+        let assigned = Section { faculty: vec!["Kevin".into()], ..empty.clone() };
+        let allocated = Section {
+            allocations: vec![TeachingAllocation { faculty: "Kevin".into(), credits: 2.0 }],
+            ..assigned.clone()
+        };
+        let record = |value| canonical(Record { value: Some(value) }).unwrap();
+        let faculty =
+            record(Value::Faculty(Faculty { name: "Kevin".into(), department: "Math".into(), ..Default::default() }));
+        let course =
+            record(Value::Course(Course { code: "CS 2100".into(), department: "CS".into(), ..Default::default() }));
+        let allows_with_closure = |actor: &str, old: &Section, new: &Section, closed: &[&str]| {
+            let (key, before) = record(Value::Section(old.clone()));
+            let (_, after) = record(Value::Section(new.clone()));
+            let mut base = Records::from([course.clone(), faculty.clone(), (key.clone(), before.clone())]);
+            base.extend(["CS", "Math"].map(|name| record(Value::Department(Department { name: name.into() }))));
+            let next = Records::from([course.clone(), faculty.clone(), (key.clone(), after.clone())]);
+            let change = Change { key, before: Some(before), after: Some(after) };
+            let book = GrantBook::new(
+                "Fall".into(),
+                ["Dean".into()].into(),
+                grants.clone(),
+                vec![],
+                closed.iter().map(|name| (*name).into()).collect(),
+                false,
+            )
+            .unwrap()
+            .prepare_records(&base)
+            .unwrap();
+            let auth = CommitAuthority { actor, book: &book, term: "Fall", college_admin: false, limits: None };
+            match auth.explicit(&base, &next, &[change], &[], &[]) {
+                Ok(false) => true,
+                Err(CommitError::ActionDenied { .. }) => false,
+                other => panic!("unexpected decision {other:?}"),
+            }
+        };
+        let allows = |actor: &str, old: &Section, new: &Section| allows_with_closure(actor, old, new, &[]);
+        assert!(allows_with_closure("Deputy", &allocated, &empty, &["Math"]));
+        assert!(!allows_with_closure("Deputy", &allocated, &empty, &["CS"]));
+        assert!(allows_with_closure("Vinodh", &allocated, &empty, &["CS"]));
+        assert!(!allows_with_closure("Vinodh", &allocated, &empty, &["Math"]));
+        assert!(allows_with_closure("Joe", &allocated, &empty, &["Math"]));
+        assert!(!allows_with_closure("Vinodh", &assigned, &allocated, &["Math"]));
+        assert!(allows("Joe", &empty, &assigned));
+        assert!(!allows("Vinodh", &empty, &assigned));
+        assert!(allows("Joe", &allocated, &empty));
+        assert!(allows("Vinodh", &allocated, &empty));
+        assert!(allows("Deputy", &allocated, &empty));
+        assert!(allows("Vinodh", &assigned, &allocated));
+        assert!(!allows("Joe", &assigned, &allocated));
+        assert!(!allows("Joe", &allocated, &assigned));
+        assert!(!allows("Joe", &empty, &allocated));
+    }
     #[test]
     fn delegated_pair_requires_exact_effects_on_both_endpoints() {
         let records = Records::new();

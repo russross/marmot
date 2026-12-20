@@ -1,6 +1,10 @@
 Solver integration
 ==================
 
+The [meeting joins target](meetings.md#meeting-joins-target) defines atomic placement and interval projections.
+
+The repository design in `spec/authority.md` revises shared meeting placement authority. The current contract below remains in force until migration.
+
 The scheduling server handles registration, authorization, job preparation and routing. A standalone worker runs SAT, random search or depth-first search on its own machine. The worker has a separate credential and connects outbound through the server's native gRPC endpoint. It receives prepared jobs. Scheduling users connect to the server through the normal session API and submit ordinary drafts to save results. Engine details are in [search and DFS](search.md) and [SAT](sat.md).
 
 

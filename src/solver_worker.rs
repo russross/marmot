@@ -273,6 +273,14 @@ fn run_job(path: &Path) -> Result<(), Error> {
             }
         }
     }
+    for (index, partner) in source.input.partners.iter().enumerate() {
+        if let Some(p) = partner
+            && pins.contains_key(&p.other)
+        {
+            let placement = &start.placements[index];
+            pins.insert(index, (placement.time_slot, placement.room));
+        }
+    }
     let personal = if let Some(name) = &job.personal_faculty {
         let faculty = source
             .input

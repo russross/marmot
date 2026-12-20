@@ -205,14 +205,14 @@ export class InspectionIndex {
         };
         for (const item of sections) {
             const effective = sectionDetails(item, catalog.get(item.course));
-            const listing = item.primary_section ?? item.code;
+            const listing = item.code;
             const members = links.get(listing) ?? [];
             const instructors = raw.get(listing)?.faculty ?? [];
             this.timetableSections.push({
                 section: item, title: catalog.get(item.course)?.title ?? "", instructors, details: effective, memberships: members,
             });
             const times = members.map(link => state(link.meeting)).join(", ") || "Unscheduled";
-            const row = this.add("sections", [item.code], item.code + " (" + item.department + ") · " + times, [
+            const row = this.add("sections", [item.code], item.code + " (" + (catalog.get(item.course)?.department ?? "") + ") · " + times, [
                 detail("Credits", effective.credits), detail("Workload credits", effective.workload),
                 detail("Contact hours", effective.hours), detail("Schedule type", effective.schedule),
                 detail("Enrollment classification", effective.classification), detail("Delivery method", effective.delivery),
@@ -227,15 +227,10 @@ export class InspectionIndex {
                     detail("Exact matching " + link.code, link.participates_in_matching ?? true),
                 ]),
             ]);
-            this.own(key("departments", item.department), row);
+            this.own(key("departments", (catalog.get(item.course)?.department ?? "")), row);
             const course = key("courses", item.course);
             this.link(course, "Sections", row);
             this.link(row, "Course", course);
-            if (item.primary_section) {
-                const primary = key("sections", item.primary_section);
-                this.link(row, "Primary section", primary);
-                this.link(primary, "Cross-listed sections", row);
-            }
             for (const name of instructors) {
                 const teacher = key("faculty", name);
                 this.link(row, "Faculty", teacher);
@@ -364,9 +359,10 @@ export class InspectionIndex {
             }
         }
         for (const prepared of [false, true]) for (const item of data.values("anti_conflict", prepared)) {
-            const row = this.add("anticonflicts", [item.section, prepared ? "prepared" : "input", String(item.priority)],
-                `${item.section} · ${priority(item.priority)} · ${prepared ? "Prepared" : "Input"}`);
+            const row = this.add("anticonflicts", [item.department,item.program,item.name,prepared ? "prepared" : "input"],
+                `${item.name} · ${item.section} · ${priority(item.priority)} · ${prepared ? "Prepared" : "Input"}`);
             const section = prepared ? key("meetings",item.section) : key("sections",meetingOwner(item.section));
+            this.own(key("programs",item.department,item.program),row);
             this.link(section, "Anti-conflict", row);
             this.link(row, "Source section", section);
             this.link(row, "Target courses", ...item.courses.map((id) => key("courses", id)));
@@ -399,9 +395,10 @@ export class InspectionIndex {
             section_meeting: "sections", meeting: "meetings", conflict_group: "conflicts", student_group: "studentgroups", anti_conflict: "sections",
         };
         return structuredClone(rows.filter(({ ref, value }) => {
+            if (ref.kind === "anti_conflict" && "program" in value) return visible.has(key("anticonflicts",value.department,value.program,ref.key,"input"));
             if ("program" in value) return visible.has(key(ids[kind], value.department, value.program, value.name));
             if (kind === "program" && "department" in value) return visible.has(key("programs", value.department, ref.key));
-            const id = kind === "section_meeting" || kind === "anti_conflict" ? meetingOwner(ref.key) : ref.key;
+            const id = kind === "section_meeting" ? meetingOwner(ref.key) : ref.key;
             return visible.has(key(ids[kind], id));
         }));
     }

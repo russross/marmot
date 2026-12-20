@@ -38,7 +38,7 @@ def main() -> None:
     problems: dict[str, list[str]] = defaultdict(list)
 
     courses = {course.code: course for course in inputs["course"] if course.department in departments}
-    sections = {section.code: section for section in inputs["section"] if section.department in departments}
+    sections = {section.code: section for section in inputs["section"] if section.course in courses}
     scheduled = {section.code: section for section in prepared["prepared_meeting"]}
     slots = {slot.name: slot for slot in inputs["slot"]}
     slot_tags = {tag.name: set(tag.slots) for tag in inputs["slot_tag"]}
@@ -80,7 +80,7 @@ def main() -> None:
             for tag in request.targets:
                 if not candidates.intersection(tag_members.get(tag, set())):
                     problems[f"Section preferences with no matching {target_type}"].append(
-                        f"{request.section}: {preferences.faculty} avoids {tag} ({raw_section.department})"
+                        f"{request.section}: {preferences.faculty} avoids {tag} ({courses[raw_section.course].department})"
                     )
                 elif active and not rooms:
                     for target in targets:
@@ -104,8 +104,8 @@ def main() -> None:
     numbering: dict[tuple[str, str], list[tuple[int, str, int]]] = defaultdict(list)
     for section in sections.values():
         course = courses.get(section.course)
-        label = f"{section.code}: {course.title if course else section.course} ({section.department})"
-        keys = memberships[section.primary_section or section.code]
+        label = f"{section.code}: {course.title if course else section.course} ({courses[section.course].department})"
+        keys = memberships[section.code]
         for key in keys:
             domain = scheduled[key]
             meeting_label = label.replace(section.code + ":", key + ":", 1)
@@ -122,7 +122,7 @@ def main() -> None:
             if domain.rooms and set(domain.rooms) <= {item.room for item in domain.room_penalties}:
                 problems["Sections where every room has a penalty"].append(meeting_label)
 
-        if keys and not section.primary_section:
+        if keys:
             weekly = {0}
             for key in components[section.code]:
                 options = {slots[name].days.bit_count() * slots[name].duration for name in scheduled[key].slots}
@@ -174,7 +174,7 @@ def main() -> None:
             if number != first + offset:
                 problems["Sections with incorrect numbering"].append(
                     f"{section_code}: Section number is {number} but should be {first + offset}"
-                    f" ({sections[section_code].department})"
+                    f" ({courses[sections[section_code].course].department})"
                 )
     for title, entries in problems.items():
         print(f"\n{title}\n{'-' * len(title)}")

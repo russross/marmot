@@ -13,6 +13,12 @@ Shared development began [December 15, 2026](doc/deployment.md#integration-hando
 *   **Connect the UI.** Follow the [live guide](https://marmot.russross.com/llm/index.md) and [skill](https://marmot.russross.com/llm/marmot/SKILL.md). Test two editors, permissions, stale reviews, proposal reception, limited token issuance and revocation, saving a placement and reviewing solver candidates on isolated data. Keep unsupported team rosters readable. Collect precise examples for same-day and simultaneous-course constraints.
 
 
+Cedar authorization transition
+------------------------------
+
+The storage 18 candidate includes stable meeting, join and placement references, named curriculum rules, cross-listing conversion, contained scheduling, workload allocation and prepared Cedar authority. Reviewed role configuration and expert policies are available in the candidate API. Release remains separate from the code change. Follow the [deployment procedure](doc/deployment.md#release-and-migration-procedure) and [client upgrade guide](doc/cedar-client-upgrade.md) before publishing.
+
+
 Fall 2027 seed preparation complete
 -----------------------------------
 

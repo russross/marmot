@@ -11,12 +11,12 @@ For MCP, call `batch` with this argument, replacing the example code. The named 
 
     {
       "queries": {
-        "listings": {"from":{"kind":"section","key":"CS 1400-01"},"steps":[],"select":["code","unscheduled","primary_section"],"include":{"instructors":["name"]}},
+        "listings": {"from":{"kind":"section","key":"CS 1400-01"},"steps":[],"select":["code","unscheduled"],"include":{"instructors":["name"]}},
         "meetings": {"from":{"kind":"section","key":"CS 1400-01"},"steps":[{"via":"memberships"},{"via":"physical"}],"select":["code","slots","slot_tags","rooms","room_tags"],"include":{"prepared":["listings","faculty","slots","rooms","requires_room"],"effectiveAssignment":["slot","room"]}}
       }
     }
 
-Follow an alias's `primary_section` with a new query. Check every physical meeting. For each, compare the original selectors, prepared choices and effective placement. Follow `memberships` back to `listing` for shared participants. Check `assignment` and `diagnostic` when a stored destination disappears from the grid. A page receipt covers the full selection. A count receipt detects only count changes. Use narrow projections that still include everything the decision depends on.
+Follow each section’s memberships and check `meeting.cross_listed`. Check every physical meeting. For each, compare the original selectors, prepared choices and effective placement. Follow `memberships` back to `listing` for shared participants. Check `assignment` and `diagnostic` when a stored destination disappears from the grid. A page receipt covers the full selection. A count receipt detects only count changes. Use narrow projections that still include everything the decision depends on.
 
 For a browser or Bun session, import `from`, `workflows` and `timetable` from the public module. In the interactive preload use `const {from, workflows, timetable} = marmot`. For a reactive grid use the following with your own render and error handlers.
 

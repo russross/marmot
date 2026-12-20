@@ -6,10 +6,14 @@ use crate::solver::{PlacementLogEntry, Schedule, move_section, revert_move};
 use crate::wire::{CoverageReport, Displacement, FixedAbsence, MeetingChoice, Omission, PlacementTrial, RequiredMatch};
 
 pub(super) fn diagnose(input: &Input, schedule: &mut Schedule, pins: &PlacementPins, optimal: bool) -> CoverageReport {
-    let mut report = CoverageReport { total: input.sections.len() as u32, optimal, ..Default::default() };
+    let mut report = CoverageReport { optimal, ..Default::default() };
     let name = |i: usize| input.sections[i].name.clone();
     let room_name = |room: usize| input.rooms[room].name.clone();
     for (i, section) in input.sections.iter().enumerate() {
+        if input.is_contained(i) {
+            continue;
+        }
+        report.total += 1;
         if schedule.is_placed(i) {
             report.placed += 1;
             continue;
@@ -29,12 +33,12 @@ pub(super) fn diagnose(input: &Input, schedule: &mut Schedule, pins: &PlacementP
             }
             rooms.push(Some(option.room));
         }
-        for slot in &section.time_slots {
+        for slot in input.choices(i) {
             for &room in &rooms {
-                if !input.allows_destination(i, slot.time_slot, room) {
+                if !input.allows_choice(i, slot, room) {
                     continue;
                 }
-                let log = move_section(input, schedule, i, slot.time_slot, &room);
+                let log = move_section(input, schedule, i, slot, &room);
                 let mut trial = PlacementTrial::default();
                 for entry in &log.moves {
                     if let &PlacementLogEntry::Remove { section: other, time_slot, room: prior } = entry {
@@ -68,7 +72,7 @@ pub(super) fn diagnose(input: &Input, schedule: &mut Schedule, pins: &PlacementP
                 }
                 revert_move(input, schedule, &log);
                 let option =
-                    MeetingChoice { slot: input.time_slots[slot.time_slot].name.clone(), room: room.map(room_name) };
+                    MeetingChoice { slot: input.time_slots[slot.slot].name.clone(), room: room.map(room_name) };
                 if let Some(group) = omitted
                     .trials
                     .iter_mut()

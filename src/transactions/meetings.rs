@@ -19,6 +19,8 @@ pub(crate) fn split_key(key: &str) -> Result<(&str, u32), CommitError> {
 
 #[derive(Default)]
 pub(super) struct Meetings<'a> {
+    pub contained: BTreeMap<&'a str, &'a str>,
+    pub member_options: BTreeMap<&'a str, &'a Meeting>,
     pub raw: BTreeMap<&'a str, &'a Meeting>,
     pub domains: BTreeMap<&'a str, PreparedMeeting>,
     pub all: BTreeMap<&'a str, Vec<&'a str>>,
@@ -26,7 +28,6 @@ pub(super) struct Meetings<'a> {
     pub curriculum: BTreeMap<&'a str, Vec<&'a str>>,
     matching: BTreeMap<&'a str, Vec<&'a str>>,
     individual: BTreeMap<(&'a str, u32), &'a SectionMeeting>,
-    aliases: BTreeMap<&'a str, &'a str>,
 }
 
 impl<'a> Meetings<'a> {
@@ -36,6 +37,13 @@ impl<'a> Meetings<'a> {
         faculty: &BTreeSet<&str>,
     ) -> Result<Self, CommitError> {
         let mut out = Self::default();
+        let departments: BTreeMap<_, _> = values
+            .iter()
+            .filter_map(|v| match v {
+                Value::Course(c) => Some((c.code.as_str(), c.department.as_str())),
+                _ => None,
+            })
+            .collect();
         for s in sections.values() {
             let code = s.code.as_str();
             if code.rsplit_once('.').is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -43,21 +51,34 @@ impl<'a> Meetings<'a> {
             {
                 return Err(invalid(format!("invalid listing or roster {code}")));
             }
-            if let Some(primary) = &s.primary_section {
-                let owner =
-                    sections.get(primary.as_str()).ok_or_else(|| invalid(format!("unknown primary {primary}")))?;
-                if owner.primary_section.is_some() || section_block(owner) != section_block(s) || !s.faculty.is_empty()
-                {
-                    return Err(invalid(format!("invalid alias {code}")));
-                }
-                out.aliases.insert(code, primary);
-            }
             out.all.insert(code, Vec::new());
             out.curriculum.insert(code, Vec::new());
             out.matching.insert(code, Vec::new());
         }
+        let joined: BTreeSet<_> = values
+            .iter()
+            .filter_map(|v| match v {
+                Value::SectionMeeting(m) if m.code != m.meeting && !m.contained => Some(m.code.as_str()),
+                _ => None,
+            })
+            .collect();
         for value in values {
             if let Value::Meeting(m) = value {
+                // An existing section retains its own requirements while joined.
+                // Its local options never create a second activity.
+                if joined.contains(m.code.as_str()) {
+                    if m.manager.is_some()
+                        || m.cross_listed
+                        || m.display_only
+                        || !m.effects.is_empty()
+                        || !m.overlaps.is_empty()
+                        || !m.room_exceptions.is_empty()
+                    {
+                        return Err(invalid(format!("nested join or incompatible physical exception on {}", m.code)));
+                    }
+                    out.member_options.insert(&m.code, m);
+                    continue;
+                }
                 let (owner, _) = split_key(&m.code)?;
                 let listing = sections.get(owner).ok_or_else(|| invalid(format!("missing owner {owner}")))?;
                 if m.reason.trim().is_empty()
@@ -78,7 +99,10 @@ impl<'a> Meetings<'a> {
                     PreparedMeeting {
                         code: m.code.clone(),
                         owner: owner.into(),
-                        department: listing.department.clone(),
+                        department: departments
+                            .get(listing.course.as_str())
+                            .ok_or_else(|| invalid("unknown course"))?
+                            .to_string(),
                         rooms: m.rooms.clone(),
                         slots: m.slots.clone(),
                         requires_room: m.requires_room,
@@ -95,8 +119,19 @@ impl<'a> Meetings<'a> {
             let Value::SectionMeeting(link) = value else { continue };
             let (listing, n) = split_key(&link.code)?;
             let s = sections.get(listing).ok_or_else(|| invalid(format!("unknown listing {listing}")))?;
-            let key = link.meeting.as_str();
+            let key = if link.contained {
+                if link.meeting == link.code || joined.contains(link.meeting.as_str()) {
+                    return Err(invalid("containment requires two distinct independent components"));
+                }
+                out.contained.insert(&link.code, &link.meeting);
+                link.code.as_str()
+            } else {
+                link.meeting.as_str()
+            };
             let domain = out.domains.get_mut(key).ok_or_else(|| invalid(format!("missing physical meeting {key}")))?;
+            if link.contained {
+                domain.contained_by = Some(link.meeting.clone());
+            }
             if link.reason.trim().is_empty()
                 && (link.code != link.meeting
                     || link.attending_faculty.is_some()
@@ -111,7 +146,6 @@ impl<'a> Meetings<'a> {
                 return Err(invalid(format!("missing participation reason on {}", link.code)));
             }
             if s.unscheduled
-                || s.primary_section.is_some()
                 || section_block(s) != SectionBlock::from_code(&domain.owner)
                 || out.all[listing].contains(&key)
             {
@@ -129,17 +163,53 @@ impl<'a> Meetings<'a> {
                 out.matching.get_mut(listing).unwrap().push(key);
             }
             domain.faculty.extend(link.attending_faculty.as_ref().map_or(&s.faculty, |r| &r.names).iter().cloned());
+            if let Some(local) = out.member_options.get(link.code.as_str()) {
+                domain.faculty.extend(local.additional_faculty.iter().cloned());
+            }
             domain.listings.push(listing.into());
+        }
+        let mut pairs = BTreeMap::new();
+        for (&short, &long) in &out.contained {
+            if !out.raw.contains_key(long)
+                || pairs.insert(short, long).is_some()
+                || pairs.insert(long, short).is_some()
+                || out.domains[short].listings.len() != 1
+                || out.domains[long].listings.len() != 1
+                || !(out.block(long) == SectionBlock::Full || out.block(short) == out.block(long))
+                || out.raw[short].manager.is_some()
+                || out.raw[long].cross_listed
+                || out.raw[short].display_only
+                || out.raw[long].display_only
+            {
+                return Err(invalid("expected one contained pair with compatible term blocks"));
+            }
         }
         for (&key, m) in &out.raw {
             let owner = out
                 .individual
                 .get(&split_key(key)?)
-                .filter(|l| l.meeting == key)
+                .filter(|l| l.meeting == key || l.contained)
                 .ok_or_else(|| invalid(format!("missing owning membership {key}")))?;
+            let other = pairs.get(key).map(|other| out.domains[other].owner.clone());
             let d = out.domains.get_mut(key).unwrap();
+            let participants: BTreeSet<_> = d
+                .listings
+                .iter()
+                .chain(other.iter())
+                .map(|s| departments[sections[s.as_str()].course.as_str()])
+                .collect();
+            let activity = out.contained.get(key).map_or(*m, |long| out.raw[long]);
+            match activity.manager.as_deref() {
+                Some(manager) if participants.contains(manager) => d.department = manager.to_owned(),
+                None if participants.len() == 1 => {}
+                _ => return Err(invalid(format!("expected a participating placement department on {key}"))),
+            }
             let roster = &sections[d.owner.as_str()].faculty;
-            if d.listings.iter().any(|listing| sections[listing.as_str()].faculty != *roster)
+            if m.cross_listed && d.listings.len() < 2 {
+                return Err(invalid(format!("cross-listing needs multiple sections on {key}")));
+            }
+            if !m.cross_listed
+                && d.listings.iter().any(|listing| sections[listing.as_str()].faculty != *roster)
                 && out.individual.values().any(|l| l.meeting == owner.meeting && l.attending_faculty.is_none())
             {
                 return Err(invalid(format!("review shared attendance for {key}")));
@@ -161,14 +231,7 @@ impl<'a> Meetings<'a> {
         }
         for s in sections.values() {
             let code = s.code.as_str();
-            if let Some(primary) = s.primary_section.as_deref() {
-                let keys = out.all[primary].clone();
-                for key in &keys {
-                    out.domains.get_mut(key).unwrap().listings.push(code.into());
-                }
-                out.all.insert(code, keys);
-                out.matching.insert(code, out.matching[primary].clone());
-            } else if !s.unscheduled && out.all[code].is_empty() {
+            if !s.unscheduled && out.all[code].is_empty() {
                 return Err(invalid(format!("missing meetings for {code}")));
             }
         }
@@ -214,6 +277,29 @@ impl<'a> Meetings<'a> {
             d.room_shares.sort_by(|a, b| (&a.room, &a.other).cmp(&(&b.room, &b.other)));
         }
         Ok(out)
+    }
+
+    pub fn intersect_containment(&mut self, slots: &BTreeMap<&str, &Slot>) -> Result<(), CommitError> {
+        for (&short, &long) in &self.contained {
+            let mut a = self.domains.remove(short).unwrap();
+            let b = self.domains.get_mut(long).unwrap();
+            if !a.reserves_room || !b.reserves_room {
+                return Err(invalid("contained components need reservable rooms"));
+            }
+            a.rooms.retain(|room| b.rooms.binary_search(room).is_ok());
+            b.rooms.clone_from(&a.rooms);
+            a.requires_room = true;
+            b.requires_room = true;
+            for room in &a.rooms {
+                a.room_shares.push(RoomShare { room: room.clone(), other: long.into() });
+                b.room_shares.push(RoomShare { room: room.clone(), other: short.into() });
+            }
+            a.slots.retain(|x| b.slots.iter().any(|y| compatible(slots[x.as_str()], slots[y.as_str()])));
+            b.slots.retain(|y| a.slots.iter().any(|x| compatible(slots[x.as_str()], slots[y.as_str()])));
+            a.preference_faculty.retain(|name| !b.preference_faculty.contains(name));
+            self.domains.insert(short, a);
+        }
+        Ok(())
     }
 
     pub fn validate_containment(&self, slots: &BTreeMap<&str, &Slot>) -> Result<(), CommitError> {
@@ -268,7 +354,7 @@ impl<'a> Meetings<'a> {
             return Ok(keys.clone());
         }
         let (base, n) = split_key(selector)?;
-        let listing = self.aliases.get(base).copied().unwrap_or(base);
+        let listing = base;
         let link = *self
             .individual
             .get(&(listing, n))
@@ -276,7 +362,7 @@ impl<'a> Meetings<'a> {
         if matching && link.participates_in_matching == Some(false) {
             return Ok(vec![]);
         }
-        Ok(vec![&link.meeting])
+        Ok(vec![if link.contained { &link.code } else { &link.meeting }])
     }
     pub fn single(&self, selector: &str) -> Result<Option<&'a str>, CommitError> {
         let keys = self.select(selector)?;
@@ -285,4 +371,8 @@ impl<'a> Meetings<'a> {
         }
         Ok(keys.first().copied())
     }
+}
+
+pub(super) fn compatible(short: &Slot, long: &Slot) -> bool {
+    short.start == long.start && short.duration <= long.duration && short.days & !long.days == 0
 }

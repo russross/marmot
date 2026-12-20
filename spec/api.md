@@ -4,6 +4,18 @@ Scheduling client
 Start at the [live guide](https://marmot.russross.com/llm/index.md) for the current skills, release and examples. The public entry point is [index.ts](../client/index.ts). Use the same module for browser and local adapters. The session holds the verified term and a single local draft. Each query describes its own scope. The caller owns display text, presentation, selection and confirmation.
 
 
+Teaching allocations
+--------------------
+
+Edit `section.allocations` as a whole list of `{faculty, credits}` pairs for assigned instructors. Preserve other instructors’ overrides. Omit an instructor from this list to restore the default share. A roster-only patch drops departed instructors’ overrides. Check `view.workloads()` and the `section.workload_override` lint before saving. See [workload](input.md#faculty-workload) and [authority](authorization.md#mapping-edits-to-requests).
+
+
+Section footnotes
+-----------------
+
+Use `from("section").select("code").include("footnotes", "kind", "summary", "detail", "related")` on either view. An ordinary section has an empty list. The reverse edge is `footnote.listing`. The related references identify peer sections. Treat keys as opaque and text as plain text. Use the structured input for edits. See [query semantics](queries.md#section-footnotes).
+
+
 Session
 -------
 
@@ -21,7 +33,7 @@ Read and observe
 
     const taught = from("faculty", name).via("teaches")
     const related = taught.via("programs").via("sections")
-    const local = related.intersect(from("section").eq("department", "Computing"))
+    const local = related.intersect(from("department", "Computing").via("sections"))
     const roster = local.select("code", "unscheduled").include("instructors", "name")
     const {root, revision, rows} = session.live.query(roster)
     const stop = session.live.watch(roster, event => {
@@ -33,8 +45,8 @@ Call `stop()` when done. Each row contains `ref`, `fields` and an array of relat
 
 Use `via(edge)` to change the result kind and deduplicate. Use `eq(field,value)`, `prefix(field,string)`, `union`, `intersect` and `difference` before projection. Set operands must have the same kind. Finish with `select()` for references, `select(...fields)` or `selectAll()`. Include one hop per named property. For deeper paths use another traversal. A query is serializable. Equivalent direct JSON for a program roster follows.
 
-    {"from":{"kind":"program","key":"Example"},
-     "steps":[{"via":"sections"},{"where":{"field":"department","eq":"Computing"}}],
+    {"from":{"kind":"department","key":"Computing"},
+     "steps":[{"via":"sections"}],
      "select":["code"],"include":{"instructors":["name"]}}
 
 A prefix step is `{"prefix":{"field":"code","value":"SD "}}`. A set step has `op` and `other` containing another selection. Omitting select returns all fields. Use `view.explain(fromRef, edge, toRef)` for membership and supporting curriculum group references where available. Missing valid identities yield empty results. Unknown edges and fields throw.
@@ -60,6 +72,11 @@ Review returns an object with changes and a decision. The decision is null for a
 
 Use `session.policy.review(changes)` and `session.policy.commit(review)` with await for independent policy batches. Inspect `from("authorization").selectAll()` and `from("submission_history").selectAll()`. Grant scopes are term, department, exact resource and program. Exact resources and programs can be constrained to a department. Inspection queries never confer write authority.
 
+A college administrator can replace the named authorization configuration with a reviewed `setRoleConfiguration` change. Supply `groups` with names and accounts, `roles` with names and scheduling actions, and `assignments` with names, a role, a typed scope, and either an account or a group. The configuration expands to ordinary Cedar grants. Group changes update every affected assignment. Existing direct grants are independent. Read the current configuration from `authorization.roles` and review the expanded grants and revocations before committing.
+
+Use reviewed `installCustomPolicy` and `removeCustomPolicy` changes for expert Cedar configuration. An installation supplies a name and a static policy source. The server records the authenticated author and validates the policy against the scheduling schema and committed references. Custom forbids participate in ordinary scheduling decisions. Custom permits can authorize ordinary input edits, placement, personal placement and room use. Custom permits confer no appointment, credential, or dependent-session authority. Administrator recovery is available in verified administrator mode. Remove or revise any policy reference before renaming or deleting the referenced object. Read installed policies from `authorization.custom_policies`.
+
+
 
 Placement and solving
 ---------------------
@@ -67,6 +84,12 @@ Placement and solving
 `d.score()` returns null without a placement. Otherwise minimize the 50 levels in order, unplaced at zero, curriculum at 1–9 and preferences at 10–49. Inspect violations and referenced physical meetings. `d.destinations(key)` yields trials including displaced activities, broken matches and score deltas. Complete renames before exploring. A trial can fail review.
 
 Use `d.reviewMove(edit)` to expand displacements or `d.reviewPlacement(edits, initialize, options)` for explicit assignment changes. Each edit supplies section (physical key), slot and optional room. Null slot unplaces. Initialize only for the first placement. Stage the exact accepted placement review with `d.stagePlacement(result)`. Use `await d.refreshPlacement()` for stale assignments. Review the whole draft before committing. Deferred score checks with `{forSolve:true}` apply only to intermediate solver preparation.
+Placement drafts bind the reviewed meeting and membership records as read preconditions. Discard and restage a placement if its meeting changes. Assignment-only refresh does not replace meeting preconditions.
+Native scheduling requests may put `meeting-id:<id>` or `join-id:<id>` in an assignment’s section field. The server resolves IDs under the writer lock before comparing before-values. A join ID addresses its scheduling component. For containment use both members’ meeting IDs to submit distinct assignments. Unknown IDs conflict. Committed assignments and requests to create a brand-new component still use its selector.
+For existing meeting and membership changes, `Meeting.code` accepts a meeting or join ID and `SectionMeeting.code` accepts a meeting ID. `SectionMeeting.meeting` accepts either ID to refer to the authored meeting or the join’s scheduling component. Use the same target in both before and after records for a replacement. Use selectors for new components.
+
+
+
 
 Stream `session.solver.workers(signal)` to select a worker. Await `session.solver.start({worker,source,sections,settings})` with live or draft source and engine, seconds and memoryBytes in settings. Omit sections for all authorized meetings. Explicit empty selections fail. Use `personal:true` to narrow changes. Stream `session.solver.watch(id,signal)` through terminal status. Aborting observation leaves the run active. Await `session.solver.cancel(id)` for graceful cancellation. A candidate may still arrive. Inspect partial coverage and fixed absences. Explicitly review and stage candidate edits through the placement API. Observation never writes.
 
@@ -75,11 +98,11 @@ Meeting constructors
 --------------------
 
 
-*   `addSection(code, fields, first = {})` builds a registration, its first membership and a meeting numbered 1. Unscheduled sections and aliases with `primary_section` have no independent meeting. Rename the section to rename owned meetings and their references.
-*   To transfer ownership as a college administrator, rename the `meeting` record to the local key of an existing participant. The physical assignment, meeting grants and exception endpoints follow it. Membership selectors and participant placement grants stay with their listings.
+*   `addSection(code, fields, first = {})` builds a registration, its first membership and a meeting numbered 1. Unscheduled sections have no independent meeting. Rename the section to rename owned meetings and their references.
+*   To transfer scheduling authority, edit the join manager. The destination must participate in the join. Component identities, assignments, and exception endpoints stay in place.
 *   `addMeeting(code, fields = {}, participation = {})` builds a meeting and its owning membership. Supply a stable numbered code. Keep gaps on deletion.
 *   `supplementalInstruction(code, fields = {})` builds a one-hour SI meeting without inherited attendees or contribution to the registration's contact total. Student attendance, curriculum and matching still apply.
-*   `shareMeeting(code, meeting, reason, faculty?)` returns one membership write for an existing physical key. Supply explicit attendance on every link when teaching rosters differ. To replace an existing membership, edit that record and remove any unused physical meeting in the same transaction.
+*   `shareMeeting(code, meeting, reason, faculty?)` returns a membership write for an existing scheduling key. The server creates the new member’s authored component with a copy of the current options. Supply explicit attendance on every link when teaching rosters differ. For meetings already authored independently use `joinMeetings` to preserve the options needed on separation.
 *   `concurrentTeaching(code, other, faculty, reason)` returns one meeting edit permitting that instructor's overlap with the specified meeting and excluding the first endpoint from their preference roster.
 *   `containedMeeting(short, long, room, faculty, reason)` returns one edit for the shorter meeting. Fix both to the same room and one explicit time each. The shorter days must fit the longer pattern at the same start. List the common instructors. Both meetings still reserve the room against third parties.
 
@@ -182,3 +205,41 @@ Dependent logins and releases
 Use `await session.dependents.issue(seconds, grants?)` on the parent login. Choose 1–1800 seconds. For local agents supply 1–256 distinct existing scheduling grant names held by the account. Inspect authorization.grants by grantee, action and scope. Omission inherits the parent acting context. An empty array is invalid. Restricted sessions operate through those grants with no administrator role, policy administration or solver access. Children cannot issue sessions or change passwords. Treat the returned string as a secret. Pass it to `connect(endpoint,{credentials:{dependent:token}})` without remember. Use `await session.dependents.list()` to inspect this login's children and `await session.dependents.revoke(id)` to revoke one. Logout ends the corresponding login and its dependents.
 
 The server checks the client release on each gRPC-Web request. A mismatch rejects the request with gRPC code 9 and a message starting with `Upgrade required`. Check both because other failed preconditions also use code 9. Initial `connect()` can reject before returning a session. On a mismatch in the update stream the session publishes the `upgrade-required` connection phase and stops reconnecting. Follow the [browser reload workflow](workflows.md#browser-upgrades) or fetch fresh matching JS and WASM for Bun. Resolve uncertain writes before closing a session.
+
+
+Named anti-conflicts
+--------------------
+
+Address anti-conflicts by program and local name, for example `at({kind: "anti_conflict", department: "Computing", program: "Computer Science", key: "CS 1030 and CS 1400 overlap"})`. Use `program.antiConflicts` to enumerate rules. The source `section` can occur in multiple independent rules.
+
+
+Cross-listed rosters
+--------------------
+
+Each cross-listed registration has its own roster and workload. Read `meeting.cross_listed` and follow memberships. Instructor `link` and `unlink` in `draft.stage` update all directly cross-listed sections by default. Add `scope: "section"` for a single registration. Direct section patches affect only that section. Review all resulting roster changes together. An unauthorized change rejects the transaction.
+
+
+Appointment review
+------------------
+
+For `departmentAccess`, use `AppointPeerEditor` for `peerEdits` and `AppointPreferenceEditor` for `ownPreferences`. New chair bundles include both actions. Review existing chairs before granting either action. Specify `source` with the issuing grant name when multiple sources qualify. Omit it in administrator mode.
+
+Inspect `review.revocations` before committing. Each entry includes the removed grant, its removed ancestor names in `sources` and surviving grants for the same recipient and action in `remaining`. Compare scopes and restrictions before reporting lost access. The review binds the complete resulting policy state.
+
+
+Meeting identity and management
+-------------------------------
+
+The server assigns opaque decimal strings to `section_meeting.meeting_id` and, while shared, `meeting.join_id`. Keep them as strings. Omit them from patches and new records. Preserve returned IDs in whole-record replacements and preconditions. Read the committed snapshot for newly assigned IDs. Resolve saved IDs with `live.meetingSelector({meetingId})` or `live.meetingSelector({joinId})` before addressing records by code. The draft view resolves against its own snapshot. Unknown or dissolved IDs return `undefined`. Display section names and footnotes instead of IDs.
+
+Each `section_meeting` can narrow the common options through `rooms`, `room_tags`, `slots` and `slot_tags`. Combine alternatives within a member and intersect across members. Leave both lists for a dimension empty to accept all common options. Supply empty arrays for new fields in whole-record clients. Patches can omit unchanged fields.
+
+Use `draft.joinMeetings(meetingIds, options)` to stage a join using saved component IDs. Put the longer component first for containment. Use `draft.dissolveMeetingJoin(joinId)` to stage dissolution of all current members. Unknown IDs fail before staging. Review and commit the resulting draft through the usual transaction workflow.
+Read the verified join with `from("prepared_join", joinId)`. Select `manager`, `cross_listed` or `contained`, or traverse `components` to the memberships with stable meeting IDs. A newly formed join appears after the server assigns its ID.
+
+
+Use `joinMeetings(codes, {manager, reason, crossListed})` to stage an exact join of existing ordinary components. Supply the activity selector first and retain that order for `dissolveMeetingJoin(codes)`. The manager needs `ManageMeetingJoin`. Each component keeps its own ID and requirements. Review placement changes and score protection in the same draft. Changing a roster or an attendance exception still needs separate authority.
+
+For a contained pair, pass the longer component first and set `relation: "contains"` in `joinMeetings`. Both require rooms. The shorter membership has `contained: true` and its prepared row names the longer component in `contained_by`. Existing memberships default to false. A destination’s `paired` field gives the other selector and slot as a two-element array. Pass the complete destination to `reviewMove` to retain that choice. Without a paired slot the first compatible option is selected. Explicit placement batches must leave both placed together or both absent.
+
+Set `meeting.manager` to a participating department in the same transaction that introduces a second department. With one department the manager defaults to that department. The current manager can hand off placement and room and time choices by changing this field to another participating department.

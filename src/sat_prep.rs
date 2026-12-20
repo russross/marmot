@@ -70,8 +70,12 @@ impl PreparedCnf {
         let mut absences = BTreeMap::new();
         if coverage {
             for (i, section) in input.sections.iter().enumerate() {
-                if !pins.contains_key(&i) && !section.time_slots.is_empty() {
-                    absences.insert(i, template.new_var());
+                if !input.is_contained(i) && !pins.contains_key(&i) && !section.time_slots.is_empty() {
+                    let absent = template.new_var();
+                    absences.insert(i, absent);
+                    if let Some(p) = input.partner(i) {
+                        absences.insert(p.other, absent);
+                    }
                 }
             }
         }
@@ -89,6 +93,7 @@ impl PreparedCnf {
             RoomConflictEncoding::Direct => encode_room_conflicts(input, &mut template)?,
         }
 
+        absences.retain(|i, _| !input.is_contained(*i));
         Ok((template, absences.into_values().collect()))
     }
 
@@ -241,7 +246,7 @@ fn cluster_order(domains: &[Vec<usize>]) -> Vec<usize> {
 mod tests {
     use super::*;
     use crate::input::{
-        Days, Duration, RoomWithOptionalPriority, SectionBlock, Time, TimeSlot, TimeSlotWithOptionalPriority,
+        Days, Duration, Partner, RoomWithOptionalPriority, SectionBlock, Time, TimeSlot, TimeSlotWithOptionalPriority,
     };
     use crate::options::{KissatMode, MinimumHallpasses, Search};
     use crate::preparation::{compute_neighbors, group_interval_preferences};
@@ -392,6 +397,26 @@ mod tests {
             pin_times(&mut encoding, &times);
             assert_eq!(encoding.solve(KissatMode::Default).unwrap().is_some(), budget == 1);
         }
+    }
+
+    #[test]
+    fn shared_component_cannot_conflict_with_itself() {
+        let mut input = roomless_input();
+        for s in &mut input.sections {
+            s.criteria.clear();
+            s.neighbors.clear();
+        }
+        input.criteria.push(Criterion::OfferingConflict { priority: 3, first: vec![0], second: vec![0] });
+        compute_neighbors(&mut input.sections, &input.criteria);
+        let mut schedule = Schedule::new(&input);
+        move_section(&input, &mut schedule, 0, 0, &None);
+        schedule.rescore(&input);
+        assert_eq!(schedule.score.levels[3], 0);
+        let criteria = SatCriteria::from_input(&input).unwrap();
+        let prepared =
+            PreparedCnf::new(&input, &criteria, &SatOpts::default(), &PlacementPins::new(), &RestrictedRooms::new())
+                .unwrap();
+        assert_eq!(prepared.hallpass_count(3), 0);
     }
 
     fn roomless_input() -> Input {
@@ -558,6 +583,34 @@ mod tests {
         revert_move(&input, &mut schedule, &log);
         assert_eq!(schedule.score.levels, before.levels);
         assert_eq!(schedule.placements[1].time_slot, Some(1));
+    }
+
+    #[test]
+    fn containment_binds_both_patterns_and_the_room_in_both_encodings() {
+        let mut input = roomless_input();
+        input.partners = vec![Some(Partner { other: 1, short: true }), Some(Partner { other: 0, short: false })];
+        for (i, section) in input.sections.iter_mut().take(2).enumerate() {
+            section.rooms = (0..2).map(|room| RoomWithOptionalPriority { room, priority: None }).collect();
+            section.room_shares = vec![(0, 1 - i), (1, 1 - i)];
+        }
+        input.time_slots[0].days = Days::parse("M").unwrap();
+        input.time_slots[1].days = Days::parse("MW").unwrap();
+        input.time_slots[1].start_time = input.time_slots[0].start_time;
+        input.time_slots[1].duration = Duration::new(input.time_slots[0].duration.minutes + 20);
+        input.time_slots[2].days = Days::parse("T").unwrap();
+        for room_conflict_encoding in [RoomConflictEncoding::Proxy, RoomConflictEncoding::Direct] {
+            let config = SatOpts { room_conflict_encoding, ..SatOpts::default() };
+            let prepared =
+                PreparedCnf::new(&input, &SatCriteria::new(), &config, &PlacementPins::new(), &RestrictedRooms::new())
+                    .unwrap();
+            for (a, b, room, ok) in [(0, 1, 0, true), (0, 1, 1, false), (0, 2, 0, false), (1, 0, 0, false)] {
+                let mut encoding = prepared.instance(&Score::new(), 0);
+                pin_times(&mut encoding, &[a, b]);
+                encoding.add_clause(vec![encoding.section_room_vars[&(0, 0)]]);
+                encoding.add_clause(vec![encoding.section_room_vars[&(1, room)]]);
+                assert_eq!(encoding.solve(KissatMode::Default).unwrap().is_some(), ok);
+            }
+        }
     }
 
     #[test]

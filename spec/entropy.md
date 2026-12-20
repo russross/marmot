@@ -15,11 +15,12 @@ Each segment is UTF-8. For an editable record, split the canonical logical key a
 | `term`, `placement`, `authorization`, `submission_history`                                                   | None                                                       |
 | `department`, `program`, `building`, `room`, `slot`, `room_tag`, `slot_tag`, `faculty` | Name                                                       |
 | `course`, `section`, `section_meeting`, `meeting`, `prepared_meeting`                  | Code                                                       |
+| `prepared_join`                                                                       | Stable opaque join ID                                      |
 | `availability`, `preferences`, `prepared_preferences`                                  | Faculty name                                               |
 | `conflict_group`, `student_group`                                                      | Department, program, group name                            |
-| `anti_conflict`, `assignment`                                                          | Source selector or physical meeting key                                               |
+| `assignment`                                                          | Physical meeting key                                               |
 | `prepared_section_conflict`                                                            | First section code, second section code in canonical order |
-| `prepared_anti_conflict`                                                               | Source section code, priority                              |
+| `anti_conflict`, `prepared_anti_conflict`                                                               | Department, program and local name separated by `\0`                              |
 | `diagnostic`                                                                           | `section`, section code, diagnostic code                   |
 | `diagnostic`                                                                           | `faculty`, faculty name, `shared_day_off`, request index   |
 | `diagnostic`                                                                           | `faculty`, faculty name, `preference_balancing`            |

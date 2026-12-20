@@ -1,6 +1,6 @@
 import { sectionDetails, meetingOwner } from "./section";
 import type { Records } from "./records";
-import { fieldsFor, buildInput, identity, inputLabel, sameInput, type InputRef, type InputValue, type InputWrite } from "./inputs";
+import { fieldsFor, buildInput, identity, inputLabel, refOf, sameInput, type InputRef, type InputValue, type InputWrite } from "./inputs";
 
 export interface DraftEntry {
     readonly ref: InputRef;
@@ -20,6 +20,7 @@ export interface PlacementEdit {
 
 export interface PlacementDraftEntry {
     readonly section: string;
+    readonly guards?: readonly InputValue[];
     readonly before?: Records["assignment"];
     readonly after?: Records["assignment"];
     readonly current?: Records["assignment"];
@@ -73,7 +74,8 @@ export class Draft {
             mode: this.mode, state: this.state, initializesPlacement: this.initializesPlacement,
             placements: structuredClone([...this.placements.values()].map((entry) => {
                 const current = assignment(entry.section);
-                return { ...entry, current, stale: !sameAssignment(current, entry.before) };
+                return { ...entry, current, stale: !sameAssignment(current, entry.before) ||
+                    (entry.guards ?? []).some(guard => !sameInput(guard, lookup(refOf(guard.kind, guard.value)))) };
             })),
             entries: structuredClone([...this.entries.values()].map((entry) => {
                 const current = lookup(entry.ref);
@@ -87,7 +89,7 @@ export class Draft {
 
     get empty(): boolean { return this.entries.size === 0 && !this.hasPlacement; }
 
-    withPlacement(edits: readonly PlacementEdit[], lookup: AssignmentLookup, initialize: boolean): Draft {
+    withPlacement(edits: readonly PlacementEdit[], lookup: AssignmentLookup, initialize: boolean, inputs?: Lookup): Draft {
         this.requireOpen();
         const candidate = new Draft(this.mode, this.term);
         for (const [key, entry] of this.entries) candidate.entries.set(key, { ...entry });
@@ -105,7 +107,12 @@ export class Draft {
                 section: edit.section, slot: edit.slot, room: edit.room ?? null,
             };
             if (sameAssignment(before, after)) candidate.placements.delete(edit.section);
-            else candidate.placements.set(edit.section, { section: edit.section, before, after });
+            else {
+                const guards = previous?.guards ?? (["meeting", "section_meeting"] as const)
+                    .map(kind => inputs?.({kind, key:edit.section}))
+                    .filter((record): record is InputValue => record !== undefined);
+                candidate.placements.set(edit.section, { section: edit.section, before, after, guards });
+            }
         }
         return candidate;
     }
@@ -243,23 +250,49 @@ export class Draft {
                 !Object.hasOwn(keys,k) && k !== "room_penalties" && k !== "listings"));
             draft.stage({action:before ? "edit" : "add", ref, fields} as InputWrite, lookup);
         }
-        const edits = changes.placements.map(({section,before,after}) => {
+        const edits = changes.placements.map(({section,before,after,guards}) => {
+            if ((guards ?? []).some(guard => !sameInput(guard, lookup(refOf(guard.kind,guard.value))))) {
+                throw Error("Changed meeting: " + section);
+            }
             if (!sameAssignment(before, assignment(section))) throw Error("Changed assignment: " + section);
             return {section,slot:after?.slot ?? null,room:after?.room ?? null};
         });
-        return draft.withPlacement(edits, assignment, changes.initializesPlacement);
+        return draft.withPlacement(edits, assignment, changes.initializesPlacement, lookup);
     }
 
     changes(): string {
         const encode = (input?: InputValue) => input ? { value: { [input.kind]: input.value } } : null;
-        const changes: { before: object | null; after: object | null; rename: boolean }[] = [...this.entries.values()].map(({ before, after, destination }) => ({
-            before: encode(before), after: encode(after), rename: !!destination,
-        }));
+        const changes: { before: object | null; after: object | null; rename: boolean }[] = [...this.entries.values()].map(({ before, after, destination }) => {
+            const encodeTarget = (input?: InputValue) => {
+                if (!destination && input?.kind === "section_meeting" && before?.kind === "section_meeting" && before.value.meeting_id) {
+                    return encode({kind:input.kind,value:{...input.value,code:`meeting-id:${before.value.meeting_id}`}});
+                }
+                if (!destination && input?.kind === "meeting" && before?.kind === "meeting" && before.value.join_id) {
+                    return encode({kind:input.kind,value:{...input.value,code:`join-id:${before.value.join_id}`}});
+                }
+                return encode(input);
+            };
+            return {before:encodeTarget(before),after:encodeTarget(after),rename:!!destination};
+        });
         if (this.initializesPlacement) changes.push({ before: null, after: { value: { placement: {} } }, rename: false });
-        for (const { before, after } of this.placements.values()) {
+        const guarded = new Set(this.entries.keys());
+        for (const {destination} of this.entries.values()) {
+            if (destination) guarded.add(identity(destination));
+        }
+        for (const { section, before, after, guards } of this.placements.values()) {
+            for (const guard of guards ?? []) {
+                const key = identity(refOf(guard.kind, guard.value));
+                if (guarded.has(key)) continue;
+                guarded.add(key);
+                changes.push({before:encode(guard),after:encode(guard),rename:false});
+            }
+            const member = guards?.find(guard => guard.kind === "section_meeting" && guard.value.code === section);
+            const id = member?.kind === "section_meeting" && (member.value.meeting === section || member.value.contained)
+                ? member.value.meeting_id : undefined;
+            const selector = id ? `meeting-id:${id}` : section;
             changes.push({
-                before: before ? { value: { assignment: before } } : null,
-                after: after ? { value: { assignment: after } } : null,
+                before: before ? { value: { assignment: {...before, section:selector} } } : null,
+                after: after ? { value: { assignment: {...after, section:selector} } } : null,
                 rename: false,
             });
         }

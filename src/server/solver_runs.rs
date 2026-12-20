@@ -1,11 +1,11 @@
 //! Admission and routing for externally hosted solver runs.
 use super::{SchedulingService, policy, status};
-use crate::authorization::{Action, GrantScope, scope_resource};
+use crate::authorization::{Action, GrantBook, GrantScope, scope_resource};
 use crate::prepared_input::{SolverSnapshot, objective_kind};
 use crate::store::{CommitError, accounts};
 use crate::transactions::{
     CommitAuthority, Records, SchedulingTransaction, apply_changes, decode, explain_coverage, invalid, preview_commit,
-    shared_participants, snapshot_records,
+    resolve_meeting_ids, snapshot_records,
 };
 use crate::wire::record::Value;
 use crate::wire::solver_runs_server::SolverRuns;
@@ -66,6 +66,7 @@ struct Run {
 }
 
 struct Review {
+    book: Arc<GrantBook>,
     base: Snapshot,
     edited: Records,
     unavailable: BTreeMap<String, String>,
@@ -99,7 +100,8 @@ impl SchedulingService {
         admin: bool,
         id: SolveId,
     ) -> Result<(SolveJob, Review, BTreeSet<String>), CommitError> {
-        let base = self.publisher.borrow().snapshot().clone();
+        let published = Arc::clone(&self.publisher.borrow());
+        let base = published.snapshot().clone();
         if base.root != request.base {
             return Err(CommitError::Conflict(vec![b"solve base".to_vec()]));
         }
@@ -109,13 +111,12 @@ impl SchedulingService {
         }
         let (records, auth) = snapshot_records(&base)?;
         let authorization = auth.ok_or_else(|| invalid("missing authorization"))?;
-        let book = crate::authorization::GrantBook::from_wire(draft.term.clone(), authorization.clone())
-            .map_err(invalid)?
-            .with_records(&records)?;
+        let book = published.authority.as_ref().ok_or_else(|| invalid("missing published authority"))?;
         if admin && !authorization.college_administrators.iter().any(|actor| actor == owner) {
             return Err(CommitError::Forbidden);
         }
-        let authority = CommitAuthority { book: &book, actor: owner, college_admin: admin, term: &draft.term };
+        let authority = CommitAuthority { book, limits: None, actor: owner, college_admin: admin, term: &draft.term };
+        let draft = resolve_meeting_ids(&draft, &records)?.into_owned();
         let tx = SchedulingTransaction::parse(&draft)?;
         let mut edited = apply_changes(&records, &tx.changes)?;
         let projected = tx.project_prior_placement(&records, &edited)?;
@@ -143,50 +144,46 @@ impl SchedulingService {
             }
             Ok::<_, CommitError>(resource)
         };
-        let participants = shared_participants(&edited)?;
         let mut general = BTreeMap::new();
         let mut personal = BTreeMap::new();
-        let requested: BTreeSet<_> = request.sections.iter().collect();
+        let mut requested: BTreeSet<_> = request.sections.iter().collect();
         if requested.len() != request.sections.len() {
             return Err(invalid("duplicate requested activity"));
+        }
+        for (i, partner) in source.input.partners.iter().enumerate() {
+            if let Some(p) = partner
+                && requested.contains(&source.input.sections[i].name)
+            {
+                requested.insert(&source.input.sections[p.other].name);
+            }
         }
         for section in &source.input.sections {
             if !requested.is_empty() && !requested.contains(&section.name) {
                 continue;
             }
-            let mut all = Some(BTreeSet::new());
-            let mut own = Some(BTreeSet::new());
-            for member in std::iter::once(&section.name).chain(participants.get(&section.name).into_iter().flatten()) {
-                let assignment = target(format!("assignment/{member}"))?;
-                let resource = assignment.in_term(&draft.term);
-                let on_roster = assignment.instructors.iter().any(|name| name == owner);
-                let chain = |action| {
-                    if admin {
-                        Ok(book.allows(owner, true, action, resource).map_err(invalid)?.then(BTreeSet::new))
-                    } else {
-                        book.issuers(owner, action, resource).map_err(invalid)
-                    }
-                };
-                let general_chain = chain(Action::Placement)?;
-                let personal_chain = if !on_roster {
-                    None
-                } else if general_chain.is_some() {
-                    general_chain.clone()
+            let assignment = target(format!("assignment/{}", section.name))?;
+            let assignment = book.committed_placement(&assignment);
+            let resource = assignment.in_term(&draft.term);
+            let on_roster = assignment.instructors.iter().any(|name| name == owner);
+            let chain = |action| {
+                if admin {
+                    Ok(book.allows(owner, true, action, resource).map_err(invalid)?.then(BTreeSet::new))
                 } else {
-                    chain(Action::PersonalPlacement)?
-                };
-                for (result, grant) in [(&mut all, general_chain), (&mut own, personal_chain)] {
-                    if let (Some(current), Some(grant)) = (result.as_mut(), grant) {
-                        current.extend(grant);
-                    } else {
-                        *result = None;
-                    }
+                    book.issuers(owner, action, resource).map_err(invalid)
                 }
-            }
-            if let Some(issuers) = all {
+            };
+            let general_chain = chain(Action::Placement)?;
+            let personal_chain = if !on_roster {
+                None
+            } else if general_chain.is_some() {
+                general_chain.clone()
+            } else {
+                chain(Action::PersonalPlacement)?
+            };
+            if let Some(issuers) = general_chain {
                 general.insert(section.name.clone(), issuers);
             }
-            if let Some(issuers) = own {
+            if let Some(issuers) = personal_chain {
                 personal.insert(section.name.clone(), issuers);
             }
         }
@@ -238,7 +235,7 @@ impl SchedulingService {
             issuers.extend(selected[section].iter().cloned());
         }
         if personal_mode {
-            for change in &tx.changes {
+            for change in tx.changes.iter().filter(|change| change.before != change.after) {
                 if change.key.strip_prefix(b"preferences/") == Some(owner.as_bytes()) {
                     continue;
                 }
@@ -330,6 +327,7 @@ impl SchedulingService {
                 renamed_sections,
                 personal: personal_mode,
                 authorization: Arc::new(authorization),
+                book: Arc::clone(book),
             },
             issuers,
         ))
@@ -389,11 +387,8 @@ fn review_candidate(review: &Review, proposal: &mut SolvePreview, owner: &str, a
     }
     draft.changes.retain(|change| change.before != change.after);
     let score = if review.personal {
-        let book =
-            crate::authorization::GrantBook::from_wire(draft.term.clone(), review.authorization.as_ref().clone())
-                .map_err(invalid)?
-                .with_records(&base)?;
-        let authority = CommitAuthority { book: &book, actor: owner, college_admin: admin, term: &draft.term };
+        let book = &review.book;
+        let authority = CommitAuthority { book, limits: None, actor: owner, college_admin: admin, term: &draft.term };
         let transaction = SchedulingTransaction::parse(&draft)?;
         let mut records = apply_changes(&base, &transaction.changes)?;
         let before = transaction.project_prior_placement(&base, &records)?;
@@ -1014,12 +1009,7 @@ mod tests {
         };
         let section = |code: &str| {
             [
-                Value::Section(Section {
-                    code: code.into(),
-                    course: "CS 1000".into(),
-                    department: "Computing".into(),
-                    ..Default::default()
-                }),
+                Value::Section(Section { code: code.into(), course: "CS 1000".into(), ..Default::default() }),
                 Value::SectionMeeting(SectionMeeting {
                     code: format!("{code}.1"),
                     meeting: format!("{code}.1"),

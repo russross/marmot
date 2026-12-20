@@ -65,6 +65,7 @@ pub fn owned_input() -> Input {
             })
             .collect(),
         section_blocks: Vec::new(),
+        partners: Vec::new(),
         #[cfg(feature = "search")]
         restricted_rooms: Default::default(),
         time_slot_conflicts: vec![vec![true, false, false], vec![false, true, false], vec![false, false, true]],

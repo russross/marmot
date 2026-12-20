@@ -46,8 +46,8 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
         (Some(Value::Section(a)), Some(Value::Section(b))) => {
             if a.enrollment_term != b.enrollment_term
                 || a.historical_enrollment != b.historical_enrollment
-                || (&a.code, &a.course, &a.department, a.seats_capacity, a.waitlist_capacity, &a.campus)
-                    != (&b.code, &b.course, &b.department, b.seats_capacity, b.waitlist_capacity, &b.campus)
+                || (&a.code, &a.course, a.seats_capacity, a.waitlist_capacity, &a.campus)
+                    != (&b.code, &b.course, b.seats_capacity, b.waitlist_capacity, &b.campus)
             {
                 actions.push(SectionRegistration);
             }
@@ -70,22 +70,35 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             ) {
                 actions.push(SectionDelivery);
             }
+            if a.allocations != b.allocations {
+                actions.push(EditAllocation);
+            }
             if a.faculty != b.faculty {
                 actions.push(SectionRoster);
             }
-            if a.primary_section != b.primary_section {
-                actions.push(SectionListings);
-            }
         }
         (Some(Value::SectionMeeting(a)), Some(Value::SectionMeeting(b))) => {
+            if (&a.rooms, &a.room_tags) != (&b.rooms, &b.room_tags) {
+                actions.push(SectionRoomOptions);
+            }
+            if (&a.slots, &a.slot_tags) != (&b.slots, &b.slot_tags) {
+                actions.push(SectionTimeOptions);
+            }
             if a.counts_toward_contact != b.counts_toward_contact {
                 actions.push(SectionDelivery);
             }
             if a.attending_faculty != b.attending_faculty {
                 actions.push(SectionRoster);
             }
-            if (&a.meeting, a.within_section, a.participates_in_curriculum, a.participates_in_matching, &a.reason)
-                != (&b.meeting, b.within_section, b.participates_in_curriculum, b.participates_in_matching, &b.reason)
+            if a.contained != b.contained
+                || (&a.meeting, a.within_section, a.participates_in_curriculum, a.participates_in_matching, &a.reason)
+                    != (
+                        &b.meeting,
+                        b.within_section,
+                        b.participates_in_curriculum,
+                        b.participates_in_matching,
+                        &b.reason,
+                    )
             {
                 actions.push(SectionListings);
             }
@@ -105,7 +118,12 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             if (&a.slots, &a.slot_tags) != (&b.slots, &b.slot_tags) {
                 actions.push(SectionTimeOptions);
             }
-            if (&a.overlaps, &a.room_exceptions, &a.reason) != (&b.overlaps, &b.room_exceptions, &b.reason) {
+            if a.manager != b.manager {
+                actions.push(HandoffMeeting);
+            }
+            if a.cross_listed != b.cross_listed
+                || (&a.overlaps, &a.room_exceptions, &a.reason) != (&b.overlaps, &b.room_exceptions, &b.reason)
+            {
                 actions.push(SectionListings);
             }
         }
@@ -175,6 +193,16 @@ pub fn changed_facets(before: Option<&Value>, after: Option<&Value>) -> Vec<Acti
             }
         }
         (before, after) => {
+            for member in before.into_iter().chain(after) {
+                if let Value::SectionMeeting(m) = member {
+                    if !m.rooms.is_empty() || !m.room_tags.is_empty() {
+                        actions.push(SectionRoomOptions);
+                    }
+                    if !m.slots.is_empty() || !m.slot_tags.is_empty() {
+                        actions.push(SectionTimeOptions);
+                    }
+                }
+            }
             actions.extend(before.into_iter().flat_map(facets).copied());
             for action in after.into_iter().flat_map(facets).copied() {
                 if !actions.contains(&action) {
@@ -207,6 +235,7 @@ fn facets(value: &Value) -> &'static [Action] {
         Value::ConflictGroup(_) | Value::StudentGroup(_) | Value::AntiConflict(_) => &[CurriculumRule],
         Value::Assignment(_) | Value::Placement(_) => &[Placement],
         Value::PreparedMeeting(_)
+        | Value::PreparedJoin(_)
         | Value::SectionConflict(_)
         | Value::Diagnostic(_)
         | Value::PlacementScore(_)
@@ -290,11 +319,7 @@ mod tests {
         assert_eq!(changed_facets(None, Some(&after)), facets(&after));
 
         let section = Section { code: "CS 1010-01".into(), ..Default::default() };
-        let updated =
-            Section { faculty: vec!["Alice".into()], primary_section: Some("CS 1010-02".into()), ..section.clone() };
-        assert_eq!(
-            changed_facets(Some(&Value::Section(section)), Some(&Value::Section(updated))),
-            [SectionRoster, SectionListings]
-        );
+        let updated = Section { faculty: vec!["Alice".into()], ..section.clone() };
+        assert_eq!(changed_facets(Some(&Value::Section(section)), Some(&Value::Section(updated))), [SectionRoster]);
     }
 }

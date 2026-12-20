@@ -1,12 +1,18 @@
 Transactions
 ============
 
+The repository design in `spec/authority.md` revises authorization against a prepared snapshot. The current contract below remains in force until migration.
+
 Current optimistic write contract
 ---------------------------------
 
-A CommitRequest carries a nonempty operation ID, term, ordered changes and optional solve metadata and score review. Each change supplies whole canonical before and after Record values, either of which may be absent, and a rename flag. Require unique touched keys. Creates expect absence and deletes expect the original value. Compare the registration and its teaching roster, each membership, and each physical meeting as separate whole records. Apply the [meeting rename and transfer rules](meetings.md#meeting-keys-and-renames) before validating the prospective graph. A preference list and an availability record each compare as a whole. Placement presence and each assigned activity have separate keys. Removing the placement requires removing its assignments in the same transaction and discards its solver metadata.
+A CommitRequest carries a nonempty operation ID, term, ordered changes and optional solve metadata and score review. Each change supplies whole canonical before and after Record values, either of which may be absent, and a rename flag. Require unique touched keys. Creates expect absence and deletes expect the original value. Compare the registration and its teaching roster, each membership, and each physical meeting as separate whole records. Apply the [meeting rename rules](meetings.md#meeting-keys-and-renames) before validating the prospective graph. A preference list and an availability record each compare as a whole. Placement presence and each assigned activity have separate keys. Removing the placement requires removing its assignments in the same transaction and discards its solver metadata.
 
 Serialize writers through SQLite BEGIN IMMEDIATE. Resolve an authenticated exact retry from the durable receipt, returning the original root even if newer roots exist. The receipt binds the original account, requested acting context, and request bytes. Account renames cascade to receipts. Deleting an account leaves a reserved operation ID without an owner, so an account created later under the same name cannot claim it. Reject reuse with a different request. Compare before-values with committed values. Value equality permits a change away and back. A snapshot root identifies the preview base and imposes no global CAS. Expand renames against the prospective state, compare source and destination, and cascade current references while preserving other fields. Validate the complete resulting state, including collisions for swaps and moves. Initial placement creation expects absence. An eviction must be explicit.
+A scheduling change with identical before and after records checks a precondition without editing that record. Apply the comparison under the same writer lock as the other changes. Read preconditions do not broaden the set of edits that requires authorization.
+Resolve stable meeting, membership, and assignment targets under the writer lock against the same committed records used for before-value checks. An exact retry is resolved from its receipt before looking up an ID in the current snapshot.
+
+
 
 Prepare and hash before writing. Commit the full record delta and operation receipt atomically. Publish only after durability under the same writer lock. A failed group changes nothing. Projection of an obsolete assignment leaves its stored before-value available for repair. After a lost reply, retry the identical request with the same ID. A conflict requires a new review before changing before-values.
 

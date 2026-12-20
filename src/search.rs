@@ -352,7 +352,8 @@ pub(crate) fn warmup_scoped(
         for &section in pins {
             let placement = &baseline.placements[section];
             if let Some(time) = placement.time_slot {
-                move_section(input, &mut start_schedule, section, time, &placement.room);
+                let paired = input.partner(section).and_then(|p| baseline.placements[p.other].time_slot);
+                move_section(input, &mut start_schedule, section, TimeChoice { slot: time, paired }, &placement.room);
             }
         }
     }
@@ -371,9 +372,9 @@ pub(crate) fn warmup_scoped(
 
                 // find the number of placement options for this section
                 let mut count = 0;
-                'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
+                'time_loop: for time_slot in input.choices(section) {
                     for maybe_room in &rooms_adapter(&input.sections[section].rooms) {
-                        if !input.allows_destination(section, time_slot, *maybe_room) {
+                        if !input.allows_choice(section, time_slot, *maybe_room) {
                             continue;
                         }
                         match schedule.has_hard_conflict(input, section, time_slot, maybe_room, pins) {
@@ -408,9 +409,9 @@ pub(crate) fn warmup_scoped(
 
             // find that placement
             let mut count = 0;
-            'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
+            'time_loop: for time_slot in input.choices(section) {
                 for maybe_room in &rooms_adapter(&input.sections[section].rooms) {
-                    if !input.allows_destination(section, time_slot, *maybe_room) {
+                    if !input.allows_choice(section, time_slot, *maybe_room) {
                         continue;
                     }
                     match schedule.has_hard_conflict(input, section, time_slot, maybe_room, pins) {
@@ -465,8 +466,13 @@ pub(crate) fn warmup_scoped(
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Move {
     pub section: usize,
-    pub time_slot: Option<usize>,
+    pub time_slot: Option<TimeChoice>,
     pub room: Option<usize>,
+}
+
+fn same_time(input: &Input, schedule: &Schedule, section: usize, time: TimeChoice) -> bool {
+    schedule.placements[section].time_slot == Some(time.slot)
+        && input.partner(section).is_none_or(|p| schedule.placements[p.other].time_slot == time.paired)
 }
 
 pub fn climb(input: &Input, schedule: &mut Schedule, log: &mut Vec<PlacementLog>, taboo: &[usize]) {
@@ -503,15 +509,13 @@ pub fn climb(input: &Input, schedule: &mut Schedule, log: &mut Vec<PlacementLog>
             }
 
             // try each time slot/room combination
-            'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
+            'time_loop: for time_slot in input.choices(section) {
                 for room in rooms_adapter(&input.sections[section].rooms) {
-                    if !input.allows_destination(section, time_slot, room) {
+                    if !input.allows_choice(section, time_slot, room) {
                         continue;
                     }
                     // the current location is off limits, i.e., no moves that do not move anything
-                    if schedule.placements[section].time_slot == Some(time_slot)
-                        && schedule.placements[section].room == room
-                    {
+                    if same_time(input, schedule, section, time_slot) && schedule.placements[section].room == room {
                         continue;
                     }
 
@@ -574,16 +578,15 @@ pub fn step_down(input: &Input, schedule: &mut Schedule, walk: &mut Walk) -> boo
         }
 
         // try each time slot
-        'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
+        'time_loop: for time_slot in input.choices(section) {
             for room in rooms_adapter(&input.sections[section].rooms) {
-                if !input.allows_destination(section, time_slot, room) {
+                if !input.allows_choice(section, time_slot, room) {
                     continue;
                 }
                 let candidate = Move { section, time_slot: Some(time_slot), room };
 
                 // the current location is off limits, i.e., no moves that do not move anything
-                if schedule.placements[section].time_slot == candidate.time_slot
-                    && schedule.placements[section].room == candidate.room
+                if same_time(input, schedule, section, time_slot) && schedule.placements[section].room == candidate.room
                 {
                     continue;
                 }
@@ -695,15 +698,13 @@ fn dfs_helper(
         }
 
         // try each time slot/room combination
-        'time_loop: for &TimeSlotWithOptionalPriority { time_slot, .. } in &input.sections[section].time_slots {
+        'time_loop: for time_slot in input.choices(section) {
             for room in rooms_adapter(&input.sections[section].rooms) {
-                if !input.allows_destination(section, time_slot, room) {
+                if !input.allows_choice(section, time_slot, room) {
                     continue;
                 }
                 // the current location is off limits, i.e., no moves that do not move anything
-                if schedule.placements[section].time_slot == Some(time_slot)
-                    && schedule.placements[section].room == room
-                {
+                if same_time(input, schedule, section, time_slot) && schedule.placements[section].room == room {
                     continue;
                 }
 

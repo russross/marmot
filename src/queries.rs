@@ -1,4 +1,6 @@
 //! Snapshot-local adjacency and selection over the public record projection.
+mod footnotes;
+
 use crate::relationships::ListingSelectors;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
@@ -89,8 +91,13 @@ fn index(rows: &[Json]) -> Vec<Edges> {
         let field = |f: &str| v[f].as_str().unwrap_or_default();
         let owner = k.rsplit_once('.').map_or(k, |x| x.0);
         match r["kind"].as_str().unwrap_or_default() {
+            "footnote" => link(i, "listing", get("section", field("section")), "footnotes", None),
             "section" => {
-                link(i, "owner", get("department", field("department")), "sections", None);
+                if let Some(course) = get("course", field("course"))
+                    && let Some(d) = rows[course]["value"]["department"].as_str()
+                {
+                    link(i, "owner", get("department", d), "sections", None);
+                }
                 link(i, "offering", get("course", field("course")), "sections", None);
                 for f in strings(&v["faculty"]) {
                     link(i, "instructors", get("faculty", f), "teaches", None)
@@ -104,6 +111,7 @@ fn index(rows: &[Json]) -> Vec<Edges> {
             }
             "course" => link(i, "owner", get("department", field("department")), "courses", None),
             "program" => link(i, "owner", get("department", field("department")), "programs", None),
+            "anti_conflict" => link(i, "program", get("program", field("program")), "antiConflicts", None),
             "student_group" | "conflict_group" => {
                 let Some(p) = get("program", field("program")) else { continue };
                 let student = r["kind"] == "student_group";
@@ -135,12 +143,13 @@ fn index(rows: &[Json]) -> Vec<Edges> {
                     }
                 }
             }
-            "section_meeting" => {
-                link(i, "listing", get("section", owner), "memberships", None);
-                link(i, "physical", get("meeting", field("meeting")), "memberships", None);
-            }
-            "meeting" => {
-                link(i, "owner", get("section", owner), "ownedMeetings", None);
+            "section_meeting" | "meeting" => {
+                if r["kind"] == "meeting" {
+                    link(i, "owner", get("section", owner), "ownedMeetings", None);
+                } else {
+                    link(i, "listing", get("section", owner), "memberships", None);
+                    link(i, "physical", get("meeting", field("meeting")), "memberships", None);
+                }
                 for (names, edge, kind) in [
                     ("rooms", "explicitRooms", "room"),
                     ("slots", "explicitSlots", "slot"),
@@ -189,6 +198,13 @@ fn index(rows: &[Json]) -> Vec<Edges> {
                 link(i, "physical", get("meeting", k), "effectiveAssignment", None);
                 for f in ["slot", "room"] {
                     link(i, f, get(f, field(f)), "", None);
+                }
+            }
+            "prepared_join" => {
+                link(i, "schedule", get("meeting", field("schedule")), "join", None);
+                link(i, "manager", get("department", field("manager")), "", None);
+                for member in strings(&v["members"]) {
+                    link(i, "components", get("section_meeting", member), "join", None);
                 }
             }
             "prepared_meeting" => {
@@ -244,6 +260,9 @@ fn index(rows: &[Json]) -> Vec<Edges> {
 }
 impl Graph {
     pub fn new(fields: Json, links: Json, mut rows: Vec<Json>) -> Self {
+        if fields.get("footnote").is_some() {
+            rows.extend(footnotes::derive(&rows));
+        }
         let mut occurrences = BTreeMap::new();
         for row in &mut rows {
             if row["ref"]["kind"] == "violation" {
@@ -285,7 +304,7 @@ impl Graph {
         }
         let mut result: Set = if let Some(value) = start.get("key") {
             if string(value)?.trim().is_empty()
-                || matches!(k.as_str(), "conflict_group" | "student_group")
+                || matches!(k.as_str(), "conflict_group" | "student_group" | "anti_conflict")
                     && (!start["department"].is_string() || !start["program"].is_string())
             {
                 return Err("Incomplete key".into());

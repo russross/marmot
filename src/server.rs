@@ -1,7 +1,8 @@
 //! Scheduling transactions and publication of their natural-key snapshot.
+use crate::authorization::record_key;
 use crate::store::{
-    Change, CommitError, ReceiptContext, Records, Store, accounts, calendar, catalog, facilities, organization,
-    policies, sections,
+    Change, CommitError, ReceiptContext, Records, Store, accounts, calendar, catalog, facilities, meetings,
+    organization, policies, sections,
 };
 use crate::sync::wire::accounts_server::Accounts;
 use crate::sync::wire::record::Value;
@@ -24,7 +25,10 @@ mod proposals;
 mod solver_runs;
 #[cfg(test)]
 use crate::transactions::cascade;
-use crate::transactions::{CommitAuthority, Rename, SchedulingTransaction, canonical, decode, invalid, prepare};
+use crate::transactions::{
+    CommitAuthority, Rename, SchedulingTransaction, apply_changes, canonical, decode, has_stable_meeting_refs, invalid,
+    prepare, resolve_meeting_ids,
+};
 use logging::{Effects, TransactionLog};
 
 #[derive(Clone)]
@@ -179,9 +183,23 @@ impl Scheduling for SchedulingService {
 impl SchedulingService {
     fn commit_request(&self, request: CommitRequest, token: &[u8], college_admin: bool) -> Result<Root, Status> {
         let mut log = TransactionLog::new("scheduling", &request.operation_id, &request.term, college_admin);
-        let parsed = SchedulingTransaction::parse(&request);
-        if let Ok(transaction) = &parsed {
+        let stable = has_stable_meeting_refs(&request);
+        let parsed = (!stable).then(|| SchedulingTransaction::parse(&request)).transpose();
+        if let Ok(Some(transaction)) = &parsed {
             log.requested.extend(transaction.changes.iter().map(|change| logging::kind(&change.key)));
+        }
+        if stable {
+            for change in &request.changes {
+                if let Some(key) = change
+                    .after
+                    .as_ref()
+                    .or(change.before.as_ref())
+                    .and_then(|record| record.value.as_ref())
+                    .and_then(record_key)
+                {
+                    log.requested.insert(logging::kind(key.as_bytes()));
+                }
+            }
         }
         if request.solve_metadata.is_some() {
             log.requested.insert("solve_metadata".to_owned());
@@ -197,22 +215,33 @@ impl SchedulingService {
             self.store
                 .commit(
                     &request.operation_id,
-                    &transaction.changes,
+                    transaction.as_ref().map_or(&[], |tx| tx.changes.as_slice()),
                     |db| {
                         let account = accounts::authenticate(db, token)?;
                         log.actor.replace(Some(account.name.clone()));
                         Ok(policy::receipt_context(account.name, college_admin, b"scheduling", &request_identity))
                     },
                     |db, base, records| {
+                        let resolved;
+                        let transaction = if stable {
+                            resolved = SchedulingTransaction::parse(resolve_meeting_ids(&request, base)?.as_ref())?;
+                            *records = apply_changes(base, &resolved.changes)?;
+                            &resolved
+                        } else {
+                            transaction.as_ref().expect("non-stable transaction was parsed")
+                        };
                         log.preconditions.set(true);
                         let account = accounts::authenticate(db, token)?;
                         if college_admin && !account.college_administrator {
                             return Err(CommitError::Forbidden);
                         }
                         let limits = account.dependent.as_ref().filter(|d| d.restricted).map(|d| d.grants.as_slice());
-                        let book = policies::load(db, &request.term)?.with_records(base)?.select_grants(limits);
+                        // Store::commit holds the writer lock through publication, including policy changes.
+                        let current = Arc::clone(&self.publisher.borrow());
+                        let book =
+                            current.authority.as_deref().ok_or_else(|| invalid("missing published authority"))?;
                         let authority =
-                            CommitAuthority { book: &book, actor: &account.name, college_admin, term: &request.term };
+                            CommitAuthority { book, limits, actor: &account.name, college_admin, term: &request.term };
                         let evaluated =
                             transaction.evaluate(base, records, &authority, false, || log.authorized.set(true))?;
                         for rename in &transaction.renames {
@@ -251,7 +280,12 @@ impl SchedulingService {
                             Ok(matches!(records.get(key.as_bytes()).map(|bytes| decode(bytes)).transpose()?,
                             Some(Value::Faculty(faculty)) if faculty.department == department))
                         })?;
-                        let next = policy::published(db, records, evaluated.published)?;
+                        let scheduling = if meetings::assign_ids(db, base, records, &evaluated.renames)? {
+                            prepare(records, &BTreeSet::new())?
+                        } else {
+                            evaluated.published
+                        };
+                        let next = policy::published(db, records, scheduling)?;
                         log.effects.replace(Effects::collect(
                             base,
                             records,
@@ -295,22 +329,16 @@ fn sync_policy_targets(
             virtual_keys.insert(format!("availability/{faculty}"));
             virtual_keys.insert(format!("preferences/{faculty}"));
         }
-        if let Some(section) = key.strip_prefix("section/") {
-            virtual_keys.insert(format!("anti_conflict/{section}"));
-        }
         if let Some(selector) = key.strip_prefix("section_meeting/") {
             virtual_keys.insert(format!("assignment/{selector}"));
-            virtual_keys.insert(format!("anti_conflict/{selector}"));
         }
     }
     targets.extend(virtual_keys.iter().map(|key| ("record", key.as_str())));
     let mut virtual_renames = Vec::new();
     for (old, new) in &renames {
-        for (kind, derived) in [
-            ("faculty/", &["availability/", "preferences/"][..]),
-            ("section/", &["anti_conflict/"][..]),
-            ("section_meeting/", &["anti_conflict/", "assignment/"][..]),
-        ] {
+        for (kind, derived) in
+            [("faculty/", &["availability/", "preferences/"][..]), ("section_meeting/", &["assignment/"][..])]
+        {
             if let (Some(old), Some(new)) = (old.strip_prefix(kind), new.strip_prefix(kind)) {
                 virtual_renames
                     .extend(derived.iter().map(|prefix| (format!("{prefix}{old}"), format!("{prefix}{new}"))));
@@ -622,7 +650,6 @@ mod tests {
             Value::Section(Section {
                 code: "CS 1010-01".into(),
                 course: "CS 1010".into(),
-                department: "Computing".into(),
                 faculty: vec!["Ada".into()],
                 ..Default::default()
             }),
@@ -672,7 +699,6 @@ mod tests {
             values.push(Value::Section(Section {
                 code: code.into(),
                 course: "CS 1010".into(),
-                department: "Computing".into(),
                 faculty: vec!["Ada".into()],
                 ..Default::default()
             }));
@@ -727,7 +753,6 @@ mod tests {
         for code in ["CS 1010-01", "CS 1010-02"] {
             values.push(Value::Section(Section {
                 code: code.into(),
-                department: "Computing".into(),
                 course: "CS 1010".into(),
                 faculty: vec!["Ada".into()],
                 ..Default::default()
@@ -777,12 +802,7 @@ mod tests {
             }),
         ]);
         for code in ["CS 1010-01", "CS 1010-02"] {
-            seed.push(Value::Section(Section {
-                code: code.into(),
-                course: "CS 1010".into(),
-                department: "Computing".into(),
-                ..Section::default()
-            }));
+            seed.push(Value::Section(Section { code: code.into(), course: "CS 1010".into(), ..Section::default() }));
             seed.push(membership(code));
             seed.push(Value::Meeting(Meeting {
                 code: format!("{code}.1"),
@@ -811,6 +831,18 @@ mod tests {
             ],
         );
         let root = service.commit_request(first.clone(), &token, true).unwrap();
+        service
+            .store
+            .inspect(|db| {
+                let mut rows = db.prepare(
+                    "SELECT a.meeting_id=m.meeting_id,a.join_id IS NULL
+                FROM assignment a JOIN section_meeting m ON m.code=a.section",
+                )?;
+                assert_eq!(rows.next()?, sqlite::State::Row);
+                assert_eq!((rows.read::<i64, _>(0)?, rows.read::<i64, _>(1)?), (1, 1));
+                Ok(())
+            })
+            .unwrap();
         drop(service);
         let (service, _) = SchedulingService::open(&database).unwrap();
         assert_eq!(service.publisher.borrow().root(), root);

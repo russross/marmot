@@ -1,18 +1,27 @@
 Scheduling relationships
 ========================
 
+The repository design in `spec/authority.md` revises ownership and membership edges. The current contract below remains in force until migration.
+
 Use the natural identities in [input](input.md) and [meetings](meetings.md). For a term snapshot build typed adjacency indexes keyed by reference. Inverses reflect the same facts. Query traversal never confers edit authority. Each relation yields distinct targets. Retain the originating curriculum groups for explanation. Assignment keys and numbered membership keys remain distinct even where strings coincide.
 
 | Forward traversal                     | Reverse traversal                    | Definition or source                                                          |
 |---------------------------------------|--------------------------------------|-------------------------------------------------------------------------------|
 | section.offering                      | course.sections                      | Original registration course                                                  |
-| section.owner                         | department.sections                  | Explicit listing department, independently of instructor and course           |
+| section.owner                         | department.sections                  | Department of the course, independent of instructor affiliation           |
 | faculty.home                          | department.faculty                   | Authored affiliation                                                          |
 | section.instructors                   | faculty.teaches                      | Assigned roster, including unscheduled sections                               |
 | section.memberships                   | section_meeting.listing              | Local numbered participation records                                          |
+| section_meeting.explicitRooms         |                                      | Individual member room requirements                                           |
+| section_meeting.explicitSlots         |                                      | Individual member time requirements                                           |
+| section_meeting.roomTags              |                                      | Individual member room groups                                                 |
+| section_meeting.slotTags              |                                      | Individual member time groups                                                 |
 | section_meeting.physical              | meeting.memberships                  | Direct reference to the physical owner                                        |
 | meeting.owner                         | section.ownedMeetings                | Unique owning listing                                                         |
 | meeting.prepared                      | prepared_meeting.source              | Same physical key, effective facts from preparation                           |
+| meeting.join                           | prepared_join.schedule              | Stable join with the physical scheduling record                               |
+| section_meeting.join                   | prepared_join.components            | Stable join containing this authored component                                 |
+| prepared_join.manager                 |                                      | Department responsible for shared scheduling                                  |
 | prepared_meeting.attendees            | faculty.attends                      | Union after contributions and additions                                       |
 | prepared_meeting.eligibleRooms        | room.eligibleMeetings                | Prepared room choices, independent of occupancy and actor                     |
 | room.allocatedTo                      | department.allocatedRooms            | Explicit allocation, empty authored list expands to all departments           |
@@ -36,3 +45,9 @@ Meeting choices expose explicit options, authored tags and prepared domains sepa
 When both meeting arrays are empty, link the physical endpoints in `first` and `second`. For grouped conflicts, link the union of `first_meetings` and `second_meetings` and retain one conflict record. The offering identifiers in a grouped conflict do not identify meetings. Link participants regardless of priority or current placement.
 
 Read access is universal. A read identifies the typed record or the source, edge name and target of a traversal. For aggregates and projections, read access covers all contributing facts. A writable relationship maps separately to its managing resource and action.
+
+
+Named anti-conflicts
+--------------------
+
+Follow `program.antiConflicts` and its inverse `anti_conflict.program` for ownership. Source and target references express scheduling constraints.

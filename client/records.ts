@@ -12,6 +12,10 @@ type Preference = {
 };
 
 export interface Records {
+    footnote: {
+        section: string; kind: "cross_listing" | "shared_meeting" | "multiple_meetings" | "participation";
+        summary: string; detail: string; related: { kind: "section"; key: string }[];
+    };
     workload: FacultyWorkload;
     lint: Lint;
     violation: {priority:number; message:string; meetings:readonly string[]};
@@ -33,19 +37,27 @@ export interface Records {
         rotation_details: string[]; rotation_hiatus: boolean | null;
         planned: boolean | null; requested_sections: number | null; faculty_pool: string[];
     };
+    prepared_join: {
+        id: string; schedule: string; manager: string; members: string[]; meeting_ids: string[];
+        contained: string | null; cross_listed: boolean;
+    };
     prepared_meeting: {
+        contained_by: string | null;
         code: string; department: string; owner: string; rooms: string[]; slots: string[]; faculty: string[];
         requires_room: boolean; preference_faculty: string[]; listings: string[]; credit_hours: number | null;
         room_penalties: { room: string; priority: number }[]; reserves_room: boolean; room_shares: {room: string; other: string}[];
     };
     section: {
-        code: string; course: string; department: string; faculty: string[]; primary_section: string | null;
+        allocations: { faculty: string; credits: number }[];
+        code: string; course: string; faculty: string[];
         contact_hours: number | null; schedule_type: string | null; enrollment_classification: string | null; delivery_method: string | null;
         enrollment_term: string | null; historical_enrollment: number | null;
         unscheduled: boolean; credit_hours: number | null; campus: string | null;
         workload_credits: number | null; seats_capacity: number | null; waitlist_capacity: number | null;
     };
     meeting: {
+        cross_listed: boolean;
+        manager: string | null; join_id: string | null;
         code: string; rooms: string[]; slots: string[]; room_tags: string[]; slot_tags: string[];
         requires_room: boolean; display_only: boolean; contact_hours: number | null; schedule_type: string | null;
         additional_faculty: string[]; reason: string;
@@ -54,6 +66,9 @@ export interface Records {
         room_exceptions: { room: string; other: string; reason: string; contained: boolean }[];
     };
     section_meeting: {
+        contained: boolean;
+        meeting_id: string | null;
+        rooms: string[]; slots: string[]; room_tags: string[]; slot_tags: string[];
         code: string; meeting: string; attending_faculty: { names: string[] } | null;
         counts_toward_contact: boolean | null; within_section: boolean | null;
         participates_in_curriculum: boolean | null; participates_in_matching: boolean | null; reason: string;
@@ -79,7 +94,7 @@ export interface Records {
     conflict_group: Affiliated & {
         description: string | null; program: string; priority: number; reduction: number | null; courses: string[]; sections: string[]; includes: string[];
     };
-    anti_conflict: { section: string; priority: number; courses: string[]; sections: string[] };
+    anti_conflict: { department: string; program: string; name: string; section: string; priority: number; courses: string[]; sections: string[] };
     section_conflict: { first: string; second: string; priority: number; first_meetings: string[]; second_meetings: string[] };
     assignment: { section: string; slot: string; room: string | null };
     placement: object;

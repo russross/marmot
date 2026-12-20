@@ -240,6 +240,32 @@ message SchedulingRestriction {
   string action = 3;
   PolicyScope scope = 4;
 }
+message PolicyGroup {
+  string name = 1;
+  repeated string accounts = 2;
+}
+message PolicyRole {
+  string name = 1;
+  repeated string actions = 2;
+}
+message PolicyRoleAssignment {
+  string name = 1;
+  string role = 2;
+  optional string account = 3;
+  optional string group = 4;
+  PolicyScope scope = 5;
+  string issuer = 6;
+}
+message RoleConfiguration {
+  repeated PolicyGroup groups = 1;
+  repeated PolicyRole roles = 2;
+  repeated PolicyRoleAssignment assignments = 3;
+}
+message CustomPolicy {
+  string name = 1;
+  string source = 2;
+  string author = 3;
+}
 message AuthorizationState {
   uint32 schema_version = 1;
   repeated string college_administrators = 2;
@@ -250,6 +276,8 @@ message AuthorizationState {
   uint32 protected_score_prefix = 7;
   repeated string password_self_service = 8;
   bool protect_placement_only = 9;
+  repeated CustomPolicy custom_policies = 10;
+  RoleConfiguration roles = 11;
 }
 message SchedulingClosure {
   optional string department = 1;
@@ -283,6 +311,7 @@ message DepartmentAccess {
   string account = 3;
   Kind kind = 4;
   bool enabled = 5;
+  optional string source = 6;
 }
 message ScoreProtection {
   uint32 prefix = 1;
@@ -299,6 +328,9 @@ message PolicyChange {
     uint32 set_protected_score_prefix = 7;
     DepartmentAccess set_department_access = 8;
     ScoreProtection set_score_protection = 9;
+    CustomPolicy install_custom_policy = 10;
+    string remove_custom_policy = 11;
+    RoleConfiguration set_role_configuration = 12;
   }
 }
 message PolicyChangeRequest {
@@ -327,12 +359,17 @@ message Slot {
   uint32 start = 3;
   uint32 duration = 4;
 }
+message TeachingAllocation {
+  string faculty = 1;
+  double credits = 2;
+}
 message Section {
+  repeated TeachingAllocation allocations = 25;
   string code = 1;
-  string department = 2;
+  reserved 2;
   string course = 3;
   repeated string faculty = 6;
-  optional string primary_section = 10;
+  reserved 10;
   bool unscheduled = 12;
   optional double credit_hours = 13;
   optional double workload_credits = 15;
@@ -347,6 +384,12 @@ message Section {
   optional uint32 historical_enrollment = 24;
 }
 message SectionMeeting {
+  bool contained = 14;
+  repeated string rooms = 10;
+  repeated string slots = 11;
+  repeated string room_tags = 12;
+  repeated string slot_tags = 13;
+  optional string meeting_id = 9;
   string code = 1; // Local selector, including .1.
   string meeting = 2; // Physical key, equal to code for the owner.
   optional FacultyRoster attending_faculty = 3;
@@ -357,6 +400,9 @@ message SectionMeeting {
   string reason = 8;
 }
 message Meeting {
+  optional string join_id = 17;
+  optional string manager = 16;
+  bool cross_listed = 15;
   string code = 1;
   repeated string rooms = 2;
   repeated string slots = 3;
@@ -384,7 +430,17 @@ message RoomException {
   string reason = 3;
   bool contained = 4;
 }
+message PreparedJoin {
+  string id = 1;
+  string schedule = 2;
+  string manager = 3;
+  repeated string members = 4;
+  repeated string meeting_ids = 5;
+  optional string contained = 6;
+  bool cross_listed = 7;
+}
 message PreparedMeeting {
+  optional string contained_by = 14;
   string code = 1;
   string department = 2;
   string owner = 3;
@@ -499,6 +555,9 @@ message StudentGroup {
   repeated StudentRequirement requirements = 8;
 }
 message AntiConflict {
+  string department = 5;
+  string program = 6;
+  string name = 7;
   string section = 1;
   uint32 priority = 2;
   repeated string courses = 3;
@@ -596,6 +655,7 @@ message Record {
     SectionMeeting section_meeting = 27;
     SubmissionHistory submission_history = 28;
     StudentGroup student_group = 29;
+    PreparedJoin prepared_join = 30;
   }
 }
 message Change {

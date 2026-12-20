@@ -1,7 +1,9 @@
 Input data graph
 ================
 
-A database contains one term. The identity of a listing is its section code. Each physical meeting has one owner key, even when several listings attend. A faculty member's assignment view and the instructor list on a section edit the same roster. Catalog identity, teaching responsibility, department affiliation, and curriculum interest are independent relationships. Each program and faculty profile must reference a department in the resulting input graph. Each course references its department, and catalog entries for its prerequisites and corequisites. Each section references a catalog course and a department. A conflict group belongs to a program in its department and includes groups from that same program. Curriculum course and section selectors reference catalog entries and listings in the resulting graph. Renames preserve those references.
+The repository design in `spec/authority.md` revises teaching assignments and meeting keys. The current contract below remains in force until migration.
+
+A database contains one term. The identity of a listing is its section code. Its course determines its department. Transferring a course moves every listing with it. Each physical meeting has one owner key, even when several listings attend. A faculty member's assignment view and the instructor list on a section edit the same roster. Catalog identity, teaching responsibility, department affiliation, and curriculum interest are independent relationships. Each program and faculty profile must reference a department in the resulting input graph. Each course references its department, and catalog entries for its prerequisites and corequisites. Each section references a catalog course and a department. A conflict group belongs to a program in its department and includes groups from that same program. Curriculum course and section selectors reference catalog entries and listings in the resulting graph. Renames preserve those references.
 
 For a numeric section identifier, a trailing uppercase `A` or `B` denotes the first or second half of the term. All other section codes denote full-term meetings. The suffix stays in the natural key. Preparation derives the block, and a rename can change it. A cross-list shares its primary's block, and each numbered meeting inherits its listing's block.
 
@@ -10,7 +12,7 @@ Offering plans and history
 
 Department Objectives edits the same registrations, teaching rosters and meeting options used for scheduling. A chair chooses the teaching roster. The solver chooses placements only. Retain optional requested section counts, faculty pools, and course and faculty participation flags alongside actual inputs in the term database. Report discrepancies without requiring agreement, changing assignments, or changing solver eligibility. Keep requested counts independent of the existing curriculum count override. Preserve historical enrollment with its source term separately from planned capacities. The resolved Argos waitlists provide no useful historical demand signal.
 
-Course and faculty `planned` flags are nullable. Missing means undecided. Compare a course's requested count with its actual registration count, including aliases and unscheduled listings. A nonempty faculty pool names possible instructors and follows faculty renames. An empty pool makes no assertion. A registration's nonnegative historical enrollment and nonblank source term must be supplied together or both absent. The building key is its room prefix, with an optional display name. Room type and bell conventions use existing tags.
+Course and faculty `planned` flags are nullable. Missing means undecided. Compare a course's requested count with its actual registration count, including cross-listed sections and unscheduled listings. A nonempty faculty pool names possible instructors and follows faculty renames. An empty pool makes no assertion. A registration's nonnegative historical enrollment and nonblank source term must be supplied together or both absent. The building key is its room prefix, with an optional display name. Room type and bell conventions use existing tags.
 
 
 Student groups
@@ -39,12 +41,12 @@ Each row is a variant of `marmot.sync.v1.Record.value`. Names in parentheses are
 | Faculty | name, department, employee_number?, phone?, minimum_workload_credits?, maximum_workload_credits?, first_name?, middle_initial?, last_name?, position?, [releases], planned? |
 | FacultyAvailability (one per faculty) | faculty, [windows], [blocked_slots]. Each window has days, start, end. |
 | FacultyPreferenceList (one per faculty) | faculty, days, [requests]. Each request has kind, section?, slot?, other_faculty?, minutes?, [targets]. Preparation supplies effective_priority? and [meetings]. |
-| Section | code, department, course, [faculty], primary_section?, unscheduled, credit_hours?, workload_credits?, seats_capacity?, waitlist_capacity?, campus?, contact_hours?, schedule_type?, enrollment_classification?, delivery_method?, enrollment_term?, historical_enrollment? |
-| SectionMeeting | code, meeting, attending_faculty? ([names]), counts_toward_contact?, within_section?, participates_in_curriculum?, participates_in_matching?, reason |
-| Meeting | code, [rooms], [slots], [room_tags], [slot_tags], requires_room, display_only, contact_hours?, schedule_type?, [additional_faculty], [effects], [overlaps], [room_exceptions], reason |
+| Section | code, course, [faculty], [allocations], unscheduled, credit_hours?, workload_credits?, seats_capacity?, waitlist_capacity?, campus?, contact_hours?, schedule_type?, enrollment_classification?, delivery_method?, enrollment_term?, historical_enrollment? |
+| SectionMeeting | code, meeting_id?, meeting, contained, [rooms], [room_tags], [slots], [slot_tags], attending_faculty? ([names]), counts_toward_contact?, within_section?, participates_in_curriculum?, participates_in_matching?, reason |
+| Meeting | code, join_id?, manager?, cross_listed, [rooms], [slots], [room_tags], [slot_tags], requires_room, display_only, contact_hours?, schedule_type?, [additional_faculty], [effects], [overlaps], [room_exceptions], reason |
 | ConflictGroup | department, program, name (together the key), priority, [courses], [sections], [includes], description?, reduction? |
 | StudentGroup | department, program, name (together the key), priority (required), description?, headcount?, enabled, [requirements] each containing [courses] |
-| AntiConflict (one per source section) | section, priority, [courses], [sections] |
+| AntiConflict (named within a program) | department, program, name, section, priority, [courses], [sections] |
 | Placement, Assignment | Singleton presence marker with no fields. Each assignment contains section, slot, room?. Absence of an assignment for an existing activity means unplaced. |
 
 Canonicalize semantic sets by sorting and removing duplicates. Preserve the ordering of preference requests. Replacing an ordered list changes one logical object. A group include names another group in the same department and program. Time values use minutes from midnight and a seven-bit weekday mask. Intervals are half open. Credit and workload ranges preserve absent bounds. A roomless synchronous meeting still needs a slot. Unscheduled offerings can carry workload.
@@ -53,6 +55,8 @@ Faculty workload
 ----------------
 
 The faculty name remains the natural key. Optional structured name components preserve source spelling independently of the reviewed display name. Position is the source appointment code. It does not establish tenure status. A position change leaves the term's workload bounds unchanged.
+
+A section stores a sorted roster and optional individual teaching allocations. Each allocation contains an assigned faculty name and finite nonnegative credits. Allow at most one allocation per instructor. Persist the nullable override on the corresponding teaching edge. Preserve zero, rename references with the faculty member, and remove the override when the edge ends. See [teaching shares](meetings.md#faculty-commitments).
 
 Each faculty record owns an ordered list of non-teaching workload releases. Each entry has a nonblank description and a finite positive credit value. Preserve repeated entries. Replace the list as a unit under faculty workload authority. Add every release once to the [teaching shares](meetings.md#faculty-commitments) before comparing against either bound. A release never changes a bound or affects availability, placements or solver scoring. If a teaching contribution is unknown, report the known subtotal as a lower bound. Suppress minimum findings and report a maximum violation only if that subtotal already exceeds the maximum.
 

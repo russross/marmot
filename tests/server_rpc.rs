@@ -1,10 +1,12 @@
 #![cfg(feature = "server")]
 
+use marmot::authorization::{Action, GrantBook, record_key};
 use marmot::score::PRIORITY_LEVELS;
 use marmot::server::SchedulingService;
 use marmot::sync::wire::{
-    Change, CommitRequest, Empty, Meeting, Record, ScoreReview, SectionMeeting, Term, record::Value,
-    scheduling_client::SchedulingClient, scheduling_server::SchedulingServer, snapshot_sync_client::SnapshotSyncClient,
+    Change, CommitRequest, CustomPolicy, Empty, Meeting, PolicyGroup, PolicyRole, PolicyRoleAssignment, Record,
+    RoleConfiguration, ScoreReview, SectionMeeting, Term, record::Value, scheduling_client::SchedulingClient,
+    scheduling_server::SchedulingServer, snapshot_sync_client::SnapshotSyncClient,
     snapshot_sync_server::SnapshotSyncServer,
 };
 use marmot::transactions::preview_commit;
@@ -135,38 +137,33 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             Value::Section(Section {
                 faculty: vec!["Ada".into()],
                 code: "CS 1010-01".into(),
-                department: "Computing".into(),
                 course: "CS 1010".into(),
                 ..Default::default()
             }),
             membership("CS 1010-01"),
             Value::Meeting(Meeting {
+                cross_listed: true,
+                manager: Some("Computing".into()),
                 code: "CS 1010-01.1".into(),
                 slot_tags: vec!["morning".into()],
                 ..Meeting::default()
             }),
-            Value::Section(Section {
-                code: "CS 1020-01".into(),
-                department: "Computing".into(),
-                course: "CS 1020".into(),
-                ..Default::default()
-            }),
+            Value::Section(Section { code: "CS 1020-01".into(), course: "CS 1020".into(), ..Default::default() }),
             membership("CS 1020-01"),
             Value::Meeting(Meeting {
                 code: "CS 1020-01.1".into(),
                 slots: vec!["M0900".into(), "M1000".into()],
                 ..Meeting::default()
             }),
-            Value::Section(Section {
-                code: "MATH 1010-01".into(),
-                department: "Math".into(),
-                course: "MATH 1010".into(),
-                primary_section: Some("CS 1010-01".into()),
-                ..Section::default()
+            Value::Section(Section { code: "MATH 1010-01".into(), course: "MATH 1010".into(), ..Section::default() }),
+            Value::SectionMeeting(marmot::wire::SectionMeeting {
+                code: "MATH 1010-01.1".into(),
+                meeting: "CS 1010-01.1".into(),
+                reason: "Cross-listing".into(),
+                ..Default::default()
             }),
             Value::Section(Section {
                 code: "CS 1030-90".into(),
-                department: "Computing".into(),
                 course: "CS 1030".into(),
                 unscheduled: true,
                 ..Section::default()
@@ -318,7 +315,7 @@ async fn seed_term_over_grpc_and_read_matching_snapshot() {
             Value::Assignment(assignment) if assignment.section == "CS 1010-02.1"
         )));
         assert!(records.iter().any(|record| matches!(record,
-            Value::Section(section) if section.primary_section.as_deref() == Some("CS 1010-02")
+            Value::SectionMeeting(link) if link.code=="MATH 1010-01.1" && link.meeting=="CS 1010-02.1"
         )));
         let availability = records
             .into_iter()
@@ -423,6 +420,7 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
     };
     let mut seed = vec![Value::Slot(Slot { name: "M0900".into(), start: 540, duration: 50, days: 1 })];
     seed.extend([
+        Value::Program(marmot::wire::Program { name: "BS".into(), department: "Computing".into() }),
         Value::Department(marmot::wire::Department { name: "Computing".into() }),
         Value::Course(marmot::wire::Course {
             code: "CS 1010".into(),
@@ -434,12 +432,7 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
         seed.push(Value::Room(Room { name: room.into(), ..Room::default() }));
     }
     for section in ["CS 1010-01", "CS 1010-02", "CS 1010-03"] {
-        seed.push(Value::Section(Section {
-            code: section.into(),
-            course: "CS 1010".into(),
-            department: "Computing".into(),
-            ..Default::default()
-        }));
+        seed.push(Value::Section(Section { code: section.into(), course: "CS 1010".into(), ..Default::default() }));
         seed.push(membership(section));
         seed.push(Value::Meeting(Meeting {
             code: format!("{section}.1"),
@@ -578,6 +571,9 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
             vec![edit(
                 None,
                 Some(Value::AntiConflict(marmot::wire::AntiConflict {
+                    department: "Computing".into(),
+                    program: "BS".into(),
+                    name: "soft".into(),
                     section: c.into(),
                     sections: vec![b.into()],
                     priority: 1,
@@ -637,6 +633,9 @@ async fn placement_commits_conflict_on_values_and_validate_the_final_room_state(
         .await
         .unwrap();
     let anti_conflict = Value::AntiConflict(marmot::wire::AntiConflict {
+        department: "Computing".into(),
+        program: "BS".into(),
+        name: "hard".into(),
         section: a.into(),
         sections: vec![b.into()],
         priority: 0,
@@ -712,7 +711,6 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     );
     let section = marmot::wire::Section {
         code: "CS 1010-01".into(),
-        department: "Computing".into(),
         course: "CS 1010".into(),
         faculty: vec!["Chair".into()],
         ..Default::default()
@@ -753,12 +751,12 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
                 Value::Section(marmot::wire::Section {
                     code: "MATH 1010-01".into(),
                     course: "MATH 1010".into(),
-                    department: "Math".into(),
                     ..Default::default()
                 }),
                 membership("MATH 1010-01"),
                 Value::Meeting(Meeting {
                     code: "MATH 1010-01.1".into(),
+                    manager: Some("Math".into()),
                     requires_room: true,
                     room_tags: vec!["Shared".into()],
                     slot_tags: vec!["Shared times".into()],
@@ -853,6 +851,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
             department: "Computing".into(),
             account: "Chair".into(),
             kind,
+            source: None,
             enabled,
         })
     };
@@ -943,7 +942,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     let with_own = current(&mut reader).await;
     let own = with_own.grants.iter().find(|grant| grant.name == "department-access/self/FacultyPreferences").unwrap();
     assert_eq!(own.scope.as_ref().unwrap().within_department.as_deref(), Some("Computing"));
-    assert_eq!(own.parent.as_deref(), Some("000 exact preferences"));
+    assert_eq!(own.parent.as_deref(), Some("department-access/chair/AppointPreferenceEditor"));
     policy
         .apply(authenticate(
             request(
@@ -1121,6 +1120,9 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     delegate_writer.commit(chair_commit("ordinary curriculum", vec![add_rule(soft.clone())])).await.unwrap();
     let hard = group("Hard", 0, vec!["Core".into()]);
     let anti = Value::AntiConflict(AntiConflict {
+        department: "Computing".into(),
+        program: "Computing major".into(),
+        name: "Match".into(),
         section: "CS 1010-01".into(),
         courses: vec!["MATH 1010".into()],
         ..Default::default()
@@ -1155,8 +1157,18 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
             value: Some(Value::Section(marmot::wire::Section {
                 code: "CS 1010-02".into(),
                 course: "CS 1010".into(),
-                department: "Computing".into(),
-                primary_section: Some("MATH 1010-01".into()),
+                ..Default::default()
+            })),
+        }),
+        rename: false,
+    };
+    let link = Change {
+        before: None,
+        after: Some(Record {
+            value: Some(Value::SectionMeeting(marmot::wire::SectionMeeting {
+                code: "CS 1010-02.1".into(),
+                meeting: "MATH 1010-01.1".into(),
+                reason: "Shared".into(),
                 ..Default::default()
             })),
         }),
@@ -1164,7 +1176,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     };
     assert_eq!(
         delegate_writer
-            .commit(chair_commit("cross-list math section", vec![cross_listing.clone()]))
+            .commit(chair_commit("cross-list math section", vec![cross_listing.clone(), link.clone()]))
             .await
             .unwrap_err()
             .code(),
@@ -1185,7 +1197,28 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
                         grantee: "Chair".into(),
                         action: "SectionListings".into(),
                         scope: Some(PolicyScope {
-                            target: Some(policy_scope::Target::Record("section/MATH 1010-01".into())),
+                            target: Some(policy_scope::Target::Record("meeting/MATH 1010-01.1".into())),
+                            within_department: None,
+                        }),
+                        ..Default::default()
+                    }),
+                    policy_change::Change::IssueGrant(SchedulingGrant {
+                        name: "manage math join".into(),
+                        grantee: "Chair".into(),
+                        action: "ManageMeetingJoin".into(),
+                        scope: Some(PolicyScope {
+                            target: Some(policy_scope::Target::Department("Math".into())),
+                            within_department: None,
+                        }),
+                        ..Default::default()
+                    }),
+                    grant("share computing", "SharedMeeting"),
+                    policy_change::Change::IssueGrant(SchedulingGrant {
+                        name: "share math".into(),
+                        grantee: "Chair".into(),
+                        action: "SharedMeeting".into(),
+                        scope: Some(PolicyScope {
+                            target: Some(policy_scope::Target::Record("meeting/MATH 1010-01.1".into())),
                             within_department: None,
                         }),
                         ..Default::default()
@@ -1200,7 +1233,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         .unwrap();
     assert_eq!(
         delegate_writer
-            .commit(chair_commit("cross-list math section", vec![cross_listing.clone()]))
+            .commit(chair_commit("cross-list math section", vec![cross_listing.clone(), link.clone()]))
             .await
             .unwrap_err()
             .code(),
@@ -1211,7 +1244,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         .apply(authenticate(request(&closed, "reopen math listing", vec![math_closure(false)]), &admin.token, true))
         .await
         .unwrap();
-    delegate_writer.commit(chair_commit("cross-list math section", vec![cross_listing])).await.unwrap();
+    delegate_writer.commit(chair_commit("cross-list math section", vec![cross_listing, link])).await.unwrap();
 
     let remove_room = Change {
         before: Some(Record { value: Some(Value::RoomTag(shared.clone())) }),
@@ -1619,7 +1652,7 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
         None,
         Some(Record { value: Some(Value::Room(marmot::wire::Room { name: annex.into(), ..Default::default() })) }),
     )];
-    for code in [computing, math] {
+    for code in [computing, math, "CS 1010-02.1"] {
         let section = records
             .leaves
             .iter()
@@ -1788,6 +1821,61 @@ async fn policy_batches_publish_atomically_and_bound_delegation() {
     let transferred = current(&mut reader).await;
     assert!(!transferred.grants.iter().any(|grant| grant.name.starts_with("department-access/peer/")));
     assert!(transferred.grants.iter().any(|grant| grant.name == "specify lab"));
+    let roles = RoleConfiguration {
+        groups: vec![PolicyGroup { name: "editors".into(), accounts: vec!["Renamed Chair".into()] }],
+        roles: vec![PolicyRole { name: "directory".into(), actions: vec!["FacultyProfile".into()] }],
+        assignments: vec![PolicyRoleAssignment {
+            name: "editors directory".into(),
+            role: "directory".into(),
+            group: Some("editors".into()),
+            scope: Some(PolicyScope { target: Some(policy_scope::Target::Term(Empty {})), within_department: None }),
+            ..Default::default()
+        }],
+    };
+    let install = policy_change::Change::InstallCustomPolicy(CustomPolicy {
+        name: "protect one profile".into(),
+        source: r#"forbid(principal in PolicyGroup::"editors", action == Action::"FacultyProfile",
+            resource == Faculty::"Renamed Chair");"#
+            .into(),
+        ..Default::default()
+    });
+    let mut config =
+        request(&transferred, "authorize group", vec![policy_change::Change::SetRoleConfiguration(roles), install]);
+    let preview = policy.preview(authenticate(config.clone(), &admin.token, true)).await.unwrap().into_inner();
+    assert_eq!(current(&mut reader).await, transferred);
+    assert_eq!(preview.custom_policies[0].author, "Admin");
+    assert!(
+        preview.grants.iter().any(|g| g.name.starts_with("role/editors directory/") && g.grantee == "Renamed Chair")
+    );
+    config.expected_result_hash = Some(Sha256::digest(preview.encode_to_vec()).to_vec());
+    policy.apply(authenticate(config, &admin.token, true)).await.unwrap();
+    let values = reader
+        .bulk_load(Empty {})
+        .await
+        .unwrap()
+        .into_inner()
+        .leaves
+        .into_iter()
+        .filter_map(|leaf| {
+            let value = Record::decode(leaf.value.as_slice()).unwrap().value?;
+            Some((record_key(&value)?, value))
+        })
+        .collect();
+    let authority = GrantBook::from_wire("Fall 2027".into(), current(&mut reader).await)
+        .unwrap()
+        .prepare_inspection(&values)
+        .unwrap();
+    assert!(!authority.inspect("Renamed Chair", false, Action::FacultyProfile, "faculty/Renamed Chair", None).unwrap());
+    let next = current(&mut reader).await;
+    let drop_group = request(
+        &next,
+        "drop referenced group",
+        vec![policy_change::Change::SetRoleConfiguration(RoleConfiguration::default())],
+    );
+    assert_eq!(
+        policy.preview(authenticate(drop_group, &admin.token, true)).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
     server.abort();
 }
 

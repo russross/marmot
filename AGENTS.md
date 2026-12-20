@@ -19,7 +19,9 @@ Preserve the semantics below across implementations. Change the applicable speci
 | [Time slots](spec/time-slots.md)        | Semantic tags, defaults, historical evidence, exceptions and lints |
 | [Processed data](spec/processed.md)     | Preparation, activity resolution, diagnostics and projection |
 | [Scoring](spec/scoring.md)              | Violations, domains, balancing and incremental evaluation |
-| [Authorization](spec/authorization.md)   | Cedar requests, policies and delegation |
+| [Authorization](spec/authorization.md)   | Current authorization and retained safeguards |
+| [Cedar target](spec/authority.md)        | Target graph, decisions, appointments and configuration |
+| [Cedar transition](spec/authority-transition.md) | Implementation order, conversion gates and acceptance scenarios |
 | [Transactions](spec/transactions.md)     | Atomic writes, reviewed effects and retry |
 | [Entropy](spec/entropy.md)               | Anti-entropy dataset, byte encoding and reconciliation |
 | [Server](spec/server.md)                 | Persistence, RPCs, publication and library boundaries |

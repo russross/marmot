@@ -30,3 +30,13 @@ Compute SHA-256 in the shared Rust evaluator over a distinct Marmot read domain,
 Cover selection, count, relationship evidence, explicit permission checks, score and destination reads. A count protects only the count. A projected selection protects identities, selected fields and included rows, including additions and removals. A page reports the complete underlying query's digest while its cursor remains bound to the exact evaluation base. Only published reads are portable preconditions. Local draft comparisons remain local.
 
 Replace snapshot-local ordinal identity in portable reads and subscription comparisons. Give derived records deterministic semantic keys where possible. For intrinsically unkeyed results compare a multiset of projected values, retaining duplicates even within included relations. Never replay a local ordinal as an identity at a different root. Inserting an unrelated violation must leave a selection of unchanged violations equal.
+
+
+Section footnotes
+-----------------
+
+The derived `section.footnotes` edge and inverse `footnote.listing` work in queries, watches and receipts on published and draft views. Derive deterministic results in Rust from the selected view. Return no rows for ordinary sections. Use the originating section, kind and source key for identity. Expose section code, kind, plain-text summary and detail, and typed related section references. Never parse text to authorize edits or infer a formal cross-listing.
+
+Current kinds are `cross_listing` from explicit registration links, `shared_meeting` from common physical memberships, `multiple_meetings` for several independent components and `participation` for exceptional attendance or participation settings. Explain a shared component from each participant’s perspective and mention separate components. Keep diagnostics independent of descriptive footnotes.
+
+With [meeting joins](meetings.md#meeting-joins-target), use the explicit designation for cross-listings. Distinguish shared and independent intervals on containment and avoid promising a specific time for an unplaced activity. Refresh affected details when the manager, membership or displayed time changes.

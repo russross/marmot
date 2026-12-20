@@ -27,6 +27,7 @@ pub struct Input {
     pub faculty: Vec<Faculty>,
     pub sections: Vec<Meeting>,
     pub section_blocks: Vec<SectionBlock>,
+    pub partners: Vec<Option<Partner>>,
     pub criteria: Vec<Criterion>,
 
     // Run-local restrictions on otherwise eligible room and slot pairs.
@@ -68,7 +69,52 @@ impl SectionBlock {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Partner {
+    pub other: usize,
+    pub short: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct TimeChoice {
+    pub slot: usize,
+    pub paired: Option<usize>,
+}
+impl From<usize> for TimeChoice {
+    fn from(slot: usize) -> Self {
+        Self { slot, paired: None }
+    }
+}
 impl Input {
+    pub fn partner(&self, section: usize) -> Option<Partner> {
+        self.partners.get(section).copied().flatten()
+    }
+    pub fn is_contained(&self, section: usize) -> bool {
+        self.partner(section).is_some_and(|p| p.short)
+    }
+    pub fn compatible(&self, short: usize, long: usize) -> bool {
+        let (a, b) = (&self.time_slots[short], &self.time_slots[long]);
+        a.start_time == b.start_time && a.duration <= b.duration && a.days.days & !b.days.days == 0
+    }
+    pub fn choices(&self, section: usize) -> impl Iterator<Item = TimeChoice> + '_ {
+        let partner = self.partner(section);
+        self.sections[section].time_slots.iter().flat_map(move |t| {
+            let slot = t.time_slot;
+            let count = partner.map_or(1, |p| self.sections[p.other].time_slots.len());
+            (0..count).filter_map(move |i| {
+                let Some(p) = partner else { return Some(slot.into()) };
+                let other = self.sections[p.other].time_slots[i].time_slot;
+                let (a, b) = if p.short { (slot, other) } else { (other, slot) };
+                self.compatible(a, b).then_some(TimeChoice { slot, paired: Some(other) })
+            })
+        })
+    }
+    #[cfg(feature = "search")]
+    pub(crate) fn allows_choice(&self, section: usize, choice: TimeChoice, room: Option<usize>) -> bool {
+        self.allows_destination(section, choice.slot, room)
+            && self.partner(section).is_none_or(|p| self.allows_destination(p.other, choice.paired.unwrap(), room))
+    }
+
     #[cfg(feature = "search")]
     pub(crate) fn allows_destination(&self, section: usize, slot: usize, room: Option<usize>) -> bool {
         room.and_then(|room| self.restricted_rooms.get(&(section, room))).is_none_or(|allowed| *allowed == Some(slot))
@@ -92,7 +138,8 @@ impl Input {
     }
 
     pub fn meetings_overlap(&self, section: usize, slot: usize, other: usize, other_slot: usize) -> bool {
-        self.time_slot_conflicts[slot][other_slot]
+        self.partner(section).is_none_or(|p| p.other != other)
+            && self.time_slot_conflicts[slot][other_slot]
             && (self.section_blocks.is_empty() || self.block(section).overlaps(self.block(other)))
     }
 

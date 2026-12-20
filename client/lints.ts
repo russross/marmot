@@ -93,12 +93,12 @@ export function facultyWorkloads(data: Dataset): Map<string, FacultyWorkload> {
     const courses = new Map(data.values("course").map(c => [c.code, c.workload_credits]));
     const shares = new Map<string, { section: string; credits: number | null }[]>();
     for (const s of data.values("section")) {
-        if (s.primary_section) continue;
         const workload = s.workload_credits ?? courses.get(s.course);
         const teachers = new Set(s.faculty);
         for (const name of teachers) {
             const items = shares.get(name) ?? [];
-            items.push({ section: s.code, credits: workload == null ? null : workload / teachers.size });
+            const allocation = s.allocations.find(a => a.faculty === name);
+            items.push({ section: s.code, credits: allocation?.credits ?? (workload == null ? null : workload / teachers.size) });
             shares.set(name, items);
         }
     }
@@ -157,7 +157,7 @@ function checkPreferences(data: Dataset, emit: Emit) {
             let unmatched = false;
             if (r.section && (r.kind === 8 || r.kind === 9)) {
                 const selector = r.section.replace(/\.1$/, "");
-                const code = raw.get(selector)?.primary_section ?? selector;
+                const code = selector;
                 const selected = prepared?.meetings ?? [code];
                 const rooms = r.kind === 8;
                 for (const tag of r.targets) {
@@ -211,7 +211,7 @@ function checkContactTime(data: Dataset, emit: Emit) {
     const capacity = new Map(data.values("room").map(r => [r.name, r.capacity]));
     for (const domain of domains.values()) {
         const checkCapacity = (room: string, listings: string[], other?: string) => {
-            const members = [...new Set(listings)].filter(code => !raw.get(code)?.primary_section);
+            const members = [...new Set(listings)];
             if (members.length < 2) return;
             const seats = members.reduce((n, code) => n + (raw.get(code)?.seats_capacity ?? 0), 0);
             const limit = capacity.get(room);
@@ -247,15 +247,25 @@ function checkContactTime(data: Dataset, emit: Emit) {
                     `${s.code} sets ${field} to ${value} (course ${source}).`, [ref("course", s.course)], field);
             };
             review("credits", s.credit_hours, c?.minimum_credits, c?.maximum_credits);
+            if (s.workload_credits !== null || s.allocations.length) {
+                const workload = s.workload_credits ?? c?.workload_credits;
+                const share = workload == null || !s.faculty.length ? null : workload / s.faculty.length;
+                const overrides = new Map(s.allocations.map(a => [a.faculty, a.credits]));
+                const credits = s.faculty.map(name => overrides.get(name) ?? share);
+                const total = credits.includes(null) ? "unknown" : credits.reduce<number>((sum, n) => sum + (n ?? 0), 0);
+                const detail = s.faculty.map((name, i) => `${name} ${credits[i] ?? "unknown"} (${overrides.has(name) ? "override" : "default"})`).join(", ");
+                emit("section.workload_override", 5, section(s.code),
+                    `${s.code} workload: course ${c?.workload_credits ?? "unknown"}, section ${workload ?? "unknown"}, equal share ${share ?? "unknown"}. ${detail}. Total ${total}.`,
+                    s.faculty.map(name => ref("faculty", name)));
+            }
             review("workload", s.workload_credits, c?.workload_credits);
             review("contact_hours", s.contact_hours, c?.minimum_contact_hours, c?.maximum_contact_hours);
             review("schedule_type", s.schedule_type, c?.schedule_type);
             review("enrollment_classification", s.enrollment_classification, c?.enrollment_classification);
             review("delivery_method", s.delivery_method, c?.delivery_method);
         }
-        if (s.primary_section) continue;
         const group = links.get(s.code) ?? [];
-        const owners = group.map(link => link.meeting);
+        const owners = group.map(link => link.contained ? link.code : link.meeting);
         if (group.length > 1 && owners.some(k => unplaced.has(k))) {
             const missing = owners.filter(k => unplaced.has(k));
             emit("section.incomplete", 80, section(s.code), s.code + " needs placement of " + missing.join(", ") + ".", missing.map(section));
@@ -263,8 +273,7 @@ function checkContactTime(data: Dataset, emit: Emit) {
         const counted = group.filter(link => link.counts_toward_contact !== false);
         if (counted.length) checkMinutes(s.code, counted, d.minutes);
         for (const link of group) {
-            if (link.code !== link.meeting) continue;
-            const meeting = meetings.get(link.meeting);
+            const meeting = meetings.get(link.code);
             if (!meeting) continue;
             const component = meeting.contact_hours != null || meeting.schedule_type != null;
             const details = sectionDetails(s,c,meeting);
@@ -297,7 +306,7 @@ function checkContactTime(data: Dataset, emit: Emit) {
         let groups = new Map<number, LintRef[]>([[0, []]]);
         for (const member of counted) {
             const options = new Map<number, LintRef[]>();
-            for (const name of domains.get(member.meeting)?.slots ?? []) {
+            for (const name of domains.get(member.contained ? member.code : member.meeting)?.slots ?? []) {
                 const slot = slots.get(name);
                 if (!slot) continue;
                 const minutes = slot.duration * slot.days.toString(2).replaceAll("0", "").length;

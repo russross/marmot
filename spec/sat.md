@@ -1,6 +1,8 @@
 SAT solver
 ==========
 
+Containment keeps a time variable for each eligible member pattern. Each selected pattern implies the disjunction of compatible partner patterns. Equate corresponding room variables and use one absence variable for both components in coverage. Encode third-party conflicts against each component separately. See [meeting joins](meetings.md#meeting-joins-target).
+
 [The SAT driver](../src/sat_solver.rs) minimizes the [score](scoring.md) by asking whether a timetable exists within successive violation budgets. Each probe solves a Boolean formula in conjunctive normal form (CNF). A model supplies assignments. An unsatisfiable formula rules out the tested budget under the constraints included in that probe.
 
 

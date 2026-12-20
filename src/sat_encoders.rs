@@ -31,6 +31,9 @@ pub(super) fn encode_with_pins(
             let mut hallpass = None;
             for &a in first {
                 for &b in second {
+                    if a == b {
+                        continue;
+                    }
                     for &x in slot_choices(input, pins, a).iter().flatten() {
                         for &y in slot_choices(input, pins, b).iter().flatten() {
                             if input.meetings_overlap(a, x, b, y) {
@@ -1821,6 +1824,7 @@ mod tests {
             sections: vec![section("A", 0, &[0, 1]), section("B", 1, &[]), section("C", 2, &[0, 1])],
             criteria: vec![],
             section_blocks: Vec::new(),
+            partners: Vec::new(),
             #[cfg(feature = "search")]
             restricted_rooms: Default::default(),
             time_slot_conflicts: vec![vec![true, false, false], vec![false, true, false], vec![false, false, true]],
@@ -1871,6 +1875,7 @@ mod tests {
             sections: vec![section("A", 0, &[0, 1]), section("B", 1, &[0, 1]), section("C", 2, &[0, 1])],
             criteria: vec![],
             section_blocks: Vec::new(),
+            partners: Vec::new(),
             #[cfg(feature = "search")]
             restricted_rooms: Default::default(),
             time_slot_conflicts: vec![vec![true, false, false], vec![false, true, false], vec![false, false, true]],

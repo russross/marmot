@@ -1,6 +1,8 @@
 //! Relational storage for scheduling grants and restrictions.
 use crate::authorization::{Action, Grant, GrantBook, GrantScope, Restriction, SCHEMA_VERSION};
-use crate::wire::{SubmissionEvent, SubmissionHistory};
+use crate::wire::{
+    CustomPolicy, PolicyGroup, PolicyRole, PolicyRoleAssignment, RoleConfiguration, SubmissionEvent, SubmissionHistory,
+};
 use sqlite::{Connection, State, Statement};
 use std::collections::BTreeSet;
 
@@ -97,6 +99,24 @@ pub(super) fn validate_schema(db: &Connection) -> Result<(), CommitError> {
     Ok(())
 }
 
+pub(super) const CUSTOM_POLICY_SCHEMA: &str = include_str!("migrations/018-custom-policy.sql");
+
+pub(crate) fn install_custom_policy(db: &Connection, policy: &CustomPolicy) -> Result<(), CommitError> {
+    let mut statement = db.prepare("INSERT INTO custom_policy (name,source,author) VALUES (?,?,?)")?;
+    statement.bind((1, policy.name.as_str()))?;
+    statement.bind((2, policy.source.as_str()))?;
+    statement.bind((3, policy.author.as_str()))?;
+    statement.next()?;
+    Ok(())
+}
+
+pub(crate) fn remove_custom_policy(db: &Connection, name: &str) -> Result<(), CommitError> {
+    let mut statement = db.prepare("DELETE FROM custom_policy WHERE name=?")?;
+    statement.bind((1, name))?;
+    statement.next()?;
+    Ok(())
+}
+
 pub(crate) fn sync_targets(
     db: &Connection,
     targets: &BTreeSet<(&str, &str)>,
@@ -178,9 +198,121 @@ pub fn load(db: &Connection, term: &str) -> Result<GrantBook, CommitError> {
     } else {
         (0, false)
     };
+    let mut custom = Vec::new();
+    let mut statement = db.prepare("SELECT name,source,author FROM custom_policy ORDER BY name")?;
+    while statement.next()? == State::Row {
+        custom.push(CustomPolicy { name: statement.read(0)?, source: statement.read(1)?, author: statement.read(2)? });
+    }
+    let roles = load_roles(db)?;
     GrantBook::new(term.to_owned(), administrators, grants, restrictions, closed_departments, term_closed)
+        .and_then(|book| book.with_custom_policies(custom))
+        .map(|book| book.with_roles(roles))
         .and_then(|book| book.with_password_grants(password_self_service).with_score_protection(prefix, placement_only))
         .map_err(CommitError::Invalid)
+}
+
+pub(crate) fn load_roles(db: &Connection) -> Result<Option<RoleConfiguration>, CommitError> {
+    let read_sets = |heads: &str, members: &str| -> Result<Vec<(String, Vec<String>)>, CommitError> {
+        let mut result = Vec::new();
+        let mut query = db.prepare(heads)?;
+        let mut values = db.prepare(members)?;
+        while query.next()? == State::Row {
+            let name: String = query.read(0)?;
+            values.reset()?;
+            values.bind((1, name.as_str()))?;
+            let mut members = Vec::new();
+            while values.next()? == State::Row {
+                members.push(values.read(0)?);
+            }
+            result.push((name, members));
+        }
+        Ok(result)
+    };
+    let groups: Vec<_> = read_sets(
+        "SELECT name FROM policy_group ORDER BY name",
+        "SELECT account FROM policy_group_member WHERE group_name=? ORDER BY account",
+    )?
+    .into_iter()
+    .map(|(name, accounts)| PolicyGroup { name, accounts })
+    .collect();
+    let roles: Vec<_> = read_sets(
+        "SELECT name FROM policy_role ORDER BY name",
+        "SELECT action FROM policy_role_action WHERE role=? ORDER BY action",
+    )?
+    .into_iter()
+    .map(|(name, actions)| PolicyRole { name, actions })
+    .collect();
+    let mut assignments = Vec::new();
+    let mut query = db.prepare(
+        "SELECT name,role,account,group_name,issuer,scope,resource,within_department,program_subject
+        FROM policy_role_assignment ORDER BY name",
+    )?;
+    while query.next()? == State::Row {
+        assignments.push(PolicyRoleAssignment {
+            name: query.read(0)?,
+            role: query.read(1)?,
+            account: query.read(2)?,
+            group: query.read(3)?,
+            issuer: query.read(4)?,
+            scope: Some(read_scope(&query, 5, 7)?.to_wire()),
+        });
+    }
+    Ok((!groups.is_empty() || !roles.is_empty() || !assignments.is_empty()).then_some(RoleConfiguration {
+        groups,
+        roles,
+        assignments,
+    }))
+}
+
+pub(crate) fn save_roles(db: &Connection, config: &RoleConfiguration) -> Result<(), CommitError> {
+    db.execute("DELETE FROM policy_role_assignment; DELETE FROM policy_group; DELETE FROM policy_role;")?;
+    let save_sets = |head: &str, member: &str, sets: Vec<(&str, &[String])>| -> Result<(), CommitError> {
+        let mut insert = db.prepare(head)?;
+        let mut add = db.prepare(member)?;
+        for (name, recipients) in sets {
+            insert.reset()?;
+            insert.bind((1, name))?;
+            insert.next()?;
+            for value in recipients {
+                add.reset()?;
+                add.bind((1, name))?;
+                add.bind((2, value.as_str()))?;
+                add.next()?;
+            }
+        }
+        Ok(())
+    };
+    save_sets(
+        "INSERT INTO policy_group VALUES (?)",
+        "INSERT INTO policy_group_member VALUES (?,?)",
+        config.groups.iter().map(|group| (group.name.as_str(), group.accounts.as_slice())).collect(),
+    )?;
+    save_sets(
+        "INSERT INTO policy_role VALUES (?)",
+        "INSERT INTO policy_role_action VALUES (?,?)",
+        config.roles.iter().map(|role| (role.name.as_str(), role.actions.as_slice())).collect(),
+    )?;
+    let mut insert = db.prepare(
+        "INSERT INTO policy_role_assignment
+        (name,role,account,group_name,issuer,scope,resource,within_department,program_subject)
+        VALUES (?,?,?,?,?,?,?,?,?)",
+    )?;
+    for assignment in &config.assignments {
+        let scope = GrantScope::from_wire(assignment.scope.clone()).map_err(CommitError::Invalid)?;
+        let (kind, target) = scope_fields(&scope);
+        insert.reset()?;
+        insert.bind((1, assignment.name.as_str()))?;
+        insert.bind((2, assignment.role.as_str()))?;
+        insert.bind((3, assignment.account.as_deref()))?;
+        insert.bind((4, assignment.group.as_deref()))?;
+        insert.bind((5, assignment.issuer.as_str()))?;
+        insert.bind((6, kind))?;
+        insert.bind((7, target.as_deref()))?;
+        insert.bind((8, scope_department(&scope).as_deref()))?;
+        insert.bind((9, subject(&scope)))?;
+        insert.next()?;
+    }
+    Ok(())
 }
 
 pub fn insert_grant(db: &Connection, grant: &Grant) -> Result<(), CommitError> {

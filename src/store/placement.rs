@@ -14,8 +14,12 @@ CREATE TABLE IF NOT EXISTS assignment (
     slot TEXT NOT NULL,
     room TEXT,
     placement INTEGER NOT NULL DEFAULT 1 REFERENCES placement(singleton) DEFERRABLE INITIALLY DEFERRED
-        CHECK(placement = 1)
+        CHECK(placement = 1),
+    meeting_id INTEGER CHECK(meeting_id>0),
+    join_id INTEGER CHECK(join_id IS NULL OR (join_id>0 AND meeting_id IS NULL))
 ) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS assignment_member ON assignment(meeting_id);
+CREATE UNIQUE INDEX IF NOT EXISTS assignment_join ON assignment(join_id);
 CREATE TABLE IF NOT EXISTS solve_metadata (
     placement INTEGER PRIMARY KEY REFERENCES placement(singleton) DEFERRABLE INITIALLY DEFERRED
         CHECK(placement = 1),
@@ -39,7 +43,10 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
     if db.prepare("SELECT singleton FROM placement")?.next()? == State::Row {
         insert_record(records, b"placement".to_vec(), Value::Placement(Placement {}))?;
     }
-    let mut assignments = db.prepare("SELECT section, slot, room FROM assignment")?;
+    let mut assignments = db.prepare(
+        "SELECT coalesce(j.schedule,m.code,a.section),a.slot,a.room FROM assignment a
+        LEFT JOIN meeting_join_schedule j ON j.id=a.join_id LEFT JOIN section_meeting m ON m.meeting_id=a.meeting_id",
+    )?;
     while assignments.next()? == State::Row {
         let assignment =
             Assignment { section: assignments.read(0)?, slot: assignments.read(1)?, room: assignments.read(2)? };
@@ -63,6 +70,35 @@ pub(super) fn load(db: &Connection, records: &mut Records) -> Result<(), CommitE
         }
         insert_record(records, b"solve_metadata".to_vec(), Value::SolveMetadata(value))?;
     }
+    Ok(())
+}
+
+/// Bind saved assignments to their final activity after join and rename writes.
+pub(super) fn sync_targets(db: &Connection, base: &Records, records: &Records) -> Result<(), CommitError> {
+    let changed = |left: &Records, right: &Records| {
+        left.iter().any(|(key, value)| (handles(key) || super::meetings::handles(key)) && right.get(key) != Some(value))
+    };
+    if !changed(base, records) && !changed(records, base) {
+        return Ok(());
+    }
+    const TARGETS: &str = "WITH targets AS (
+        SELECT a.section, j.id AS join_id,
+               CASE WHEN j.id IS NULL AND (member.join_id IS NULL OR member.contained=1) THEN m.meeting_id END AS meeting_id
+        FROM assignment a LEFT JOIN section_meeting m ON m.code=a.section
+        LEFT JOIN meeting_join_member member ON member.meeting_id=m.meeting_id
+        LEFT JOIN meeting_join_schedule j ON j.schedule=a.section
+    )";
+    // Release obsolete identities before binding their replacements.
+    db.execute(format!(
+        "{TARGETS}
+        UPDATE assignment AS a SET meeting_id=NULL,join_id=NULL FROM targets t
+        WHERE a.section=t.section AND (a.meeting_id IS NOT NULL OR a.join_id IS NOT NULL)
+          AND (a.meeting_id IS NOT t.meeting_id OR a.join_id IS NOT t.join_id);
+        {TARGETS}
+        UPDATE assignment AS a SET meeting_id=t.meeting_id,join_id=t.join_id FROM targets t
+        WHERE a.section=t.section AND a.meeting_id IS NULL AND a.join_id IS NULL
+          AND (t.meeting_id IS NOT NULL OR t.join_id IS NOT NULL);"
+    ))?;
     Ok(())
 }
 
@@ -131,6 +167,11 @@ mod tests {
         let db = Connection::open(":memory:").unwrap();
         db.execute("PRAGMA foreign_keys = ON").unwrap();
         db.execute(SCHEMA).unwrap();
+        db.execute(
+            "CREATE TABLE meeting_join_schedule(id INTEGER, schedule TEXT);
+                    CREATE TABLE section_meeting(meeting_id INTEGER, code TEXT);",
+        )
+        .unwrap();
         let mut records = Records::new();
         load(&db, &mut records).unwrap();
         assert!(records.is_empty());

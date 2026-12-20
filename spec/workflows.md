@@ -4,7 +4,7 @@ Scheduling workflows
 A workflow composes [queries](queries.md) and concrete [transactions](transactions.md). Adapters choose display, scope and confirmation. Neither UI labels nor a global department selection determine traversal or authority.
 
 *   Department scheduling starts with owned listings, then follows memberships to physical meetings and prepared domains. Include assigned faculty across departments.
-*   Faculty scheduling starts with teaching assignments. Use attendance for effective time commitments. Workload follows the primary teaching roster.
+*   Faculty scheduling starts with teaching assignments. Use attendance for effective time commitments. Workload follows each registration’s own teaching roster and allocations.
 *   Program scheduling begins with structural listing membership. Filter on the exact subject token plus a space for a code prefix selection. Following an instructor's listings directly to programs excludes unrelated sibling listings. Following the course first can include those programs.
 *   Editing a roster changes the listing. Cross-department teaching affects workload without transferring the professor's affiliation. Room choices require the independent room permissions. Use complete review for shared effects.
 *   Resolve solver selections to numbered physical keys. An explicit empty set must never become an unrestricted run. Keep observing a run separate from adopting a candidate.

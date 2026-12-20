@@ -76,9 +76,9 @@ impl Schedule {
     /// reverse dependency index. Even an empty timetable can violate a rule.
     pub fn rescore(&mut self, input: &Input) {
         self.score = Score::new();
-        for placement in &mut self.placements {
+        for (index, placement) in self.placements.iter_mut().enumerate() {
             placement.score = Score::new();
-            if placement.time_slot.is_none() {
+            if placement.time_slot.is_none() && !input.is_contained(index) {
                 placement.score += LEVEL_FOR_UNPLACED_SECTION;
                 self.score += LEVEL_FOR_UNPLACED_SECTION;
             }
@@ -180,6 +180,9 @@ impl Schedule {
         evictees.dedup();
         for elt in evictees {
             self.remove_placement(elt, undo);
+            if let Some(p) = input.partner(elt) {
+                self.remove_placement(p.other, undo);
+            }
         }
     }
 
@@ -190,6 +193,24 @@ impl Schedule {
     //   None:
     //   - no hard conflicts
     pub fn has_hard_conflict(
+        &self,
+        input: &Input,
+        section: usize,
+        time: impl Into<TimeChoice>,
+        room: &Option<usize>,
+        taboo: &[usize],
+    ) -> Option<(bool, bool)> {
+        let time = time.into();
+        let first = self.component_conflict(input, section, time.slot, room, taboo);
+        let Some(p) = input.partner(section) else { return first };
+        if taboo.contains(&p.other) {
+            return Some((true, true));
+        }
+        let second = self.component_conflict(input, p.other, time.paired.unwrap(), room, taboo);
+        first.into_iter().chain(second).max_by_key(|&(time, protected)| (protected, time))
+    }
+
+    fn component_conflict(
         &self,
         input: &Input,
         section: usize,
@@ -206,7 +227,9 @@ impl Schedule {
                 if input.meetings_overlap(section, time_slot, hard_conflict, other_time_slot) {
                     found = true;
                     time_based = true;
-                    if taboo.contains(&hard_conflict) {
+                    if taboo.contains(&hard_conflict)
+                        || input.partner(hard_conflict).is_some_and(|p| taboo.contains(&p.other))
+                    {
                         return Some((true, true));
                     }
                 }
@@ -222,7 +245,9 @@ impl Schedule {
                     && input.meetings_overlap(section, time_slot, hard_conflict, other_time_slot)
                 {
                     found = true;
-                    if taboo.contains(&hard_conflict) {
+                    if taboo.contains(&hard_conflict)
+                        || input.partner(hard_conflict).is_some_and(|p| taboo.contains(&p.other))
+                    {
                         return Some((false, true));
                     }
                 }
@@ -250,21 +275,41 @@ impl Schedule {
 // *   update the score based on the move
 //
 // returns a log with enough information to revert the move
+fn move_activity(
+    input: &Input,
+    schedule: &mut Schedule,
+    section: usize,
+    time: TimeChoice,
+    room: &Option<usize>,
+) -> Vec<PlacementLogEntry> {
+    let mut moves = Vec::new();
+    let pair = input.partner(section);
+    schedule.remove_placement(section, &mut moves);
+    if let Some(p) = pair {
+        schedule.remove_placement(p.other, &mut moves);
+    }
+    schedule.displace_conflicts(input, section, time.slot, room, &mut moves);
+    if let Some(p) = pair {
+        let other = time.paired.expect("complete joined time choice");
+        schedule.displace_conflicts(input, p.other, other, room, &mut moves);
+        schedule.add_placement(p.other, other, room, &mut moves);
+    }
+    schedule.add_placement(section, time.slot, room, &mut moves);
+    moves
+}
+
 pub fn move_section(
     input: &Input,
     schedule: &mut Schedule,
     section: usize,
-    time_slot: usize,
+    time_slot: impl Into<TimeChoice>,
     maybe_room: &Option<usize>,
 ) -> PlacementLog {
     // note: we leave unplaced section penalties in place and use them
     // to track which sections were placed before we started moving
 
     // perform the moves without any scoring updates
-    let mut moves = Vec::new();
-    schedule.remove_placement(section, &mut moves);
-    schedule.displace_conflicts(input, section, time_slot, maybe_room, &mut moves);
-    schedule.add_placement(section, time_slot, maybe_room, &mut moves);
+    let moves = move_activity(input, schedule, section, time_slot.into(), maybe_room);
 
     // gather list of sections moved
     let sections_moved = get_sections_from_log_entry_list(&moves);
@@ -275,7 +320,7 @@ pub fn move_section(
     // clear penalty records for the the affected criteria
     // and the affected sections
     clear_penalties_for_criteria(input, schedule, &criteria);
-    reset_scores_for_sections(schedule, &sections_moved);
+    reset_scores_for_sections(input, schedule, &sections_moved);
 
     // compute the new penalties and update all affected sections
     compute_penalties_for_criteria(input, schedule, &criteria);
@@ -309,7 +354,7 @@ pub fn revert_move(input: &Input, schedule: &mut Schedule, log: &PlacementLog) {
     // clear penalty records for the the affected criteria
     // and the affected sections
     clear_penalties_for_criteria(input, schedule, &log.criteria);
-    reset_scores_for_sections(schedule, &sections_moved);
+    reset_scores_for_sections(input, schedule, &sections_moved);
 
     // compute the new penalties and update all affected sections
     compute_penalties_for_criteria(input, schedule, &log.criteria);
@@ -320,14 +365,11 @@ pub fn speculative_move_section(
     input: &Input,
     schedule: &mut Schedule,
     section: usize,
-    time_slot: usize,
+    time_slot: impl Into<TimeChoice>,
     maybe_room: &Option<usize>,
 ) -> Score {
     // move the sections, which does not update scoring
-    let mut moves = Vec::new();
-    schedule.remove_placement(section, &mut moves);
-    schedule.displace_conflicts(input, section, time_slot, maybe_room, &mut moves);
-    schedule.add_placement(section, time_slot, maybe_room, &mut moves);
+    let moves = move_activity(input, schedule, section, time_slot.into(), maybe_room);
 
     // gather list of sections moved
     let sections_moved = get_sections_from_log_entry_list(&moves);
@@ -351,6 +393,9 @@ pub fn speculative_move_section(
 
     // update unplaced section score
     for section in sections_moved {
+        if input.is_contained(section) {
+            continue;
+        }
         // if it was unplaced before, clear that from delta
         if !schedule.placements[section].score.is_placed() {
             delta -= LEVEL_FOR_UNPLACED_SECTION;
@@ -425,8 +470,11 @@ fn clear_penalties_for_criteria(input: &Input, schedule: &mut Schedule, criteria
     }
 }
 
-fn reset_scores_for_sections(schedule: &mut Schedule, sections: &[usize]) {
+fn reset_scores_for_sections(input: &Input, schedule: &mut Schedule, sections: &[usize]) {
     for &section in sections {
+        if input.is_contained(section) {
+            continue;
+        }
         // if it was unplaced before, clear that from global and local score
         if !schedule.placements[section].score.is_placed() {
             schedule.score -= LEVEL_FOR_UNPLACED_SECTION;

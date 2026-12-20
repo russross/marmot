@@ -522,7 +522,8 @@ impl Criterion {
                 for &a in first {
                     let Some(x) = schedule.placements[a].time_slot else { continue };
                     for &b in second {
-                        if let Some(y) = schedule.placements[b].time_slot
+                        if a != b
+                            && let Some(y) = schedule.placements[b].time_slot
                             && input.meetings_overlap(a, x, b, y)
                         {
                             pairs.push([a, b]);
@@ -1269,7 +1270,7 @@ pub fn check_personal_placement(before: &Schedule, after: &Schedule, actor: usiz
     let curriculum = |schedule: &Schedule| {
         let mut score = [0usize; PRIORITY_LEVELS];
         score[LEVEL_FOR_UNPLACED_SECTION as usize] =
-            schedule.placements.iter().filter(|placement| placement.time_slot.is_none()).count();
+            usize::try_from(schedule.score.unplaced()).expect("negative unplaced count");
         for penalty in schedule.penalties.iter().flatten() {
             if matches!(
                 penalty,

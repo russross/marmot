@@ -251,6 +251,7 @@ def get_new(endpoint: str, expected_root: str | None, all_departments: bool = Fa
         faculty.name: faculty.employee_number for faculty in inputs["faculty"] if faculty.HasField("employee_number")
     }
     records = {s.code: s for s in inputs["section"]}
+    cross_listed = {m.code for m in inputs["meeting"] if m.cross_listed}
     formats = {"lecture": "LEC", "lab_with_credit": "LBC", "lab_no_credit": "LAB",
                "individualized_instruction": "INV", "combined_lecture_lab": "LEL",
                "internship": "INT", "practicum": "PRA", "small_group": "SGP", "studio": "STU"}
@@ -271,15 +272,19 @@ def get_new(endpoint: str, expected_root: str | None, all_departments: bool = Fa
         )
 
     # One export row per registration and physical meeting, including shared meetings.
-    rows = [(code, activity.code, activity.listings) for activity in prepared["prepared_meeting"] for code in activity.listings]
-    rows.extend((code, None, [code]) for code in listings if records[code].unscheduled and not records[code].primary_section)
+    activities = {activity.code: activity for activity in prepared["prepared_meeting"]}
+    paired: dict[str, str] = {}
+    for activity in activities.values():
+        if activity.contained_by:
+            paired[activity.code] = activity.contained_by
+            paired[activity.contained_by] = activity.code
+    rows = [(code, activity.code, activity.listings) for activity in activities.values() for code in activity.listings]
+    rows.extend((code, None, [code]) for code in listings if records[code].unscheduled)
     lst: list[RawSection] = []
     for section, activity_key, participants in rows:
         if not all_departments and section.partition(" ")[0] not in VALID_SUBJECTS:
             continue
         record = records[section]
-        if record.primary_section:
-            record = records[record.primary_section]
         slot, room = positions.get(activity_key, (None, None))
         time_slot = slots[slot] if slot is not None else None
         # Skip non-classroom rooms
@@ -330,10 +335,13 @@ def get_new(endpoint: str, expected_root: str | None, all_departments: bool = Fa
         annotations = [xlist] if xlist else []
         for other in participants:
             if other != section:
-                label = "xlist with" if records[other].primary_section or records[section].primary_section else "meets with"
+                label = "xlist with" if activity_key in cross_listed else "meets with"
                 annotations.append(f"{label} {other}")
+        if activity_key and activity_key in paired:
+            for peer in activities[paired[activity_key]].listings:
+                annotations.append(f"same start and room as {peer} on shared days")
         if activity_key and slot is None:
-            annotations.append(f"UNPLACED {activity_key}")
+            annotations.append("UNPLACED")
         lst.append((primary, section, room, time_slot, "; ".join(annotations), listings[section], faculty_id))
     print(f'read active placement with {len(lst)} listing rows')
     return root, lst, block_sessions, inputs["term"][0].name
